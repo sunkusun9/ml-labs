@@ -69,6 +69,7 @@ _SCHEMA_SQL = """
         outer_idx        INTEGER NOT NULL,
         inner_idx        INTEGER NOT NULL,
         pipeline_version INTEGER,
+        data_version     INTEGER,
         status           TEXT,
         recorded_at      TEXT,
         info             TEXT,
@@ -273,7 +274,8 @@ class TrialStore(ArtifactStore):
     # ------------------------------------------------------------------
 
     def record(self, trial_name, experimenter, outer_idx, inner_idx,
-               pipeline_version=None, status=None, recorded_at=None, info=None):
+               pipeline_version=None, status=None, recorded_at=None, info=None,
+               data_version=None):
         """Upsert one fold's outcome.
 
         Args:
@@ -282,6 +284,7 @@ class TrialStore(ArtifactStore):
             outer_idx (int), inner_idx (int): Fold coordinates.
             pipeline_version (int, optional): The Pipeline version this ran
                 against (the Experimenter's ``pipeline_version``).
+            data_version (int, optional): The bound dataset version this ran on.
             status (str, optional): ``'built'`` or ``'error'``.
             recorded_at (str, optional): When this row was written — UTC
                 ISO-8601, same format as ``CollectHist.collect_date``.
@@ -298,14 +301,15 @@ class TrialStore(ArtifactStore):
             conn.execute(
                 "INSERT OR REPLACE INTO experiment_hist "
                 "(trial_name, experimenter, outer_idx, inner_idx, "
-                "pipeline_version, status, recorded_at, info) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                "pipeline_version, data_version, status, recorded_at, info) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (trial_name, experimenter, outer_idx, inner_idx,
-                 pipeline_version, status, recorded_at or utc_now(),
+                 pipeline_version, data_version, status, recorded_at or utc_now(),
                  json.dumps(info) if info is not None else None),
             )
 
     def get_hist(self, trial_name=None, experimenter=None, pipeline_version=None,
-                 status=None):
+                 status=None, data_version=None):
         """History rows matching whichever filters are given.
 
         Each row's ``info`` is decoded back into a dict (``None`` if it was
@@ -315,6 +319,7 @@ class TrialStore(ArtifactStore):
         for column, value in (('trial_name', trial_name),
                               ('experimenter', experimenter),
                               ('pipeline_version', pipeline_version),
+                              ('data_version', data_version),
                               ('status', status)):
             if value is not None:
                 where.append(f"{column} = ?")

@@ -832,8 +832,10 @@ class Trainer:
         base_tracker = LoggerExecuteTracker(total, n_jobs, logger)
         # Each store records its own history, so the two kinds of job get a
         # tracker apiece — same class, different store.
-        node_tracker = NodeInfoTracker(base_tracker, self.node_store, self.pipeline_version)
-        predictor_tracker = NodeInfoTracker(base_tracker, self.predictor_store, self.pipeline_version)
+        node_tracker = NodeInfoTracker(base_tracker, self.node_store, self.pipeline_version,
+                                       data_version=self.data_version)
+        predictor_tracker = NodeInfoTracker(base_tracker, self.predictor_store,
+                                            self.pipeline_version, data_version=self.data_version)
         error_nodes = set()
         try:
             if node_jobs:
@@ -935,6 +937,8 @@ class Trainer:
         return {
             'name': self.name,
             'pipeline_version': self.pipeline_version,
+            'data_name': self.data_name,
+            'data_version': self.data_version,
             'n_splits': self.get_n_splits(),
             'splitter': None if self.splitter is None else _obj_to_ref(type(self.splitter)),
             'splitter_params': serialize_value(self.splitter_params),

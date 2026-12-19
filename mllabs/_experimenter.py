@@ -603,6 +603,7 @@ class Experimenter():
                  'outer_idx': r['outer_idx'],
                  'inner_idx': r['inner_idx'],
                  'pipeline_version': r['pipeline_version'],
+                 'data_version': r['data_version'],
                  **(r['info'] or {})}
                 for r in rows]
 
@@ -694,6 +695,7 @@ class Experimenter():
              'outer_idx': r['outer_idx'],
              'inner_idx': r['inner_idx'],
              'pipeline_version': r['pipeline_version'],
+             'data_version': r['data_version'],
              **error_payload(r['info'])}
             for r in self.node_store.get_hist()
             if r['status'] == 'error' and (node_set is None or r['node_name'] in node_set)
@@ -732,7 +734,7 @@ class Experimenter():
         n_jobs = min(n_jobs, len(jobs))
         tracker = NodeInfoTracker(
             LoggerExecuteTracker(len(jobs), n_jobs, logger),
-            self.node_store, self.pipeline_version,
+            self.node_store, self.pipeline_version, data_version=self.data_version,
         )
 
         try:
@@ -837,7 +839,7 @@ class Experimenter():
         tracker = TrialHistTracker(
             LoggerExecuteTracker(len(jobs), n_jobs, logger),
             trial_store, self.name, self.pipeline_version,
-            collect_hist=self.collectors.hist,
+            collect_hist=self.collectors.hist, data_version=self.data_version,
         )
 
         try:

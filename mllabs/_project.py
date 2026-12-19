@@ -547,6 +547,7 @@ class Project:
              'outer_idx': r['outer_idx'],
              'inner_idx': r['inner_idx'],
              'pipeline_version': r['pipeline_version'],
+             'data_version': r['data_version'],
              **error_payload(r['info'])}
             for r in self.trials.get_hist(experimenter=experimenter, status='error')
         ]
@@ -634,7 +635,7 @@ class Project:
         return self.experimenters[experimenter].collectors.get_collector(name)
 
     def get_collect_hist(self, experimenter, collector_name=None, node_name=None,
-                         status=None, pipeline_version=None):
+                         status=None, pipeline_version=None, data_version=None):
         """Collection history rows for *experimenter*, whichever filters are given.
 
         Same proxy relationship as :meth:`get_collector` — saves the reach
@@ -647,7 +648,7 @@ class Project:
         Args:
             experimenter (str): Name of the Experimenter whose collect
                 history to read.
-            collector_name, node_name, status, pipeline_version: Passed
+            collector_name, node_name, status, pipeline_version, data_version: Passed
                 straight to ``CollectHist.get_hist`` — see there for what
                 each filters on.
 
@@ -660,7 +661,7 @@ class Project:
         """
         return self.experimenters[experimenter].collectors.hist.get_hist(
             collector_name=collector_name, node_name=node_name,
-            status=status, pipeline_version=pipeline_version)
+            status=status, pipeline_version=pipeline_version, data_version=data_version)
 
     def build(self, experimenter, nodes=None, rebuild=False, n_jobs=1,
              gpu_id_list=None, logger=None, os_log=True):

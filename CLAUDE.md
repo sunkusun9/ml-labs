@@ -247,11 +247,11 @@ PipelineBuilder  — 가변. grps 계층, SQLite(pipeline.db), set_grp/set_node
   - 문지기 없는 저수준 경로는 `trials.register()` — 테스트가 재정의 동작을 직접 확인할 때 씀(스탬프도 안 찍히므로 `exp()`가 거부한다. 테스트 헬퍼들이 직접 채워 넣는 이유)
 - **`make_trials(name, generator, pipeline_version=None)`**: `generator.combos()`(예: `GridTrials`/`ListTrials`)가 내놓은 각 combo에 `self.trials.next_name(name)`으로 이름을 채번해 `Trial`을 만들고 `self.set_trials(...)`로 등록까지 한 호출로. `pipeline_version`은 배치 전체에 동일 적용(안 주면 combo마다 `set_trial`이 최신 published로 채움). `chain_trial`과 같은 자리 — "채번 + 구성 + 등록"을 한데 묶어서, 스윕을 키워도 이미 등록된 이름은 절대 안 건드린다(매 호출이 항상 새 이름만 만들어내므로)
 - **`chain_trial(src_name, name=None, pipeline_version=None, **overrides)`**: 등록된 Trial 하나에서 파생시켜 바로 등록. `self.trials.get_by_name(src_name)`으로 원본을 찾고(없으면 `KeyError`), `name`이 없으면 `self.trials.next_name(src_name)`으로 채운 뒤 `Trial.chain(...)` → `self.set_trial(...)`로 넘긴다 — freeze gate와 버전 스탬핑이 여느 저작과 똑같이 적용됨. 이름 충돌을 막는 별도 로직은 없다: `next_name`이 이미 등록된 걸 피해가지 않고, `set_trial`의 freeze gate가 유일한 안전망(성공 이력 없는 이름끼리 겹치면 조용히 덮어써진다 — 손으로 지은 이름이 겹칠 때와 같은 리스크)
-- **`error_trials(experimenter=None)`**: Trial 실행 실패를 fold당 dict 하나로 — `trial_name`/`experimenter`/`outer_idx`/`inner_idx`/`pipeline_version` + 평탄화된 `type`/`message`/`traceback`. `Experimenter.error_nodes`의 Trial판이고 **여기 있는 이유는 이력의 주인이 여기라서**(노드 이력은 Experimenter, Trial 이력은 프로젝트). 깨끗하면 `[]`
+- **`error_trials(experimenter=None)`**: Trial 실행 실패를 fold당 dict 하나로 — `trial_name`/`experimenter`/`outer_idx`/`inner_idx`/`pipeline_version`/`data_version` + 평탄화된 `type`/`message`/`traceback`. `Experimenter.error_nodes`의 Trial판이고 **여기 있는 이유는 이력의 주인이 여기라서**(노드 이력은 Experimenter, Trial 이력은 프로젝트). 깨끗하면 `[]`
 - **`pending_trials(experimenter=None)`**: 등록된 Trial 중 **에러났거나 이력이 아예 없는** 이름 목록. 둘 다 "아직 돌려야 할 것"이라 한 목록으로 낸다 — 손으로 쓰면 후자만 잡아서 실패한 게 조용히 빠진다(#130이 노트북에서 지목한 실제 버그)
   - **일부러 거칠다**: fold 일부만 돌다 끊긴 건 안 잡는다 — 그걸 판정하려면 fold 그리드와 대조해야 하는데 이 store는 그걸 모른다. 반환된 이름을 그냥 돌려도 안전하다(`exp()`가 끝난 fold를 건너뜀)
 - **`set_collector(experimenter, name, collector, connector, path=None, params=None, exist='skip')`**: 지정한 Experimenter의 `collectors`(`Collectors.set_collector`)에 그대로 위임하는 얇은 대행 메소드. **소유가 아니다** — Project는 여전히 Collector 레지스트리를 안 갖는다(#136, "Project owns no collector registry" 그대로 유지). `project.experimenters[experimenter].collectors.set_collector(...)`를 손으로 안 써도 되게 해주는 편의일 뿐, `chain_trial`이 `self.trials`를 대신 만져주는 것과 같은 자리
-- **`get_collector(experimenter, name)` / `get_collect_hist(experimenter, collector_name=, node_name=, status=, pipeline_version=)` / `build(experimenter, ..., os_log=True)` / `exp(experimenter, trials, ..., os_log=True)`**: 같은 자리의 대행 메소드 셋 — 각각 `Experimenter.collectors.get_collector`/`Experimenter.collectors.hist.get_hist`/`Experimenter.build`/`Experimenter.exp`에 인자 그대로 위임. `set_collector`처럼 소유권은 없고 `project.experimenters[experimenter].X(...)`(`get_collect_hist`는 3단: `.collectors.hist.get_hist(...)`)의 반복 접근을 줄여주는 편의일 뿐이라, Experimenter를 여러 개 관리할 때 이름 하나로 조회/빌드/실행을 바로 걸 수 있다. 게이트를 추가하는 게 아니므로 `Experimenter.exp`/`build`가 이미 언제나 호출 가능하다는 성질(상태 게이트 없음)은 그대로 유지
+- **`get_collector(experimenter, name)` / `get_collect_hist(experimenter, collector_name=, node_name=, status=, pipeline_version=, data_version=)` / `build(experimenter, ..., os_log=True)` / `exp(experimenter, trials, ..., os_log=True)`**: 같은 자리의 대행 메소드 셋 — 각각 `Experimenter.collectors.get_collector`/`Experimenter.collectors.hist.get_hist`/`Experimenter.build`/`Experimenter.exp`에 인자 그대로 위임. `set_collector`처럼 소유권은 없고 `project.experimenters[experimenter].X(...)`(`get_collect_hist`는 3단: `.collectors.hist.get_hist(...)`)의 반복 접근을 줄여주는 편의일 뿐이라, Experimenter를 여러 개 관리할 때 이름 하나로 조회/빌드/실행을 바로 걸 수 있다. 게이트를 추가하는 게 아니므로 `Experimenter.exp`/`build`가 이미 언제나 호출 가능하다는 성질(상태 게이트 없음)은 그대로 유지
   - **`get_collect_hist`는 `collect_errors`와 다르다** — `collect_errors`는 여러 Experimenter를 팬아웃해 `experimenter` 키를 붙여 합치지만(`status='error'`로 고정), `get_collect_hist`는 이름 하나로 좁혀 `CollectHist.get_hist`가 내놓는 걸 그대로 돌려준다(필터 전부 그대로 통과, `status` 고정 없음). 여러 Experimenter를 가로지르는 질문이 아니라 하나의 이력을 있는 그대로 보고 싶을 때 씀
   - **`os_log`는 `build`/`exp`에만 있다** (`get_collector`엔 없음) — 실제로 native 라이브러리(TensorFlow/LightGBM/CatBoost/cuDNN 등)가 fd 1/2에 직접 뭔가를 쓸 수 있는 자리는 이 둘뿐이라서. 기본 `True`: `with e.os_log(): e.build(...)`/`e.exp(...)`로 감싸 그 잡음을 콘솔 대신 `{exp_path}/__worker_logs/`로 보낸다. `False`를 주면 감싸지 않고 예전처럼 직접 호출 — 호출자가 이미 `with e.os_log():` 블록 안에서 여러 호출을 묶어 쓰는 경우(`open_os_log`는 이미 열려 있으면 `RuntimeError`) 이 자리에서 쓸 옵션. 대행이 게이트를 만드는 게 아니라 `open_os_log`가 이미 갖고 있던 제약을 그대로 물려받는 것뿐
 - **`collect_errors(experimenter=None, collectors=None)`**: 수집 실패를 fold당 dict 하나로. 세 번째 에러 읽기이고(노드는 `Experimenter.error_nodes`, Trial은 위 `error_trials`), **유일하게 Experimenter를 거쳐야 읽는다** — Collector 이력은 레지스트리 소유고 레지스트리는 Experimenter별이라, 자기 store가 없어 `Experimenter.collect_errors`에 묻는다
@@ -281,7 +281,7 @@ PipelineBuilder  — 가변. grps 계층, SQLite(pipeline.db), set_grp/set_node
 trials(name PK, desc, processor, method, adapter, params, edges, tag,
        pipeline_version, src_trial)
 experiment_hist(trial_name, experimenter, outer_idx, inner_idx,  -- PK
-                pipeline_version, status)
+                pipeline_version, data_version, status, recorded_at, info)
 trial_seq(id)  -- 오토인크리먼트뿐, next_name()의 전역 카운터
 ```
 - **`pipeline_version`이 양쪽에 다 있는데 뜻이 다르다** — `trials`의 것은 *요구* 버전(정의의 일부, 게이트가 대조하는 값), `experiment_hist`의 것은 *실제로 돈* 버전. 게이트가 있어서 새로 쓰이는 행은 항상 둘이 같지만, 게이트 이전에 기록된 행은 아니고 `get_hist(pipeline_version=)`과 `error_trials()` 반환 dict가 이 컬럼을 쓴다 — 중복이라 지우기엔 비용이 더 크다
@@ -294,7 +294,7 @@ trial_seq(id)  -- 오토인크리먼트뿐, next_name()의 전역 카운터
 - `get_by_name(name)`/`list_trials(name=, processor=, method=, pipeline_version=, src_trial=, tag=, desc=)`: **`Trial` 객체**를 반환(`PredictorStore`와 같음). `exp()`가 이름으로 받아 여기서 정의를 꺼내 실행하므로, 넣은 것과 같은 것이 나와야 함
   - `list_trials`의 필터는 전부 SQL `WHERE`(AND 결합, `None`이면 스킵) — `get_hist`/`remove_hist`와 같은 동적 WHERE 모양. `name`/`processor`/`method`/`pipeline_version`/`src_trial`은 정확 일치, `desc`는 `LIKE '%...%'`(자유 서술문이라 부분일치), `tag`는 SQLite JSON1의 `json_each`로 **리스트 소속 여부**를 봄 — `tag` 컬럼은 JSON 배열 TEXT라, 저장된 문자열에 직접 부분일치를 걸면 `'b'`가 `'ab'`의 JSON 인코딩 안에서 잘못 걸릴 수 있어 그렇게 안 함. Pipeline 쪽 `get_node_names(query)`(None/list/정규식) 관례와는 **의도적으로 다르다** — 여긴 SQL 컬럼 값 매칭이 자연스러운 자리라서
 - `remove(name)`: **정의만** 삭제 — `experiment_hist`는 그대로 두어 "정의가 사라진 뒤에도 무엇이 돌았는지는 읽힌다". 프로젝트에서 통째로 걷어내는 건 여러 store에 걸친 일이라 `Project.remove_trial(name)`
-- `record(trial_name, experimenter, outer_idx, inner_idx, pipeline_version, status, recorded_at=)`, `get_hist(trial_name=, experimenter=, pipeline_version=, status=)`, `get_status(...)`, `remove_hist(...)`
+- `record(trial_name, experimenter, outer_idx, inner_idx, pipeline_version, status, recorded_at=, info=, data_version=)`, `get_hist(trial_name=, experimenter=, pipeline_version=, status=, data_version=)`, `get_status(...)`, `remove_hist(...)`
   - `recorded_at`은 이 행이 쓰인 시점(안 주면 `_common.utc_now()`, `NodeStore.node_hist`/`CollectHist.collect_date`와 같은 포맷) — `info['started_at']`(`_process()`가 실행을 시작한 시점)과는 다른 질문에 답한다
 - **`next_seq()`**: `trial_seq`에 빈 행을 하나 insert하고 그 rowid를 반환하는, 영속되는 단순 증가 카운터 — `PipelineStore`의 `MAX(version)+1`과 같은 자리지만, 기존 행에서 유도하지 않고 자기만의 테이블로 둔다(Pipeline 버전과 달리 Trial 이름은 재사용되지 않아서 유도할 "기존 최댓값"이라는 개념 자체가 신뢰할 수 없음)
 - **`next_name(name_or_prefix)`**: 이름 또는 prefix를 주면 앞쪽 비숫자 부분을 prefix로 뽑아 `next_seq()`와 이어붙인 `{prefix}{seq}`를 반환. 번호는 **전역**(전 prefix 공유)이고 그 prefix 아래 뭐가 등록돼 있는지는 안 본다 — "assign, never derive"(#132)를 그대로 구현한 것. 충돌 방지 로직은 없음 — 겹치면 `set_trial`의 freeze gate가 안전망
@@ -390,10 +390,10 @@ columns(name, version, col, pos, dtype, since)                  PK(name, version
   - `node_path(name, outer_idx, inner_idx)`가 경로 조립. `write_objs`/`write_obj`/`write_result`/`get_objs`/`get_obj`/`get_result`/`list_nodes`/`status`/`reset_node` 전부 fold를 인자로 받는 instance 메소드
   - `status(name, outer_idx, inner_idx)`는 `None`/`'built'`만 반환(obj.pkl 존재만 봄) — `'error'`는 여기서 절대 안 보임
   - `NodeStore`는 열린 커넥션을 `self`에 들고 있지 않아 picklable — 서브프로세스 워커에 스폰 시점에 인스턴스 자체를 넘긴다(`ProcessWorker(conn, collectors, store, ...)`)
-- **history**: SQLite `node_hist(node_name, outer_idx, inner_idx, pipeline_version, status, recorded_at, info)` — PK는 `(node_name, outer_idx, inner_idx)`(Experimenter/Trainer 이름 컬럼 없음 — store 자체가 이미 거기에 스코프돼 있음)
+- **history**: SQLite `node_hist(node_name, outer_idx, inner_idx, pipeline_version, data_version, status, recorded_at, info)` — PK는 `(node_name, outer_idx, inner_idx)`(Experimenter/Trainer 이름 컬럼 없음 — store 자체가 이미 거기에 스코프돼 있음)
   - `record(name, outer_idx, inner_idx, pipeline_version=, status=, recorded_at=, info=)` — `info`는 `status` 제외 나머지 전부(`build_id`, `definition`, `started_at`, `fit_time`, `edges`, `train_shape`, `warnings`, 실패 시 `error`) JSON 인코딩. `NodeInfoTracker`(`_tracker.py`)가 기록
   - **두 시점이 다른 걸 답한다**: `info['started_at']`는 `_process()`(`_executor.py`)가 실제로 돌기 시작한 순간, `recorded_at`은 그 결과가 이 테이블에 쓰인 순간 — 성공/실패 둘 다 `_process()`가 `started_at`을 채워 넣고, `record()`가 인자 없으면 `recorded_at`을 그때그때 새로 찍는다(`CollectHist.collect_date`와 같은 방식·같은 포맷, `_common.utc_now()` 공유). 멀티워커에선 워커가 처리를 시작한 시점과 부모가 그 결과를 받아 적는 시점이 갈릴 수 있어 둘을 구분해 남긴다
-  - `get_hist(node_name=, outer_idx=, inner_idx=, pipeline_version=)`/`get_status(node_name)`/`get_info(node_name)`(`{(outer_idx, inner_idx): ...}`)/`get_fold_info(outer_idx, inner_idx)`(fold 하나의 `{node_name: info}` 전체 — `DataFlow`가 노드의 `edges`를 복원할 때 씀)/`remove_hist(node_name=)`
+  - `get_hist(node_name=, outer_idx=, inner_idx=, pipeline_version=, data_version=)`/`get_status(node_name)`/`get_info(node_name)`(`{(outer_idx, inner_idx): ...}`)/`get_fold_info(outer_idx, inner_idx)`(fold 하나의 `{node_name: info}` 전체 — `DataFlow`가 노드의 `edges`를 복원할 때 씀)/`remove_hist(node_name=)`
   - `'error'`는 오직 여기서만 보임 — `Experimenter.error_nodes`/`Trainer.get_node_error`가 조회
 
 ### DataFlow / TrainDataFlow (`_flow.py`)
@@ -479,7 +479,7 @@ predictors(name PK, desc, processor, method, adapter, params, edges, tag,
 - 생성자: `(node_specs, selected_nodes, selected_predictors, n_splits, node_objs, v=None, trainer_spec=None)`
 - **Pipeline 의존성 없음** — `node_specs`(`{name: ProcessorSpec}`)만 보유. 실제로 필요한 건 `spec.edges`뿐이라 배포 아티팩트가 가볍다
 - `node_objs`: `{name: [processor_split0, processor_split1, ...]}` — Processor 리스트 (Trainer 독립)
-- **`trainer_spec`**: 출처 — `{name, pipeline_version, n_splits, splitter, splitter_params}`. `Trainer.to_inferencer()`가 `_trainer_spec()`으로 찍어 넣고, 없으면 `None`
+- **`trainer_spec`**: 출처 — `{name, pipeline_version, data_name, data_version, n_splits, splitter, splitter_params}`. `Trainer.to_inferencer()`가 `_trainer_spec()`으로 찍어 넣고, 없으면 `None`
   - **문자열과 원시값만** 담는다(`splitter`는 `_obj_to_ref`로 ref 문자열, `splitter_params`는 `serialize_value`). 프로젝트를 떠나는 유일한 아티팩트라 "어느 Trainer가 어느 pipeline 버전으로 냈나"를 자기가 말할 수 있어야 하는데, 그러자고 Trainer나 splitter 객체를 싣고 다니면 배포 쪽이 프로젝트를 끌고 들어온다
   - `node_specs`가 **무엇을 하는가**를 말하고 이건 **어디서 왔는가**를 말한다 — 스펙만으로는 되짚을 수 없는 절반
   - `split_indices`는 안 담는다 — 원시값이지만 행 수만큼의 배열이라 스펙이 아니라 데이터다
@@ -526,14 +526,14 @@ predictors(name PK, desc, processor, method, adapter, params, edges, tag,
 - **CollectHist** (`collector/_collect_hist.py`): 수집 이력
   ```sql
   collect_hist(collector_name, node_name, outer_idx, inner_idx,  -- PK
-               pipeline_version, status, collect_date, elapsed, info)
+               pipeline_version, data_version, status, collect_date, elapsed, info)
   ```
   - **`experimenter` 컬럼이 없는 이유**: 레지스트리가 이미 Experimenter 하나에 스코프돼 있어 어느 것인지는 **db가 어디 있느냐**로 답한다 — `node_hist`에 이름 컬럼이 없는 것과 같다
   - **키가 fold 단위인 이유**: Collector가 자기 상태를 다루는 단위는 노드(`has_node`/`abort_node`/`reset_nodes`/`_save_node`)지만, 실패는 fold 하나에서 나고 그게 어느 fold였는지가 분석의 시작점. 노드로 접으면 그 정보가 사라짐
   - `status`: `'collected'`(결과 반환) / `'empty'`(예외 없이 `None`) / `'error'`. **`empty`를 따로 가르는 게 핵심** — 실패와 "수집할 게 없음"이 둘 다 `None`이면 구분이 안 된다(보통 `output_var` 설정 실수)
   - `info`(에러 시 JSON): `{phase, type, message, traceback}`. `phase`는 `'output'`(공용 `obj.process` 준비) / `'ext'`(ProcessCollector의 `output_ext`) / `'collect'` / `'push'`
   - `elapsed`는 **`collect()` 호출 시간만** — 단일/멀티 워커에서 같은 의미가 되도록(멀티에선 push가 부모에서 돎)
-  - `record`/`record_all`/`get_hist(collector_name=, node_name=, status=, pipeline_version=)`/`get_status(collector_name, node_name=)`/`get_info`/`get_errors(collector_name=)`/`remove_hist(collector_name=, node_name=)`
+  - `record`/`record_all`/`get_hist(collector_name=, node_name=, status=, pipeline_version=, data_version=)`/`get_status(collector_name, node_name=)`/`get_info`/`get_errors(collector_name=)`/`remove_hist(collector_name=, node_name=)`
   - `get_status`/`get_info`의 키는 `(node_name, outer_idx, inner_idx)`
   - **게이트가 아니라 로그** — `experiment_hist`와 달리 이걸 보고 뭘 스킵하지 않는다. 다만 "`'built'`로 스킵된 fold엔 수집 기록이 없다"가 조회로 드러나서, 이미 다 돌린 실험에 collector를 새로 붙여 `exp()`를 다시 불렀을 때 아무것도 수집 안 되는 상황이 무증상으로 지나가지 않는다
 
@@ -717,6 +717,8 @@ published라서 `versions` 테이블에 status 컬럼도 없다(행의 존재가
 - **바인딩된 버전은 덮어써지지 않는다** — `datasets.set(name, df)`는 새 버전을 만들 뿐이고, 이미 묶인 Experimenter/Trainer는 계속 자기 버전을 읽는다. 그래서 데이터 변경이 실행 중인 것에 새어 들어가지 않는다(`Pipeline` 채택과 같은 원칙)
 - 묶인 버전은 지울 수 없다(`Project.remove_data_version`이 `data_bindings()`로 거부)
 - **데이터셋 이름은 생성 때 고정, 버전만 바꿀 수 있다** — `e.rebind_data(version=None)` / `t.rebind_data(version=None)`(`None`이면 최신). 옛 버전으로 되돌리는 것도 된다(DataStore에 남아 있는 한)
+
+- **이력 행은 자기가 실제로 돈 데이터 버전을 남긴다** — `experiment_hist`/`node_hist`/`collect_hist`의 `data_version`. tracker(`TrialHistTracker`/`NodeInfoTracker`)가 `pipeline_version`과 같은 자리에서 그 실행 시점의 `self.data_version`을 찍는다. 기록이지 게이트가 아니다(`_make_jobs`는 여전히 `status`만 본다) — 재바인딩이 판정 지점이고, 살아남은 행은 다시 쓰지 않으므로 옛 버전을 그대로 말한다. 데이터셋 *이름*은 안 찍는다(실행 하나에 고정이라 experimenter 이름/디렉토리에서 나옴). Collector 자신의 데이터 버전도 안 찍는다(정의 행에 있고, 바꾸는 `exist='replace'`가 이력을 지움)
 
 ### 재바인딩 — `since`만 보고 판정한다
 판정 지점은 재바인딩 하나고(`set_pipeline`과 같은 자리), **옛 데이터를 읽지 않는다** — `DataStore.since(name, version)` → `(rows_since, {col: since})` 두 개를 비교할 뿐이다. `data_stale(version)`이 미리보기이고 `rebind_data`가 그걸 호출해서 지우므로 둘이 갈라질 수 없다.

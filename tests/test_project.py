@@ -1321,12 +1321,13 @@ class TestTrialErrorReporting:
     project's, keyed by experimenter."""
 
     def test_error_trials_reports_the_failed_fold(self, project):
-        project.trials.record('bad', 'run_a', 0, 1, status='error',
+        project.trials.record('bad', 'run_a', 0, 1, status='error', data_version=3,
                               info={'error': {'type': 'ValueError', 'message': 'boom',
                                               'traceback': 'TB'}})
         rows = project.error_trials()
         assert rows == [{'trial_name': 'bad', 'experimenter': 'run_a',
                          'outer_idx': 0, 'inner_idx': 1, 'pipeline_version': None,
+                         'data_version': 3,
                          'type': 'ValueError', 'message': 'boom', 'traceback': 'TB'}]
 
     def test_a_row_without_a_payload_still_answers(self, project):
@@ -2001,6 +2002,54 @@ class TestDataRebind:
     def test_update_data_skips_what_is_already_latest(self, prj):
         self._run(prj)
         assert prj.update_data() == {'experimenters': {}, 'trainers': {}}
+
+    def _stamps(self, rows, key):
+        return {r[key]: r['data_version'] for r in rows}
+
+    def test_history_rows_carry_the_data_version_they_ran_on(self, prj, data3):
+        e = prj.set_experimenter(
+            'run_a', 'train', sp=ShuffleSplit(n_splits=2, test_size=0.2, random_state=0))
+        e.collectors.set_collector(
+            'acc', 'mllabs.MetricCollector', 'mllabs._connector.Connector',
+            params={'output_var': None,
+                    'metric_func': {'__callable__': 'sklearn.metrics.accuracy_score'}})
+        e.build()
+        prj.set_trials([
+            Trial('t1', TREE, {'X': 's1:(*)', 'y': '{target}'}, params={'max_depth': 2}),
+            Trial('t2', TREE, {'X': 's2:(*)', 'y': '{target}'}, params={'max_depth': 2}),
+        ])
+        e.exp(['t1', 't2'])
+        assert {r['data_version'] for r in prj.trials.get_hist(experimenter='run_a')} == {1}
+        assert {r['data_version'] for r in e.node_store.get_hist()} == {1}
+        assert {r['data_version'] for r in e.collectors.hist.get_hist()} == {1}
+
+        prj.datasets.set('train', data3.assign(f2=data3['f2'] * 2))
+        e.rebind_data()
+        e.build()
+        e.exp(['t1', 't2'])
+        assert self._stamps(prj.trials.get_hist(experimenter='run_a'), 'trial_name') == \
+            {'t1': 1, 't2': 2}
+        assert self._stamps(e.node_store.get_hist(), 'node_name') == {'s1': 1, 's2': 2}
+        assert self._stamps(e.collectors.hist.get_hist(), 'node_name') == {'t1': 1, 't2': 2}
+
+        assert {r['trial_name'] for r in prj.trials.get_hist(data_version=2)} == {'t2'}
+        assert {r['node_name'] for r in e.node_store.get_hist(data_version=2)} == {'s2'}
+        assert {r['node_name']
+                for r in prj.get_collect_hist('run_a', data_version=2)} == {'t2'}
+
+    def test_error_reports_carry_the_data_version(self, prj):
+        e = self._run(prj)
+        prj.set_trial(Trial('bad', 'sklearn.tree.NoSuchModel',
+                            {'X': 's1:(*)', 'y': '{target}'}))
+        e.exp(['bad'])
+        assert {r['data_version'] for r in prj.error_trials()} == {1}
+
+    def test_trainer_history_and_inferencer_carry_the_data_version(self, prj):
+        t = self._trainer(prj)
+        assert {r['data_version'] for r in t.node_store.get_hist()} == {1}
+        assert {r['data_version'] for r in t.predictor_store.get_hist()} == {1}
+        spec = t.to_inferencer().trainer_spec
+        assert (spec['data_name'], spec['data_version']) == ('train', 1)
 
     def test_a_rebound_away_version_can_be_removed(self, prj, data3):
         e = self._run(prj)
