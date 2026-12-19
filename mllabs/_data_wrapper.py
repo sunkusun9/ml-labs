@@ -901,28 +901,17 @@ from ._flow import DataSourceProvider
 class DataWrapperProvider(DataSourceProvider):
     """DataSourceProvider backed by a DataWrapper and fold indices.
 
-    _data and _aug_data are transient — not serialized.
-    Only train_idx and valid_idx are persisted.
-
-    Call set_data(data) to re-inject DataWrapper after deserialization.
+    _data is transient — not serialized. Only the indices are persisted.
     """
 
-    def __init__(self, data, train_idx, valid_idx=None, test_idx=None, aug_data=None):
+    def __init__(self, data, train_idx, valid_idx=None, test_idx=None):
         self._data = data
-        self._aug_data = aug_data
         self.train_idx = train_idx
         self.valid_idx = valid_idx
         self.test_idx = test_idx
 
-    def set_data(self, data, aug_data=None):
-        self._data = data
-        self._aug_data = aug_data
-
     def get_train(self):
-        train = self._data.iloc(self.train_idx)
-        if self._aug_data is not None:
-            train = type(train).concat([train, self._aug_data], axis=0)
-        return train
+        return self._data.iloc(self.train_idx)
 
     def get_valid(self):
         if self.valid_idx is None:
@@ -943,4 +932,3 @@ class DataWrapperProvider(DataSourceProvider):
         self.valid_idx = state['valid_idx']
         self.test_idx = state.get('test_idx')
         self._data = None
-        self._aug_data = None

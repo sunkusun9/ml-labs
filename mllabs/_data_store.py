@@ -1,6 +1,7 @@
 import pickle
 import re
 import sqlite3
+import weakref
 from pathlib import Path
 
 from ._common import utc_now
@@ -44,6 +45,7 @@ class DataStore:
         self.path = Path(path)
         self.path.mkdir(parents=True, exist_ok=True)
         self.db_path = self.path / 'data.db'
+        self._loaded = weakref.WeakValueDictionary()
         with sqlite3.connect(str(self.db_path)) as conn:
             conn.executescript(_SCHEMA_SQL)
 
@@ -94,15 +96,30 @@ class DataStore:
         return version
 
     def get(self, name, version=None):
-        if version is None:
-            version = self.latest(name)
-            if version is None:
-                raise KeyError(f"No dataset named {name!r}")
+        version = self.resolve_version(name, version)
+        key = (name, version)
+        data = self._loaded.get(key)
+        if data is not None:
+            return data
         f = self._file(name, version)
         if not f.exists():
             raise KeyError(f"No version {version} of dataset {name!r}")
         with open(f, 'rb') as fp:
-            return pickle.load(fp)
+            data = pickle.load(fp)
+        try:
+            self._loaded[key] = data
+        except TypeError:
+            pass
+        return data
+
+    def resolve_version(self, name, version=None):
+        if version is None:
+            version = self.latest(name)
+            if version is None:
+                raise KeyError(f"No dataset named {name!r}")
+        elif not self._file(name, version).exists():
+            raise KeyError(f"No version {version} of dataset {name!r}")
+        return version
 
     def latest(self, name):
         with sqlite3.connect(str(self.db_path)) as conn:
@@ -178,6 +195,7 @@ class DataStore:
         with sqlite3.connect(str(self.db_path)) as conn:
             conn.execute("DELETE FROM versions WHERE name = ? AND version = ?", (name, version))
             conn.execute("DELETE FROM columns WHERE name = ? AND version = ?", (name, version))
+        self._loaded.pop((name, version), None)
         self._file(name, version).unlink()
 
     def __repr__(self):

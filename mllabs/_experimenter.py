@@ -13,7 +13,6 @@ from ._store import NodeStore
 from ._experimenter_store import ExperimenterStore
 from ._describer import desc_spec
 from ._logger import resolve_logger
-from ._resolver import Resolver
 from .collector import Collectors
 
 
@@ -81,10 +80,9 @@ class OuterFold:
     (inner_idx) tell them apart.
 
     DataWrapperProvider inside each TrainDataFlow persists only indices — DataWrapper is transient.
-    Call set_data(data) to re-inject DataWrapper and cache after load.
     """
 
-    def __init__(self, outer_idx, store, data, test_idx, train_idx_list, cache=None, aug_data=None):
+    def __init__(self, outer_idx, store, data, test_idx, train_idx_list, cache=None):
         self.outer_idx = outer_idx
         self.test_idx = test_idx
         self.data = data
@@ -92,19 +90,13 @@ class OuterFold:
             TrainDataFlow(
                 store=store,
                 data_source=DataWrapperProvider(data, train_idx, valid_idx=valid_idx,
-                                                test_idx=test_idx, aug_data=aug_data),
+                                                test_idx=test_idx),
                 cache=cache,
                 outer_idx=outer_idx,
                 inner_idx=j,
             )
             for j, (train_idx, valid_idx) in enumerate(train_idx_list)
         ]
-    def set_data(self, data, cache=None, aug_data=None):
-        self.data = data
-        for flow in self.train_data_flows:
-            flow.data_source.set_data(data, aug_data)
-            if cache is not None:
-                flow.cache = cache
 
     def get_data(self, data, edges, inner_idx=0):
         return self.train_data_flows[inner_idx].get_data(data, edges)
@@ -137,16 +129,20 @@ class Experimenter():
             created via a Project), created if it does not exist.
         name (str): Experimenter name. This is its identity — the directory
             above and the key used in TrialStore history.
-        data: Input dataset (pandas DataFrame, polars DataFrame, or numpy array).
-        data_names (list[str], optional): Column names override.
+        datastore (DataStore): Where the bound dataset is read from. Injected
+            like *cache* and not persisted.
+        data (str): Name of the dataset in *datastore* this Experimenter runs
+            on. Fixed for its life — a different dataset is a different
+            Experimenter.
+        data_version (int, optional): The version to pin. Omitted, the latest
+            at construction. Name and version are persisted, so reopening
+            reads exactly this version again.
         sp: Outer splitter (sklearn splitter API). Default
             ``ShuffleSplit(n_splits=1, random_state=1)``.
         sp_v: Inner splitter for nested cross-validation. ``None`` disables.
         splitter_params (dict, optional): Maps splitter keyword args to column
             names in *data*, e.g. ``{'y': 'target'}``.
         title (str, optional): Human-readable experiment title.
-        data_key (str, optional): Identifier verified on reload to prevent
-            data mismatch.
         cache (DataCache, optional): Shared LRU cache.
         trial_store (TrialStore, optional): Where this Experimenter reads the
             Trials it is asked to run and records what they did. Injected once,
@@ -187,30 +183,27 @@ class Experimenter():
     """
 
     def __init__(
-            self, path, name, data, data_names = None,
+            self, path, name, datastore, data, data_version=None,
             sp = ShuffleSplit(n_splits=1, random_state=1), sp_v=None,
-            splitter_params=None, title=None, data_key=None,
-            aug_data=None, cache=None, trial_store=None, resolver=None
+            splitter_params=None, title=None,
+            cache=None, trial_store=None, resolver=None
         ):
         self.name = name
         self.trial_store = trial_store
+        self.datastore = datastore
+        self.data_name = data
+        self.data_version = datastore.resolve_version(data, data_version)
+        self.data = wrap(datastore.get(data, self.data_version))
+        data_native = unwrap(self.data)
         self.path = Path(path)
         self.path.mkdir(parents=True, exist_ok=True)
         self._store = ExperimenterStore(self.path)
-        data_native = unwrap(data)
-        self.data = wrap(data)
-        _resolver = resolver if resolver is not None else Resolver()
-        aug_data = _resolver.value(aug_data) if aug_data is not None else None
-        self.aug_data = wrap(aug_data) if aug_data is not None else None
         self.title = title
-        self.data_key = data_key
         self.sp = sp
         self.sp_v = sp_v
         self.splitter_params = splitter_params if splitter_params is not None else {}
 
         split_params = {}
-        if data_names is None:
-            data_names = self.data.get_columns()
         for k, v in self.splitter_params.items():
             split_params[k] = unwrap(self.data.select_columns(v))
 
@@ -243,7 +236,6 @@ class Experimenter():
                 test_idx=test_idx,
                 train_idx_list=inner_folds,
                 cache=self.cache,
-                aug_data=self.aug_data,
             )
             for i, (test_idx, inner_folds) in enumerate(raw_splits)
         ]
@@ -261,23 +253,19 @@ class Experimenter():
         return self.pipeline.version
 
     @staticmethod
-    def load_experimenter(path, data, data_key=None, aug_data=None, cache=None,
-                          trial_store=None, resolver=None):
+    def load_experimenter(path, datastore, cache=None, trial_store=None, resolver=None):
         """Reopen the Experimenter rooted at *path*.
 
         Everything comes out of that directory — meta and splitters from its
         ``__exp.db``, the Pipeline from its ``pipeline.pkl`` — so no Project
-        is involved and no ``pipeline_version`` is resolved.
-        The name is the directory's own.
+        is involved and no ``pipeline_version`` is resolved. The bound
+        dataset's name and pinned version are in the meta, and are read back
+        from *datastore*. The name is the directory's own.
 
         Args:
             path: The Experimenter's base directory.
-            data: Dataset to attach. Must match the original data shape.
-            data_key (str, optional): Must match the saved value, if one was
-                given when the Experimenter was created.
-            aug_data (optional): External data appended to inner train splits.
-                A live dataset, or an ``'@ext:name'`` string resolved against
-                *resolver*'s ``ExtDataProvider`` (see ``Resolver.value``).
+            datastore (DataStore): Holds the dataset this Experimenter is
+                bound to.
             cache (DataCache, optional): Shared LRU cache.
             trial_store (TrialStore, optional): Not saved on disk, so a
                 reopened Experimenter has one only if it is given one here.
@@ -289,8 +277,8 @@ class Experimenter():
             Experimenter: The reopened Experimenter.
 
         Raises:
-            KeyError: If *path* holds no saved Experimenter.
-            ValueError: If *data_key* does not match the saved value.
+            KeyError: If *path* holds no saved Experimenter, or *datastore*
+                no longer holds its pinned dataset version.
         """
         path = Path(path)
         if not ExperimenterStore.stored_at(path):
@@ -300,20 +288,14 @@ class Experimenter():
         if meta is None:
             raise KeyError(f"No experimenter saved at {path}")
 
-        saved_data_key = meta.get('data_key')
-        if saved_data_key is not None and saved_data_key != data_key:
-            raise ValueError(
-                f"data_key mismatch: saved='{saved_data_key}', provided='{data_key}'"
-            )
-
         splitters = store.load_splitters() or {}
         # 'sp' has a non-None default; passing the stored None through would
         # break the split rather than fall back to it.
         split_kwargs = {k: v for k, v in splitters.items() if v is not None}
         exp = Experimenter(
-            path, meta['name'], data,
-            title=meta.get('title'), data_key=saved_data_key,
-            aug_data=aug_data, cache=cache, trial_store=trial_store, resolver=resolver,
+            path, meta['name'], datastore, meta['data_name'],
+            data_version=meta['data_version'], title=meta.get('title'),
+            cache=cache, trial_store=trial_store, resolver=resolver,
             **split_kwargs,
         )
         pipeline = store.load_pipeline()
@@ -1019,7 +1001,8 @@ class Experimenter():
     def _save(self):
         self._store.save({
             'name': self.name,
-            'data_key': self.data_key,
+            'data_name': self.data_name,
+            'data_version': self.data_version,
             'title': self.title,
             'pipeline_version': self.pipeline_version,
         })

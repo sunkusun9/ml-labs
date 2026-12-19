@@ -11,7 +11,7 @@ from mllabs._experimenter import Experimenter
 from mllabs._cache import DataCache
 from mllabs._store import NodeStore
 from mllabs._flow import DataFlow
-from mllabs import Project, Trial, Connector, MetricCollector, Collectors
+from mllabs import Project, Trial, Connector, MetricCollector, Collectors, DataStore
 
 TREE = 'sklearn.tree.DecisionTreeClassifier'
 DT_EDGES = {'X': '{f1, f2, f3}', 'y': '{target}'}
@@ -37,9 +37,17 @@ def sample_data():
     })
 
 
+def _ds(tmp_path, data):
+    ds = DataStore(tmp_path / 'ds')
+    ds.set('train', data)
+    return ds
+
+
 @pytest.fixture
 def project(tmp_path, sample_data):
-    return Project(tmp_path / 'proj', data=sample_data)
+    project = Project(tmp_path / 'proj')
+    project.datasets.set('train', sample_data)
+    return project
 
 
 @pytest.fixture
@@ -53,7 +61,7 @@ def pipeline(project):
 def exp(project, pipeline):
     version = pipeline.build().version
     return project.set_experimenter(
-        'e1',
+        'e1', 'train',
         sp=ShuffleSplit(n_splits=2, test_size=0.2, random_state=42), pipeline_version=version,
     )
 
@@ -175,7 +183,7 @@ class TestExperimenterInit:
 
     def test_with_inner_split(self, tmp_path, sample_data):
         e = Experimenter(
-            path=tmp_path / 'exp_inner', name='e_inner', data=sample_data,
+            path=tmp_path / 'exp_inner', name='e_inner', datastore=_ds(tmp_path, sample_data), data='train',
             sp=ShuffleSplit(n_splits=2, test_size=0.2, random_state=42),
             sp_v=KFold(n_splits=3, shuffle=True, random_state=42),
         )
@@ -188,20 +196,16 @@ class TestExperimenterInit:
         user_grps = {k: v for k, v in pipeline.grps.items() if not k.startswith('__')}
         assert len(user_grps) == 0
 
-    def test_data_key(self, tmp_path, sample_data):
-        e = Experimenter(path=tmp_path / 'dk', name='e_dk', data=sample_data, data_key='test_key')
-        assert e.data_key == 'test_key'
-
-    def test_accepts_already_wrapped_data(self, tmp_path, sample_data):
-        """The mirror of Trainer's native-data case: the splitter is fed
-        ``data_native``, which has to be unwrapped whichever form came in."""
-        from mllabs._data_wrapper import wrap
-        e = Experimenter(
-            path=tmp_path / 'wrapped', name='e_wrapped', data=wrap(sample_data),
-            sp=ShuffleSplit(n_splits=2, test_size=0.2, random_state=42),
-        )
-        assert e.get_n_splits() == 2
+    def test_binds_the_named_dataset(self, tmp_path, sample_data):
+        e = Experimenter(path=tmp_path / 'b', name='b', datastore=_ds(tmp_path, sample_data),
+                         data='train')
+        assert (e.data_name, e.data_version) == ('train', 1)
         assert e.data.get_shape()[0] == len(sample_data)
+
+    def test_unknown_dataset_raises(self, tmp_path, sample_data):
+        with pytest.raises(KeyError, match='nope'):
+            Experimenter(path=tmp_path / 'b', name='b', datastore=_ds(tmp_path, sample_data),
+                         data='nope')
 
 
 class TestBuild:
@@ -324,7 +328,7 @@ class TestExpTakesNames:
         assert len(project.trials.list_trials()) == 1
 
     def test_without_a_trial_store_it_refuses(self, tmp_path, sample_data, pipeline):
-        standalone = Experimenter(path=tmp_path / 'solo', name='solo', data=sample_data)
+        standalone = Experimenter(path=tmp_path / 'solo', name='solo', datastore=_ds(tmp_path, sample_data), data='train')
         standalone.set_pipeline(pipeline.build())
         with pytest.raises(RuntimeError, match='trial_store'):
             standalone.exp(['dt'])
@@ -333,7 +337,7 @@ class TestExpTakesNames:
         assert exp.trial_store is project.trials
 
     def test_a_reopened_one_is_given_it_too(self, project, sample_data, exp):
-        reopened = Project(project.path, data=sample_data)
+        reopened = Project(project.path)
         assert reopened.experimenters['e1'].trial_store is reopened.trials
 
 
@@ -383,7 +387,7 @@ class TestExp:
             'acc', 'mllabs.MetricCollector', 'mllabs._connector.Connector',
             params={'output_var': None, 'metric_func': {'__callable__': 'test_experimenter.accuracy_metric'}},
         )
-        reopened = Experimenter.load_experimenter(exp.path, sample_data)
+        reopened = Experimenter.load_experimenter(exp.path, project.datasets)
         assert reopened.collectors.names() == ['acc']
 
 
@@ -560,7 +564,7 @@ class TestSetPipeline:
     def test_no_pipeline_is_nothing_to_build(self, tmp_path, sample_data):
         """Having no Pipeline is a state, not a fault: the default is the empty
         one, so there is simply nothing to build."""
-        e = Experimenter(path=tmp_path / 'no_pipeline', name='e1', data=sample_data)
+        e = Experimenter(path=tmp_path / 'no_pipeline', name='e1', datastore=_ds(tmp_path, sample_data), data='train')
         assert e.pipeline.is_empty
         assert e.pipeline_version is None
         e.build()
@@ -570,7 +574,7 @@ class TestSetPipeline:
         nodes at all is still a working one — no preprocessing, raw columns."""
         from mllabs import TrialStore, Trial
         store = TrialStore(tmp_path)
-        e = Experimenter(path=tmp_path / 'no_pipeline', name='e1', data=sample_data,
+        e = Experimenter(path=tmp_path / 'no_pipeline', name='e1', datastore=_ds(tmp_path, sample_data), data='train',
                          trial_store=store)
         trial = Trial('dt', 'sklearn.tree.DecisionTreeClassifier',
                       edges={'X': '{f1, f2}', 'y': '{target}'},
@@ -585,7 +589,7 @@ class TestSetPipeline:
         assert exp.pipeline.pipeline_id == pipeline.pipeline_id
 
     def test_builder_is_rejected(self, tmp_path, sample_data, pipeline):
-        e = Experimenter(path=tmp_path / 'reject', name='e1', data=sample_data)
+        e = Experimenter(path=tmp_path / 'reject', name='e1', datastore=_ds(tmp_path, sample_data), data='train')
         with pytest.raises(TypeError, match='built Pipeline'):
             e.set_pipeline(pipeline)
 
@@ -594,7 +598,7 @@ class TestSetPipeline:
         under edit used to be allowed, but a Trial names the version it was
         authored against and an adopted draft has no number to check it
         against."""
-        e = Experimenter(path=tmp_path / 'draft', name='e1', data=sample_data)
+        e = Experimenter(path=tmp_path / 'draft', name='e1', datastore=_ds(tmp_path, sample_data), data='train')
         with pytest.raises(ValueError, match='draft'):
             e.set_pipeline(pipeline.draft())
 
@@ -605,24 +609,25 @@ class TestSetPipeline:
         exp.set_pipeline(pipeline.build())
         assert (exp.path / 'pipeline.pkl').exists()
 
-    def test_pipeline_is_restored_from_the_run_directory(self, exp, pipeline, sample_data):
+    def test_pipeline_is_restored_from_the_run_directory(self, project, exp, pipeline):
         """load_experimenter picks the Pipeline back up from the directory —
         nothing resolves a version."""
         _setup_stage(pipeline, exp)
         exp.build()
 
-        reopened = Experimenter.load_experimenter(exp.path, sample_data)
+        reopened = Experimenter.load_experimenter(exp.path, project.datasets)
         assert reopened.pipeline is not None
         assert reopened.pipeline.get_node_names() == exp.pipeline.get_node_names()
         assert reopened.get_status('scaler') == 'built'
 
     def test_a_standalone_run_persists_its_own_pipeline(self, tmp_path, sample_data, pipeline):
         """No Project, no injected store — the run still keeps its Pipeline."""
-        e = Experimenter(tmp_path / 'bare', 'bare', sample_data)
+        ds = _ds(tmp_path, sample_data)
+        e = Experimenter(tmp_path / 'bare', 'bare', ds, 'train')
         e.set_pipeline(pipeline.build())
         assert (e.path / 'pipeline.pkl').exists()
 
-        reopened = Experimenter.load_experimenter(e.path, sample_data)
+        reopened = Experimenter.load_experimenter(e.path, ds)
         assert reopened.name == 'bare'
         assert reopened.pipeline is not None
 
@@ -645,7 +650,7 @@ class TestStaleNodes:
     def test_nothing_adopted_is_nothing_stale(self, tmp_path, sample_data, pipeline):
         """The empty Pipeline means 'no prior definition', not 'nothing was
         built'; diffing against it would name every node."""
-        e = Experimenter(path=tmp_path / 'fresh', name='e1', data=sample_data)
+        e = Experimenter(path=tmp_path / 'fresh', name='e1', datastore=_ds(tmp_path, sample_data), data='train')
         assert e.stale_nodes(pipeline.build()) == []
 
     def test_unchanged_definition_is_nothing_stale(self, exp, pipeline):
@@ -694,7 +699,7 @@ class TestSaveLoad:
         trial = _dt()
         exp.exp(_folds(trial, exp))
 
-        loaded = Experimenter.load_experimenter(exp.path, sample_data,
+        loaded = Experimenter.load_experimenter(exp.path, project.datasets,
                                                trial_store=project.trials)
         flow = loaded.outer_folds[0].train_data_flows[0]
         # Reopening reads no artifact: what it recovers is the ability to.
@@ -707,7 +712,7 @@ class TestSaveLoad:
         _setup_stage(pipeline, exp)
         exp.build()
 
-        loaded = Experimenter.load_experimenter(exp.path, sample_data,
+        loaded = Experimenter.load_experimenter(exp.path, project.datasets,
                                                trial_store=project.trials)
         assert loaded.pipeline is not None
         assert 'scaler' in loaded.pipeline.nodes
@@ -715,14 +720,13 @@ class TestSaveLoad:
         loaded.exp(_folds(trial, loaded))  # uses restored pipeline, no set_pipeline needed
         assert _trial_built(project.trials, 'dt', loaded)
 
-    def test_load_data_key_mismatch(self, project, sample_data):
-        e = project.set_experimenter('dk', data_key='key_a')
-        with pytest.raises(ValueError, match='data_key'):
-            Experimenter.load_experimenter(e.path, sample_data, data_key='key_b')
+    def test_load_restores_the_data_binding(self, project, exp):
+        loaded = Experimenter.load_experimenter(exp.path, project.datasets)
+        assert (loaded.data_name, loaded.data_version) == ('train', exp.data_version)
 
     def test_load_preserves_splits(self, project, exp, pipeline, sample_data):
         _setup_stage(pipeline, exp)
-        loaded = Experimenter.load_experimenter(exp.path, sample_data)
+        loaded = Experimenter.load_experimenter(exp.path, project.datasets)
         assert loaded.get_n_splits() == exp.get_n_splits()
         assert loaded.get_n_splits_inner() == exp.get_n_splits_inner()
 
@@ -736,7 +740,8 @@ class TestSaveLoad:
     def test_meta_lives_in_the_runs_own_store(self, exp):
         meta = exp._store.fetch()
         assert meta['name'] == exp.name
-        assert set(meta.keys()) == {'name', 'data_key', 'title', 'pipeline_version'}
+        assert set(meta.keys()) == {'name', 'data_name', 'data_version', 'title',
+                                    'pipeline_version'}
 
     def test_splitters_live_in_the_store(self, exp):
         """Not a side file — the store owns them, as a blob (sklearn splitters

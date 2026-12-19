@@ -10,7 +10,6 @@ from ._trial import Trial
 from ._edge_dsl import parse, eval_expr, referenced_nodes
 from ._logger import resolve_logger
 from ._pipeline import Pipeline
-from ._resolver import Resolver
 from ._serialize import _obj_to_ref, serialize_value
 from ._common import (resolve_common_status, require_built_pipeline,
                       require_published_pipeline)
@@ -27,9 +26,9 @@ class TrainFold:
     get_test_data() returns None (Trainer has no separate test set).
     """
 
-    def __init__(self, split_idx, store, data, train_idx, valid_idx=None, cache=None, aug_data=None):
+    def __init__(self, split_idx, store, data, train_idx, valid_idx=None, cache=None):
         self.split_idx = split_idx
-        provider = DataWrapperProvider(data, train_idx, valid_idx=valid_idx, aug_data=aug_data)
+        provider = DataWrapperProvider(data, train_idx, valid_idx=valid_idx)
         self.train_data_flows = [
             TrainDataFlow(
                 store=store,
@@ -39,11 +38,6 @@ class TrainFold:
                 inner_idx=0,
             )
         ]
-
-    def set_data(self, data, cache=None, aug_data=None):
-        self.train_data_flows[0].data_source.set_data(data, aug_data)
-        if cache is not None:
-            self.train_data_flows[0].cache = cache
 
     def get_test_data(self, edges, inner_idx=0):
         return None
@@ -78,6 +72,10 @@ class Trainer:
     :class:`~mllabs.PredictorStore` with the definitions themselves, so a
     reloaded Trainer comes back with its selection intact.
 
+    The dataset is bound by name in *datastore* and pinned to *data_version*
+    (latest at construction when omitted), both persisted, exactly as for
+    :class:`~mllabs.Experimenter`.
+
     Attributes:
         name (str): Trainer name.
         pipeline (Pipeline): The adopted Pipeline, kept as this Trainer's own
@@ -94,10 +92,13 @@ class Trainer:
         train_folds (list[TrainFold]): Per-split data flows and artifact stores.
     """
 
-    def __init__(self, path, name, data, splitter=None, splitter_params=None,
-                 aug_data=None, cache=None, resolver=None):
+    def __init__(self, path, name, datastore, data, data_version=None, splitter=None,
+                 splitter_params=None, cache=None, resolver=None):
         self.name = name
-        self.data = wrap(data)
+        self.datastore = datastore
+        self.data_name = data
+        self.data_version = datastore.resolve_version(data, data_version)
+        self.data = wrap(datastore.get(data, self.data_version))
         self.path = Path(path)
         self.path.mkdir(parents=True, exist_ok=True)
         self.splitter = splitter
@@ -109,9 +110,6 @@ class Trainer:
         self.predictor_path = self.path / '__predictors'
         self.predictor_store = NodeStore(self.predictor_path)
         self.predictor_defs = PredictorStore(self.predictor_path)
-        _resolver = resolver if resolver is not None else Resolver()
-        aug_data = _resolver.value(aug_data) if aug_data is not None else None
-        self.aug_data = wrap(aug_data) if aug_data is not None else None
 
         self.pipeline = Pipeline.empty()
 
@@ -120,7 +118,7 @@ class Trainer:
         self.save()
 
     @staticmethod
-    def load_trainer(path, data, aug_data=None, cache=None, resolver=None):
+    def load_trainer(path, datastore, cache=None, resolver=None):
         """Reopen the Trainer rooted at *path*.
 
         Everything comes out of that directory — meta and splits from its
@@ -131,10 +129,8 @@ class Trainer:
 
         Args:
             path: The Trainer's base directory.
-            data: Dataset to attach.
-            aug_data (optional): External data appended to train splits. A
-                live dataset, or an ``'@ext:name'`` string resolved against
-                *resolver*'s ``ExtDataProvider`` (see ``Resolver.value``).
+            datastore (DataStore): Holds the dataset this Trainer is bound to;
+                its name and pinned version come from the meta.
             cache (DataCache, optional): Shared LRU cache.
             resolver (Resolver, optional): Resolves a stored spec's params
                 into live objects at Processor-construction time (see
@@ -145,7 +141,8 @@ class Trainer:
             Trainer: The reopened Trainer.
 
         Raises:
-            KeyError: If *path* holds no saved Trainer.
+            KeyError: If *path* holds no saved Trainer, or *datastore* no
+                longer holds its pinned dataset version.
         """
         path = Path(path)
         if not TrainerStore.stored_at(path):
@@ -158,7 +155,10 @@ class Trainer:
 
         trainer = object.__new__(Trainer)
         trainer.name = meta['name']
-        trainer.data = wrap(data)
+        trainer.datastore = datastore
+        trainer.data_name = meta['data_name']
+        trainer.data_version = datastore.resolve_version(meta['data_name'], meta['data_version'])
+        trainer.data = wrap(datastore.get(trainer.data_name, trainer.data_version))
         trainer.path = path
         trainer.splitter = splits.get('splitter')
         trainer.splitter_params = splits.get('splitter_params') or {}
@@ -169,9 +169,6 @@ class Trainer:
         trainer.predictor_path = path / '__predictors'
         trainer.predictor_store = NodeStore(trainer.predictor_path)
         trainer.predictor_defs = PredictorStore(trainer.predictor_path)
-        _resolver = resolver if resolver is not None else Resolver()
-        aug_data = _resolver.value(aug_data) if aug_data is not None else None
-        trainer.aug_data = wrap(aug_data) if aug_data is not None else None
         trainer.pipeline = Pipeline.empty()
         trainer.train_folds = trainer._make_train_folds(splits.get('split_indices'))
 
@@ -211,11 +208,11 @@ class Trainer:
             full_idx = np.arange(n_rows)
             return [
                 TrainFold(0, self.node_store, self.data, full_idx, valid_idx=None,
-                          cache=self.cache, aug_data=self.aug_data)
+                          cache=self.cache)
             ]
         return [
             TrainFold(i, self.node_store, self.data, train_idx, valid_idx=valid_idx,
-                      cache=self.cache, aug_data=self.aug_data)
+                      cache=self.cache)
             for i, (train_idx, valid_idx) in enumerate(split_indices)
         ]
 
@@ -942,6 +939,8 @@ class Trainer:
             ]
         self._store.save({
             'name': self.name,
+            'data_name': self.data_name,
+            'data_version': self.data_version,
             'pipeline_version': self.pipeline_version,
         })
         self._store.save_splits(self.name, {

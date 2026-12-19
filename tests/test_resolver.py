@@ -1,7 +1,8 @@
 import pytest
 import pandas as pd
 
-from mllabs import Resolver, ExtDataProvider, Collectors, Connector, Experimenter, PipelineBuilder
+from mllabs import (Resolver, ExtDataProvider, Collectors, Connector, Experimenter,
+                    PipelineBuilder, DataStore)
 
 
 class TestResolverProcessorAndInstance:
@@ -121,7 +122,9 @@ class TestResolverThroughExperimenterBuild:
         pipeline = p.build()
 
         data = pd.DataFrame({'f1': [1.0, 2.0, 3.0, 4.0], 'target': [0, 1, 0, 1]})
-        e = Experimenter(tmp_path / 'exp', 'run', data,
+        ds = DataStore(tmp_path / 'ds')
+        ds.set('train', data)
+        e = Experimenter(tmp_path / 'exp', 'run', ds, 'train',
                          resolver=Resolver(ext_data=provider))
         e.set_pipeline(pipeline)
         e.build()
@@ -141,7 +144,9 @@ class TestResolverThroughExperimenterBuild:
         pipeline = p.build()
 
         data = pd.DataFrame({'f1': [1.0, 2.0, 3.0, 4.0], 'target': [0, 1, 0, 1]})
-        e = Experimenter(tmp_path / 'exp', 'run', data)
+        ds = DataStore(tmp_path / 'ds')
+        ds.set('train', data)
+        e = Experimenter(tmp_path / 'exp', 'run', ds, 'train')
         e.set_pipeline(pipeline)
         e.build()
 

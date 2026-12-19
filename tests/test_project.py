@@ -24,7 +24,9 @@ def sample_data():
 
 @pytest.fixture
 def project(tmp_path, sample_data):
-    return Project(tmp_path / 'proj', data=sample_data)
+    project = Project(tmp_path / 'proj')
+    project.datasets.set('train', sample_data)
+    return project
 
 
 @pytest.fixture
@@ -96,20 +98,17 @@ class TestProjectLayout:
 
     def test_the_builder_persists(self, project, sample_data):
         project.pipeline.set_grp('g', processor=TREE, method='predict', edges={'X': '{f1}'})
-        again = Project(project.path, data=sample_data)
+        again = Project(project.path)
         assert 'g' in again.pipeline.grps
 
-    def test_the_dataset_is_the_projects(self, project, sample_data, tmp_path):
-        """The one thing an Experimenter cannot restore from its own directory,
-        so without it here every question needs the caller to bring a frame."""
+    def test_datasets_persist(self, project, sample_data):
         reopened = Project(project.path)
-        assert reopened.data.shape == sample_data.shape
+        assert reopened.datasets.get('train').shape == sample_data.shape
 
-    def test_no_data_is_an_error_not_a_guess(self, tmp_path):
+    def test_unknown_dataset_is_an_error_not_a_guess(self, tmp_path):
         empty = Project(tmp_path / 'empty')
-        assert empty.data is None
-        with pytest.raises(ValueError, match='no data'):
-            empty.set_experimenter('e')
+        with pytest.raises(KeyError, match='train'):
+            empty.set_experimenter('e', 'train')
 
     def test_project_owns_no_collector_registry(self, project, sample_data):
         """A registry belongs to the Experimenter that writes into it — Collector
@@ -118,7 +117,7 @@ class TestProjectLayout:
         assert not hasattr(project, 'collectors')
         assert not (project.path / 'collectors').exists()
 
-        e = project.set_experimenter('run_a')
+        e = project.set_experimenter('run_a', 'train')
         assert e.collectors.path == e.path / 'collectors'
 
 
@@ -403,7 +402,7 @@ class TestSetCollector:
     TestProjectLayout.test_project_owns_no_collector_registry)."""
 
     def test_registers_on_the_named_experimenter(self, project, sample_data):
-        e = project.set_experimenter('run_a')
+        e = project.set_experimenter('run_a', 'train')
         mc = project.set_collector(
             'run_a', 'acc', 'mllabs.MetricCollector', 'mllabs._connector.Connector',
             params={'output_var': None,
@@ -421,7 +420,7 @@ class TestGetCollector:
     same proxy relationship (no registry of its own)."""
 
     def test_reads_back_the_registered_one(self, project, sample_data):
-        project.set_experimenter('run_a')
+        project.set_experimenter('run_a', 'train')
         mc = project.set_collector(
             'run_a', 'acc', 'mllabs.MetricCollector', 'mllabs._connector.Connector',
             params={'output_var': None,
@@ -429,7 +428,7 @@ class TestGetCollector:
         assert project.get_collector('run_a', 'acc') is mc
 
     def test_unregistered_name_returns_none(self, project, sample_data):
-        project.set_experimenter('run_a')
+        project.set_experimenter('run_a', 'train')
         assert project.get_collector('run_a', 'nope') is None
 
     def test_unknown_experimenter_raises(self, project):
@@ -444,7 +443,7 @@ class TestGetCollectHist:
     def _run(self, project, builder, name='run_a'):
         version = builder.build().version
         e = project.set_experimenter(
-            name,
+            name, 'train',
             sp=ShuffleSplit(n_splits=2, test_size=0.2, random_state=0), pipeline_version=version,
         )
         e.build()
@@ -476,7 +475,7 @@ class TestProjectBuildProxy:
 
     def test_builds_the_named_experimenter(self, project, builder, sample_data):
         version = builder.build().version
-        e = project.set_experimenter('run_a', pipeline_version=version)
+        e = project.set_experimenter('run_a', 'train', pipeline_version=version)
         project.build('run_a')
         assert e.get_status('scaler') == 'built'
 
@@ -486,13 +485,13 @@ class TestProjectBuildProxy:
 
     def test_os_log_defaults_to_capturing_native_chatter(self, project, builder, sample_data):
         version = builder.build().version
-        e = project.set_experimenter('run_a', pipeline_version=version)
+        e = project.set_experimenter('run_a', 'train', pipeline_version=version)
         project.build('run_a')
         assert (e.path / '__worker_logs' / 'master.log').exists()
 
     def test_os_log_false_skips_capture(self, project, builder, sample_data):
         version = builder.build().version
-        e = project.set_experimenter('run_a', pipeline_version=version)
+        e = project.set_experimenter('run_a', 'train', pipeline_version=version)
         project.build('run_a', os_log=False)
         assert not (e.path / '__worker_logs' / 'master.log').exists()
 
@@ -504,7 +503,7 @@ class TestProjectExpProxy:
     def test_runs_trials_on_the_named_experimenter(self, project, builder, sample_data):
         version = builder.build().version
         e = project.set_experimenter(
-            'run_a', sp=ShuffleSplit(n_splits=1, test_size=0.2, random_state=0),
+            'run_a', 'train', sp=ShuffleSplit(n_splits=1, test_size=0.2, random_state=0),
             pipeline_version=version,
         )
         e.build()
@@ -519,7 +518,7 @@ class TestProjectExpProxy:
     def test_os_log_defaults_to_capturing_native_chatter(self, project, builder, sample_data):
         version = builder.build().version
         e = project.set_experimenter(
-            'run_a', sp=ShuffleSplit(n_splits=1, test_size=0.2, random_state=0),
+            'run_a', 'train', sp=ShuffleSplit(n_splits=1, test_size=0.2, random_state=0),
             pipeline_version=version,
         )
         e.build()
@@ -530,7 +529,7 @@ class TestProjectExpProxy:
     def test_os_log_false_skips_capture(self, project, builder, sample_data):
         version = builder.build().version
         e = project.set_experimenter(
-            'run_a', sp=ShuffleSplit(n_splits=1, test_size=0.2, random_state=0),
+            'run_a', 'train', sp=ShuffleSplit(n_splits=1, test_size=0.2, random_state=0),
             pipeline_version=version,
         )
         e.build()
@@ -828,7 +827,7 @@ class TestExperimenterUnderProject:
         if version is None:
             version = builder.build().version
         return project.set_experimenter(
-            name,
+            name, 'train',
             sp=ShuffleSplit(n_splits=2, test_size=0.2, random_state=0), pipeline_version=version,
         )
 
@@ -856,7 +855,7 @@ class TestExperimenterUnderProject:
         e = self._exp(project, builder)
         e.build()
 
-        reopened = Experimenter.load_experimenter(e.path, sample_data)
+        reopened = Experimenter.load_experimenter(e.path, project.datasets)
         assert reopened.name == 'run_a'
         assert reopened.get_n_splits() == e.get_n_splits()
         assert reopened.pipeline is not None
@@ -872,7 +871,7 @@ class TestExperimenterUnderProject:
         for f in project.pipeline_path.glob('v*.pkl'):
             f.unlink()
 
-        loaded = Project(project.path, data=sample_data).experimenters['run_a']
+        loaded = Project(project.path).experimenters['run_a']
         assert loaded.pipeline is not None
         assert loaded.get_status('scaler') == 'built'
 
@@ -881,14 +880,14 @@ class TestExperimenterUnderProject:
         """The published version, not the working copy — adding an
         Experimenter is not an occasion to mint one."""
         published = builder.build().version
-        e = project.set_experimenter('bare')
+        e = project.set_experimenter('bare', 'train')
         assert e.pipeline_version == published
         assert len(project.list_pipeline_versions()) == 2   # v0 and this one
 
     def test_adding_before_anything_is_built_adopts_v0(self, project, sample_data):
         """Version 0 is the empty Pipeline every project is created with, so
         there is always something to adopt and nothing to special-case."""
-        e = project.set_experimenter('bare')
+        e = project.set_experimenter('bare', 'train')
         assert e.pipeline_version == 0
         assert e.pipeline.is_empty
         e.build()                       # nothing to build, and that is not an error
@@ -897,7 +896,7 @@ class TestExperimenterUnderProject:
         """Published is frozen, which is exactly what a Trainer is allowed to
         adopt — the default never hands it the working copy."""
         published = builder.build().version
-        t = project.set_trainer('bare_t')
+        t = project.set_trainer('bare_t', 'train')
         assert t.pipeline_version == published
 
     def test_switching_version_resets_stale_nodes(self, project, builder, sample_data):
@@ -925,7 +924,7 @@ class TestExperimenterUnderProject:
         p.set_node('s2', grp='scale2')
         version = p.build().version
         e = project.set_experimenter(
-            'chained',
+            'chained', 'train',
             sp=ShuffleSplit(n_splits=1, test_size=0.2, random_state=0), pipeline_version=version,
         )
         e.build()
@@ -944,7 +943,7 @@ class TestExperimenterUnderProject:
         p.set_node('s2', grp='scale2')
         version = p.build().version
         e = project.set_experimenter(
-            'chained_multi',
+            'chained_multi', 'train',
             sp=ShuffleSplit(n_splits=1, test_size=0.2, random_state=0), pipeline_version=version,
         )
         e.build(n_jobs=2)
@@ -980,8 +979,8 @@ class TestExperimenterUnderProject:
     def test_the_registry_opens_only_what_it_is_not_holding(self, project, builder,
                                                             sample_data):
         e = self._exp(project, builder, name='a')
-        reopened = Project(project.path, data=sample_data)
-        b = reopened.set_experimenter('b')
+        reopened = Project(project.path)
+        b = reopened.set_experimenter('b', 'train')
         assert reopened.experimenters['b'] is b
         assert reopened.experimenters['a'].name == 'a'
         assert reopened.experimenters['a'] is not e
@@ -1018,27 +1017,26 @@ class TestExperimenterUnderProject:
     def test_a_taken_name_cannot_be_added_over(self, project, builder, sample_data):
         self._exp(project, builder)
         with pytest.raises(ValueError, match='already exists'):
-            project.set_experimenter('run_a')
+            project.set_experimenter('run_a', 'train')
 
     def test_trainers_are_indexed_too(self, project, builder, sample_data):
         version = builder.build().version
-        project.set_trainer('t1', pipeline_version=version)
+        project.set_trainer('t1', 'train', pipeline_version=version)
         assert project.list_trainers() == ['t1']
         assert project.list_experimenters() == []
 
     def test_reload_restores_name_and_version(self, project, builder, sample_data):
         e = self._exp(project, builder)
         e.build()
-        loaded = Project(project.path, data=sample_data).experimenters['run_a']
+        loaded = Project(project.path).experimenters['run_a']
         assert loaded.name == 'run_a'
         assert loaded.pipeline_version == e.pipeline_version
         assert loaded.get_status('scaler') == 'built'
 
-    def test_reload_checks_data_key(self, project, builder, sample_data):
-        builder.build()
-        e = project.set_experimenter('keyed', data_key='k1')
-        with pytest.raises(ValueError, match='data_key mismatch'):
-            Experimenter.load_experimenter(e.path, sample_data, data_key='wrong')
+    def test_reload_restores_the_data_binding(self, project, builder, sample_data):
+        e = self._exp(project, builder)
+        loaded = Project(project.path).experimenters['run_a']
+        assert (loaded.data_name, loaded.data_version) == ('train', e.data_version)
 
     def test_trials_run_and_land_in_hist(self, project, builder, sample_data):
         e = self._exp(project, builder)
@@ -1126,15 +1124,15 @@ class TestSetExperimenterExist:
         """Only checked once a name is actually taken — exist= only ever
         matters when there is something to decide about."""
         version = builder.build().version
-        project.set_experimenter('run_a', pipeline_version=version)
+        project.set_experimenter('run_a', 'train', pipeline_version=version)
         with pytest.raises(ValueError, match='Unknown exist mode'):
-            project.set_experimenter('run_a', exist='bogus')
+            project.set_experimenter('run_a', 'train', exist='bogus')
 
     def test_skip_returns_the_managed_one_unexamined(self, project, builder, sample_data):
         version = builder.build().version
-        e = project.set_experimenter('run_a', pipeline_version=version)
+        e = project.set_experimenter('run_a', 'train', pipeline_version=version)
         e.build()
-        again = project.set_experimenter('run_a', exist='skip')
+        again = project.set_experimenter('run_a', 'train', exist='skip')
         assert again is e
         assert e.get_status('scaler') == 'built'   # untouched, not recreated
 
@@ -1142,21 +1140,21 @@ class TestSetExperimenterExist:
                                                                 sample_data):
         """Nothing indexed means 'skip' has no existing object to hand back —
         this is not the same situation as a name this project manages."""
-        Experimenter(project.exp_path('outsider'), 'outsider', sample_data)
+        Experimenter(project.exp_path('outsider'), 'outsider', project.datasets, 'train')
         assert 'outsider' not in project.list_experimenters()
         with pytest.raises(ValueError, match='already holds one'):
-            project.set_experimenter('outsider', exist='skip')
+            project.set_experimenter('outsider', 'train', exist='skip')
 
     def test_replace_recreates_a_managed_one(self, project, builder, sample_data):
         version = builder.build().version
         e = project.set_experimenter(
-            'run_a', sp=ShuffleSplit(n_splits=2, test_size=0.2, random_state=0),
+            'run_a', 'train', sp=ShuffleSplit(n_splits=2, test_size=0.2, random_state=0),
             pipeline_version=version,
         )
         e.build()
         assert e.get_status('scaler') == 'built'
 
-        replaced = project.set_experimenter('run_a', pipeline_version=version, exist='replace')
+        replaced = project.set_experimenter('run_a', 'train', pipeline_version=version, exist='replace')
         assert replaced is not e
         assert project.experimenters['run_a'] is replaced
         assert replaced.get_status('scaler') is None   # fresh directory, nothing built yet
@@ -1164,26 +1162,27 @@ class TestSetExperimenterExist:
     def test_replace_clears_an_occupied_but_unmanaged_directory(self, project, builder,
                                                                 sample_data):
         version = builder.build().version
-        Experimenter(project.exp_path('outsider'), 'outsider', sample_data)
+        Experimenter(project.exp_path('outsider'), 'outsider', project.datasets, 'train')
 
-        e = project.set_experimenter('outsider', pipeline_version=version, exist='replace')
+        e = project.set_experimenter('outsider', 'train', pipeline_version=version,
+                                     exist='replace')
         assert project.list_experimenters() == ['outsider']
         assert e.pipeline_version == version
 
     def test_trainer_replace_recreates_a_managed_one(self, project, builder, sample_data):
         version = builder.build().version
-        t = project.set_trainer('bare_t', pipeline_version=version)
+        t = project.set_trainer('bare_t', 'train', pipeline_version=version)
         t.train()   # no Predictors -> just builds every Pipeline node
         assert t.get_status('scaler') == 'built'
 
-        replaced = project.set_trainer('bare_t', pipeline_version=version, exist='replace')
+        replaced = project.set_trainer('bare_t', 'train', pipeline_version=version, exist='replace')
         assert project.trainers['bare_t'] is replaced
         assert replaced.get_status('scaler') is None
 
     def test_trainer_skip_returns_the_managed_one(self, project, builder, sample_data):
         version = builder.build().version
-        t = project.set_trainer('bare_t', pipeline_version=version)
-        again = project.set_trainer('bare_t', exist='skip')
+        t = project.set_trainer('bare_t', 'train', pipeline_version=version)
+        again = project.set_trainer('bare_t', 'train', exist='skip')
         assert again is t
 
 
@@ -1194,7 +1193,7 @@ class TestExpChecksTheVersion:
 
     def _exp(self, project, builder, name='run_a', version=None):
         return project.set_experimenter(
-            name,
+            name, 'train',
             sp=ShuffleSplit(n_splits=1, test_size=0.2, random_state=0),
             pipeline_version=version,
         )
@@ -1238,7 +1237,7 @@ class TestExpChecksTheVersion:
         """Some folds left means new results would land beside the old ones."""
         builder.build()
         e = project.set_experimenter(
-            'run_b',
+            'run_b', 'train',
             sp=ShuffleSplit(n_splits=2, test_size=0.2, random_state=0))
         e.build()
         project.set_trial(_trial())
@@ -1299,7 +1298,7 @@ class TestTrialErrorReporting:
         """error_nodes is Pipeline nodes only — the two halves used to come back
         from one call, indistinguishable in the output."""
         version = builder.build().version
-        e = project.set_experimenter('run_a',
+        e = project.set_experimenter('run_a', 'train',
                                  pipeline_version=version)
         project.trials.record('bad', 'run_a', 0, 0, status='error')
         assert e.error_nodes() == []
@@ -1311,7 +1310,7 @@ class TestStaleNodes:
 
     @staticmethod
     def _built_exp(project, builder, name='run_a'):
-        e = project.set_experimenter(name, pipeline_version=builder.build().version)
+        e = project.set_experimenter(name, 'train', pipeline_version=builder.build().version)
         e.build()
         return e
 
@@ -1329,7 +1328,7 @@ class TestStaleNodes:
         """Under their own key: exp/{name} and trainers/{name} are separate
         namespaces, so one flat mapping would drop a shared name silently."""
         self._built_exp(project, builder, 'shared')
-        project.set_trainer('shared', pipeline_version=builder.build().version)
+        project.set_trainer('shared', 'train', pipeline_version=builder.build().version)
         builder.set_node('scaler', grp='scale', exist='replace', params={'with_std': False})
 
         assert project.stale_nodes() == {
@@ -1352,14 +1351,14 @@ class TestStaleNodes:
         rather than quietly answering in full."""
         self._built_exp(project, builder, 'run_a')
         self._built_exp(project, builder, 'run_b')
-        project.set_trainer('t1', pipeline_version=builder.build().version)
+        project.set_trainer('t1', 'train', pipeline_version=builder.build().version)
         builder.set_node('scaler', grp='scale', exist='replace', params={'with_std': False})
         assert project.stale_nodes(experimenter='run_a') == {
             'experimenters': {'run_a': ['scaler']}, 'trainers': {}}
 
     def test_narrowed_to_one_trainer(self, project, builder, sample_data):
         self._built_exp(project, builder, 'run_a')
-        project.set_trainer('t1', pipeline_version=builder.build().version)
+        project.set_trainer('t1', 'train', pipeline_version=builder.build().version)
         builder.set_node('scaler', grp='scale', exist='replace', params={'with_std': False})
         assert project.stale_nodes(trainer='t1') == {
             'experimenters': {}, 'trainers': {'t1': ['scaler']}}
@@ -1367,80 +1366,12 @@ class TestStaleNodes:
     def test_published_pipeline_asks_the_other_direction(self, project, builder, sample_data):
         """How far behind an Experimenter is: it adopted v0, the project has
         since published the node."""
-        e = project.set_experimenter('run_a',
+        e = project.set_experimenter('run_a', 'train',
                                      pipeline_version=builder.build().version)
         e.build()
         builder.set_node('scaler', grp='scale', exist='replace', params={'with_std': False})
         builder.build()
         assert project.stale_nodes(project.load_pipeline())['experimenters'] == {'run_a': ['scaler']}
-
-
-class TestSetData:
-    """set_data(data) is a commit point like set_pipeline: it resets whatever
-    the new data invalidates for every Experimenter/Trainer this project
-    manages (#148), before writing the new data."""
-
-    @staticmethod
-    def _built_exp(project, builder, name='run_a'):
-        e = project.set_experimenter(name, pipeline_version=builder.build().version)
-        e.build()
-        return e
-
-    def test_first_set_data_stales_nothing(self, tmp_path, sample_data):
-        """No prior data means nothing to have diverged from — the same
-        reasoning as diffing against the empty Pipeline."""
-        project = Project(tmp_path / 'fresh')
-        project.set_data(sample_data)
-        assert project.data.equals(sample_data)
-
-    def test_unrelated_column_added_leaves_the_node_built(self, project, builder, sample_data):
-        e = self._built_exp(project, builder)
-        assert e.get_status('scaler') == 'built'
-
-        new_data = sample_data.assign(extra=1)
-        project.set_data(new_data)
-        assert project.experimenters['run_a'].get_status('scaler') == 'built'
-
-    def test_removed_referenced_column_resets_the_node(self, project, builder, sample_data):
-        e = self._built_exp(project, builder)
-        assert e.get_status('scaler') == 'built'
-
-        renamed = sample_data.rename(columns={'f1': 'f1_renamed'})
-        project.set_data(renamed)
-        assert project.experimenters['run_a'].get_status('scaler') is None
-
-    def test_trainers_are_reset_too(self, project, builder, sample_data):
-        """Checked on the already-held Trainer directly, not through a
-        reopen — reopening re-adopts the Pipeline, and its still-declared
-        schema requiring 'f1' is a separate concern (check_data_compatibility)
-        from the column-level staleness this test is about."""
-        t = project.set_trainer('t1', pipeline_version=builder.build().version)
-        t.train()
-        assert t.get_status('scaler') == 'built'
-
-        renamed = sample_data.rename(columns={'f1': 'f1_renamed'})
-        project.set_data(renamed)
-        assert t.get_status('scaler') is None
-
-    def test_stale_nodes_preview_matches_what_set_data_would_do(self, project, builder, sample_data):
-        self._built_exp(project, builder)
-        renamed = sample_data.rename(columns={'f1': 'f1_renamed'})
-
-        preview = project.stale_nodes(data=renamed)
-        assert preview['experimenters'] == {'run_a': ['scaler']}
-
-        project.set_data(renamed)
-        assert project.experimenters['run_a'].get_status('scaler') is None
-
-    def test_reopens_already_held_runs_against_the_new_data(self, project, builder, sample_data):
-        """Resetting artifacts is not enough on its own — an Experimenter
-        already held in memory still has the old data's splits until it is
-        reopened."""
-        self._built_exp(project, builder)
-        held_before = project.experimenters['run_a']
-
-        project.set_data(sample_data.assign(extra=1))
-        assert project.experimenters['run_a'] is not held_before
 
 
 class TestPublishPipeline:
@@ -1449,7 +1380,7 @@ class TestPublishPipeline:
 
     @staticmethod
     def _built_exp(project, builder, name='run_a'):
-        e = project.set_experimenter(name, pipeline_version=builder.build().version)
+        e = project.set_experimenter(name, 'train', pipeline_version=builder.build().version)
         e.build()
         return e
 
@@ -1496,7 +1427,7 @@ class TestPublishPipeline:
         """An Experimenter loses artifacts that rebuild; a Trainer loses
         trained models for good. The default declines to spend the second."""
         self._built_exp(project, builder)
-        t = project.set_trainer('t1', pipeline_version=builder.build().version)
+        t = project.set_trainer('t1', 'train', pipeline_version=builder.build().version)
         builder.set_node('scaler', grp='scale', exist='replace', params={'with_std': False})
 
         report = project.publish_pipeline()
@@ -1555,7 +1486,7 @@ class TestPendingTrials:
 
     def test_feeds_straight_into_exp(self, project, builder, sample_data):
         version = builder.build().version
-        e = project.set_experimenter('run_a',
+        e = project.set_experimenter('run_a', 'train',
                                  sp=ShuffleSplit(n_splits=2, test_size=0.2, random_state=0), pipeline_version=version)
         e.build()
         project.set_trial(_trial())
@@ -1572,7 +1503,7 @@ class TestRemoveTrial:
     def _run(self, project, builder, name='run_a'):
         version = builder.build().version
         e = project.set_experimenter(
-            name,
+            name, 'train',
             sp=ShuffleSplit(n_splits=2, test_size=0.2, random_state=0), pipeline_version=version,
         )
         e.build()
@@ -1727,7 +1658,7 @@ class TestTrainerUnderProject:
         p.set_node('s2', grp='scale2')
         version = p.build().version
 
-        t = project.set_trainer('trained_chain', pipeline_version=version)
+        t = project.set_trainer('trained_chain', 'train', pipeline_version=version)
         t.train([Predictor('dt', TREE, {'X': 's2:(*)', 'y': '{target}'},
                            params={'max_depth': 3, 'random_state': 0})])
         assert t.get_status('s1') == 'built'
@@ -1747,7 +1678,7 @@ class TestTrainerUnderProject:
         p.set_node('s2', grp='scale2')
         version = p.build().version
 
-        t = project.set_trainer('trained_chain_multi', pipeline_version=version)
+        t = project.set_trainer('trained_chain_multi', 'train', pipeline_version=version)
         t.train([Predictor('dt', TREE, {'X': 's2:(*)', 'y': '{target}'},
                            params={'max_depth': 3, 'random_state': 0})], n_jobs=2)
         assert t.get_status('s1') == 'built'
@@ -1773,10 +1704,10 @@ class TestTrainerUnderProject:
 
         predictor = Predictor('dt', TREE, {'X': 's2:(*)', 'y': '{target}'},
                               params={'max_depth': 3, 'random_state': 0})
-        t = project.set_trainer('trainer_reload', pipeline_version=version)
+        t = project.set_trainer('trainer_reload', 'train', pipeline_version=version)
         t.train([predictor])
 
-        loaded = Project(project.path, data=sample_data).trainers['trainer_reload']
+        loaded = Project(project.path).trainers['trainer_reload']
         flow = loaded.train_folds[0].train_data_flows[0]
         assert flow.node_objs == {}
 
@@ -1806,12 +1737,12 @@ class TestTrainerUnderProject:
         p.set_node('s1', grp='scale')
         version = p.build().version
 
-        t = project.set_trainer('t_standalone', pipeline_version=version)
+        t = project.set_trainer('t_standalone', 'train', pipeline_version=version)
         t.train([Predictor('dt', TREE, {'X': 's1:(*)', 'y': '{target}'},
                            params={'max_depth': 3, 'random_state': 0})])
         assert (t.path / 'pipeline.pkl').exists()
 
-        reopened = Trainer.load_trainer(t.path, wrap(sample_data))
+        reopened = Trainer.load_trainer(t.path, project.datasets)
         assert reopened.pipeline is not None
         assert reopened.pipeline_version == version
         assert reopened.selected_nodes == ['s1']

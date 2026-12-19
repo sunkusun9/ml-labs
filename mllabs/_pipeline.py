@@ -230,10 +230,7 @@ def _ds_columns_unchanged(edges, old_source, new_source):
 
     *old_source*/*new_source* are whatever ``eval_expr`` can read a
     DataSource segment against — a declared schema wrapped in
-    ``_SchemaColumns`` (``diff_from``, which has no real data to work with),
-    or a real ``DataWrapper`` when the comparison is against actual data
-    (``Pipeline.stale_nodes_for_data``), where dtype selectors (``@numeric``
-    etc.) resolve too, not just names.
+    ``_SchemaColumns`` (``diff_from``, which has no real data to work with).
 
     Segments that can't be resolved (dtype/processor ``@selector``s against
     a bare schema, or a column no longer present) are treated as changed —
@@ -794,31 +791,6 @@ class Pipeline:
                     stale.add(name)
                     break
         return stale
-
-    def stale_nodes_for_data(self, old_data, new_data):
-        """Node names this Pipeline would drop if *new_data* replaced *old_data*.
-
-        The counterpart of :meth:`diff_from` for a change in the data rather
-        than in the Pipeline definition: a DataSource-origin edge segment
-        that resolves to a different column set under *new_data* than under
-        *old_data* stales that node and everything downstream of it, even
-        though the declared ``schema``/``targets`` never changed.
-
-        Compared against real data rather than a declared schema (unlike
-        ``diff_from``'s DataSource-change case), so dtype selectors
-        (``@numeric`` etc.) resolve too, not just bare names.
-
-        Args:
-            old_data, new_data (DataWrapper): Already-wrapped datasets.
-
-        Returns:
-            set[str]: Node names to reset.
-        """
-        roots = [
-            name for name in self.topo_order()
-            if not _ds_columns_unchanged(self.nodes[name].edges, old_data, new_data)
-        ]
-        return set(_affected_nodes(self.nodes, roots))
 
     def check_data_compatibility(self, data):
         """Verify *data* contains every column declared in the DataSource schema.

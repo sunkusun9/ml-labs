@@ -170,6 +170,29 @@ class TestRemoveVersion:
         assert store.set('train', df) == 3
 
 
+class TestSharing:
+
+    def test_held_version_is_shared(self, store, df):
+        store.set('train', df)
+        assert store.get('train', 1) is store.get('train', 1)
+
+    def test_released_when_nobody_holds_it(self, store, df):
+        import gc
+        store.set('train', df)
+        store.get('train', 1)
+        gc.collect()
+        assert ('train', 1) not in store._loaded
+
+    def test_numpy_is_shared(self, store):
+        store.set('arr', np.zeros((2, 2)))
+        assert store.get('arr') is store.get('arr')
+
+    def test_polars_is_shared(self, store):
+        pl = pytest.importorskip('polars')
+        store.set('p', pl.DataFrame({'a': [1, 2]}))
+        assert store.get('p') is store.get('p')
+
+
 class TestPersistence:
 
     def test_reopen(self, tmp_path, df):

@@ -79,11 +79,11 @@ class TestExtDataProvider:
 
 class TestProjectExtData:
     def test_project_owns_an_ext_data_provider(self, tmp_path):
-        project = Project(tmp_path / 'proj', data=pd.DataFrame({'a': [1]}))
+        project = Project(tmp_path / 'proj')
         project.ext_data.register('kaggle_test', {'x': 1})
         assert project.ext_data.get('kaggle_test') == {'x': 1}
 
     def test_ext_data_survives_reopening_the_project(self, tmp_path):
-        Project(tmp_path / 'proj', data=pd.DataFrame({'a': [1]})).ext_data.register('t', [1, 2])
-        reopened = Project(tmp_path / 'proj', data=pd.DataFrame({'a': [1]}))
+        Project(tmp_path / 'proj').ext_data.register('t', [1, 2])
+        reopened = Project(tmp_path / 'proj')
         assert reopened.ext_data.get('t') == [1, 2]

@@ -42,6 +42,12 @@ def sample_data():
     })
 
 
+def _project(path, data):
+    project = Project(path)
+    project.datasets.set('train', data)
+    return project
+
+
 def _pipeline_version(project):
     """A single-stage Pipeline (StandardScaler) — the model itself is a Trial,
     not a pipeline node, since Pipeline is stage-only under the current
@@ -97,9 +103,9 @@ def _run(built, *trials, collectors=None, n_jobs=1):
 @pytest.fixture
 def built_exp(tmp_path, sample_data):
     """Stage built; Trial 'dt' defined but not yet exp()'d."""
-    project = Project(tmp_path / 'proj_built', data=sample_data)
+    project = _project(tmp_path / 'proj_built', sample_data)
     version = _pipeline_version(project)
-    e = project.set_experimenter('exp_built',
+    e = project.set_experimenter('exp_built', 'train',
                              sp=ShuffleSplit(n_splits=2, test_size=0.2, random_state=42), pipeline_version=version)
     e.build()
     trial = Trial('dt', TREE, EDGES, params={'max_depth': 3, 'random_state': 42})
@@ -109,9 +115,9 @@ def built_exp(tmp_path, sample_data):
 @pytest.fixture
 def built_exp_inner(tmp_path, sample_data):
     """Same as built_exp, plus an inner CV split (KFold, 3 folds)."""
-    project = Project(tmp_path / 'proj_inner', data=sample_data)
+    project = _project(tmp_path / 'proj_inner', sample_data)
     version = _pipeline_version(project)
-    e = project.set_experimenter('exp_inner',
+    e = project.set_experimenter('exp_inner', 'train',
                              sp=ShuffleSplit(n_splits=2, test_size=0.2, random_state=42),
                              sp_v=KFold(n_splits=3, shuffle=True, random_state=42), pipeline_version=version)
     e.build()
@@ -122,9 +128,9 @@ def built_exp_inner(tmp_path, sample_data):
 @pytest.fixture
 def multi_head_exp(tmp_path, sample_data):
     """Two Trials ('dt1', 'dt2') reading the same stage, neither exp()'d yet."""
-    project = Project(tmp_path / 'proj_multi', data=sample_data)
+    project = _project(tmp_path / 'proj_multi', sample_data)
     version = _pipeline_version(project)
-    e = project.set_experimenter('exp_multi',
+    e = project.set_experimenter('exp_multi', 'train',
                              sp=ShuffleSplit(n_splits=2, test_size=0.2, random_state=42), pipeline_version=version)
     e.build()
     trial1 = Trial('dt1', TREE, EDGES, params={'max_depth': 3, 'random_state': 42})
@@ -944,7 +950,7 @@ class TestRegistryIsPerRun:
     @staticmethod
     def _run_one(project, name, version, trial):
         e = project.set_experimenter(
-            name,
+            name, 'train',
             sp=ShuffleSplit(n_splits=2, test_size=0.2, random_state=42), pipeline_version=version)
         e.build()
         mc = e.collectors.set_collector(
@@ -955,7 +961,7 @@ class TestRegistryIsPerRun:
 
     @pytest.fixture
     def two_runs(self, tmp_path, sample_data):
-        project = Project(tmp_path / 'proj_two', data=sample_data)
+        project = _project(tmp_path / 'proj_two', sample_data)
         version = _pipeline_version(project)
         trial = Trial('dt', TREE, EDGES, params={'max_depth': 3, 'random_state': 42})
         a = self._run_one(project, 'run_a', version, trial)
@@ -1125,9 +1131,9 @@ class TestProcessCollector:
 
     @pytest.fixture
     def proba_exp(self, tmp_path, sample_data):
-        project = Project(tmp_path / 'proj_proba', data=sample_data)
+        project = _project(tmp_path / 'proj_proba', sample_data)
         version = _pipeline_version(project)
-        e = project.set_experimenter('exp_proba',
+        e = project.set_experimenter('exp_proba', 'train',
                                  sp=ShuffleSplit(n_splits=2, test_size=0.2, random_state=42), pipeline_version=version)
         e.build()
         trial = Trial('dt', TREE, EDGES, method='predict_proba', params={'max_depth': 3, 'random_state': 42})
