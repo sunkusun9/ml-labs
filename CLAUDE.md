@@ -381,6 +381,23 @@ trial_seq(id)  -- 오토인크리먼트뿐, next_name()의 전역 카운터
 - `data.pkl`과 달리 **여러 개**를 이름으로 구분해 들고 있어야 해서(메인 데이터는 하나뿐이라 `Project._data`처럼 메모리에 캐싱해도 안전하지만, 이건 개수가 안 정해져 있어 전부 캐싱하면 메모리를 예측 불가능하게 먹음) — 아예 캐싱을 안 하는 쪽을 택함
 - 파일 하나당 하나의 pickle(`{path}/{name}.pkl`) — `CollectorStore`의 `params`(JSON `TEXT` 컬럼)와 달리 이 provider 자체는 ref-spec 검증이나 구조 강제가 없다. 순수 pickle in/out — 산 객체를 그대로 여기 등록해두고 정의 쪽에는 이름만 남기는 게 이 클래스의 요점이라서
 
+### DataStore (`_data_store.py`)
+이름 있는 데이터셋의 버전 레지스트리(#151). main/ext 구분이 없다 — 모든 데이터셋이 이름 하나씩. **Pipeline 버전과 무관한 별개 축**이다(DataSource는 입력의 모양만, 어느 데이터의 몇 번 버전인지는 쓰는 쪽이 말한다).
+
+```sql
+versions(name, version, created_at, note, n_rows, rows_since)   PK(name, version)
+columns(name, version, col, pos, dtype, since)                  PK(name, version, col)
+```
+- 파일은 `{path}/{name}/v{n}.pkl`, db는 `{path}/data.db`. 이름 규칙 `^[a-z][a-z0-9_]*$`(`check_data_name` — 대소문자 무시 파일시스템 때문에 소문자만). 번호는 **v1부터**(Pipeline의 v0 같은 "빈 상태"가 데이터엔 없다), `MAX+1`이라 지운 번호는 재사용 안 됨
+- **`set(name, data, note=None)`**: 최신 버전을 읽어 `DataWrapper.diff_from`으로 **값 비교**. 아무것도 안 다르면 **최신 번호를 그대로 반환하고 아무것도 안 쓴다**(`PipelineBuilder.build()`와 같은 규칙 — prep을 다시 돌려도 버전이 안 쌓임)
+- **`since`(컬럼별)**: 그 컬럼의 지금 값이 몇 번 버전부터인가. 새 버전에서 바뀐/추가된 컬럼은 새 번호, 나머지는 이전 `since`를 물려받는다. **행이 바뀌면 전 컬럼이 새 번호**. `rows_since`는 행 정체성의 같은 값
+  - 그래서 두 버전 사이의 변화(`diff(name, old, new)`, `diff_from`과 같은 모양)를 **데이터를 안 읽고** `since` 비교만으로 답한다 — 건너뛴 버전(v2→v5)도 diff를 이어붙일 필요 없이 정확. 별도 diff 컬럼을 두지 않는 이유(한 사실은 한 곳)
+  - 받아들인 부정확: 값을 바꿨다가 옛 값으로 되돌린 컬럼은 새 `since`를 받아 바뀐 것으로 읽힌다 — 남는 쪽이 아니라 더 지우는 쪽이라 안전
+  - `col`은 `str(col)`로 저장(numpy의 정수 컬럼은 `'0'`, `'1'`), `pos`가 원래 순서
+- `get(name, version=None)`(없으면 최신, 없는 건 `KeyError`)/`latest`/`versions`/`columns`/`names`/`in`
+- **`remove_version(name, version)`은 최신을 거부한다** — 다음 `set()`이 비교할 대상이 최신이라서. 누가 그 버전을 쓰고 있는지는 이 store가 모른다(그 판정은 쓰는 쪽을 아는 자리의 몫)
+- 메모리 캐시 없음 — 매 `get()`이 디스크에서 읽는다
+
 ### Resolver (`_resolver.py`)
 spec을 실제 값으로 푸는 지점을 하나로 모은 것. `_serialize.py`의 `resolve_processor`/`resolve_instance`/`resolve_ref_values`는 순수 함수라 spec만으로 답이 나오지만, `'@ext:name'` 값은 그 프로젝트의 `ExtDataProvider`를 알아야 풀리므로 순수 함수로 못 둔다 — `Resolver`가 그 함수들을 감싸고 상태(`ext_data`) 하나를 더한 게 전부다.
 
