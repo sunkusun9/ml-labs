@@ -17,7 +17,7 @@ Project ─────────── owns the directory layout and what is 
 
 `Project` hands out paths from one root and holds the state that spans runs:
 
-- the **dataset** (`data` / `aug_data`) — the one thing a run cannot restore from its own directory
+- the **datasets** — a `DataStore` of named, versioned datasets that runs and Collectors refer to by `(name, version)`
 - the pipeline — one per project, with its version lifecycle
 - the `TrialStore` — every Trial definition and every fold outcome, from every Experimenter
 - the shared `DataCache`
@@ -29,14 +29,14 @@ Everything else belongs to an individual run. A `Project` is a convenience over 
 
 ## A run owns its own state
 
-An `Experimenter` or `Trainer` keeps, inside its own directory, its splitter, the Pipeline it adopted, its node artifacts and its history. So a run reopens from its path alone:
+An `Experimenter` or `Trainer` keeps, inside its own directory, its splitter, the Pipeline it adopted, its node artifacts and its history. The data is the one exception: the directory records only which dataset and which version it is bound to, and the data itself is read from an injected `DataStore`. So a run reopens from its path and a `DataStore`:
 
 ```python
-e = Experimenter.load_experimenter('exp/cv', df)     # no Project involved
-t = Trainer.load_trainer('trainers/final', df)
+e = Experimenter.load_experimenter('exp/cv', project.datasets)     # no Project involved
+t = Trainer.load_trainer('trainers/final', project.datasets)
 ```
 
-The `pipeline_version` a run records is **provenance** — it names which project version its copy was taken from, and is not needed to reopen anything.
+The `pipeline_version` a run records is **provenance** — it names which project version its copy was taken from, and is not needed to reopen anything. The data version is a binding rather than provenance: it is what the run reads, and moving it is an explicit `rebind_data()` that drops exactly what the changed columns invalidate.
 
 This is why `Project` indexes run *names* and nothing more: there is no second copy of a run's state to drift out of sync. It does hold the live objects it has opened, so the same name gives back the same one — two instances over a single directory would each carry their own Collectors and node caches.
 

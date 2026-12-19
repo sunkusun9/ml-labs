@@ -2,8 +2,6 @@
 
 ::: mllabs.Project
 
+::: mllabs.DataStore
+
 ::: mllabs.TrialStore
-
-::: mllabs.ExtDataProvider
-
-::: mllabs.Resolver

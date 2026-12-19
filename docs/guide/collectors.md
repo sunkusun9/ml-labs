@@ -36,9 +36,11 @@ A registry belongs to one run on purpose. Everything a Collector writes is keyed
 
 ### How they persist
 
-A definition is stored as parts to reassemble, never as a pickled instance: a plain-text row (`name`, `collector`, `connector`, `path`) plus the constructor `params`, itself plain JSON in a `TEXT` column — the same validation and the same `{'__ref__': ..., '__params__': {...}}` / `'@ext:name'` spec forms a Pipeline node's `params` accepts. Loading calls the same builder `set_collector` does, so registering and restoring take one path.
+A definition is stored as parts to reassemble, never as a pickled instance: a plain-text row (`name`, `collector`, `connector`, `path`, `data_version`) plus the constructor `params`, itself plain JSON in a `TEXT` column — the same validation and the same `{'__ref__': ..., '__params__': {...}}` spec forms a Pipeline node's `params` accepts. Loading calls the same builder `set_collector` does, so registering and restoring take one path.
 
-A live object in `params` — `ProcessCollector(ext_data=df)` taking a raw DataFrame — is rejected the same way a Pipeline node rejects a live processor. Register the data on `project.ext_data` instead and pass a `'@ext:name'` reference (see [ProcessCollector](#processcollector) below).
+A live object in `params` — a raw DataFrame for `ProcessCollector`'s `ext_data` — is rejected the same way a Pipeline node rejects a live processor. A Collector that reads a dataset names it instead: its class declares which param holds a dataset name (`data_param`), the version is pinned at registration in the `data_version` column (latest when omitted), and the registry reads it from the run's `DataStore` when assembling the instance (see [ProcessCollector](#processcollector) below). `data_version=` on a Collector that reads no dataset is an error. To move it to another version, re-register with `exist='replace'`.
+
+`remove_collector(name)` — and so `exist='replace'` — drops the definition, its `CollectHist` rows and its storage directory, so a changed definition never sits on top of results it did not produce.
 
 !!! warning "Collector classes must be importable at module level"
     A class defined inside a function cannot be resolved from its reference, and multi-worker runs pickle collectors out to workers.
@@ -249,12 +251,13 @@ oc.get_outputs('lgb1')            # {(outer_idx, inner_idx): entry}
 Predicts on external data — a test set — using the same fitted upstream nodes the fold used.
 
 ```python
-project.ext_data.register('test_set', test_df)
+project.datasets.set('test', test_df)
 
 collectors.set_collector(
     'test_preds', 'mllabs.collector.ProcessCollector',
     {'__ref__': 'mllabs.Connector', '__params__': {'node_query': 'lgb.*'}},
-    params={'ext_data': '@ext:test_set', 'output_var': None, 'method': 'mean'},
+    params={'ext_data': 'test', 'output_var': None, 'method': 'mean'},
+    data_version=None,          # latest at registration; pass a number to pin another
 )
 ```
 
@@ -266,7 +269,7 @@ pc.get_output(nodes=None, agg='mean')
 pc.get_output(nodes=['lgb1'], agg='mean')
 ```
 
-`ext_data` is resolved from `'@ext:test_set'` at build time through the Experimenter's injected `Resolver` — the DataFrame itself never touches the stored definition, so a raw DataFrame in `params` is rejected up front instead of surviving as an unvalidated pickle.
+`ext_data` is a dataset name. The registry pins its version at registration and reads that version from the Experimenter's `DataStore` whenever it assembles the Collector, so a reopened run predicts on exactly the same test set. A version a Collector is pinned to shows up in `project.data_bindings()` and cannot be removed.
 
 ## Related
 

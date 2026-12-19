@@ -8,7 +8,7 @@ An `Experimenter` runs one cross-validation experiment: it builds the Pipeline's
 from sklearn.model_selection import StratifiedKFold, StratifiedShuffleSplit
 
 e = project.set_experimenter(
-    'cv5',
+    'cv5', 'train',
     sp=StratifiedKFold(n_splits=5, shuffle=True, random_state=42),
     sp_v=StratifiedShuffleSplit(n_splits=1, train_size=0.9, random_state=42),
     splitter_params={'y': 'target'},
@@ -19,7 +19,7 @@ e = project.set_experimenter(
 - `sp` — the outer splitter. Its held-out part is the *test* fold of each outer split.
 - `sp_v` — the inner splitter, giving each outer fold a train/validation pair for things like early stopping. `None` means one inner fold with no validation set.
 - `splitter_params` — maps a splitter keyword to a column, so `{'y': 'target'}` makes the split stratified on that column.
-- `data=` defaults to the project's; `pipeline_version=` defaults to the latest published one. Any published version is adoptable; only a draft is refused.
+- `'train'` names the dataset in `project.datasets`; `data_version=` pins a version and defaults to the latest. `pipeline_version=` defaults to the latest published one. Any published version is adoptable; only a draft is refused.
 
 The name is the identity: it is the directory under `exp/` and the key under which every fold outcome is filed in the `TrialStore`.
 
@@ -28,7 +28,7 @@ The name is the identity: it is the directory under `exp/` and the key under whi
 
     ```python
     e = project.experimenters['cv5']
-    e = Experimenter.load_experimenter('exp/cv5', df)   # no Project needed
+    e = Experimenter.load_experimenter('exp/cv5', project.datasets)   # no Project needed — just a DataStore
     ```
 
 ## Adopting a Pipeline
@@ -195,21 +195,32 @@ e.get_worker_logs()          # {'master': ..., 0: ..., 1: ...}
 
 While the capture is open and `n_jobs > 1`, each worker gets its own log file too.
 
-## Extra training data
+## Rebinding to another data version
 
-`aug_data` appends rows to the inner training split at the DataSource level. It is not persisted, so it has to be supplied again wherever the Experimenter is opened.
-
-Register it once on the project's `ext_data` (a named registry that reads fresh from disk, unlike the cached main dataset), then pass a `'@ext:name'` reference:
+An Experimenter is bound to one version of its dataset. Adding a new version to `project.datasets` changes nothing for it until it is rebound:
 
 ```python
-project.ext_data.register('extra', extra_df)
-project.set_experimenter('cv5', aug_data='@ext:extra')
+project.datasets.set('train', df.assign(new_feature=...))   # → 2
+
+e.data_stale()          # preview: {'splits': False, 'nodes': [...], 'trials': [...]}
+e.rebind_data()         # act — same answer, now applied; None means latest
+e.rebind_data(1)        # back to an older version works the same way
 ```
 
-Reopening through `project.experimenters['cv5']` does **not** re-supply `aug_data` — it was never persisted, and the project has no way to remember it for you. Pass it again on the standalone path instead:
+What gets dropped is judged from the per-column `since` the `DataStore` keeps — the old data is never loaded:
+
+1. **Split inputs.** If the rows changed (`rows_since`), or a column named in `splitter_params` changed, the splits are recomputed and everything goes. Otherwise the existing split indices are kept as they are.
+2. **Nodes.** A node whose DataSource segments resolve to different columns, or read a column whose `since` changed, is reset — along with everything downstream. A dtype selector on the DataSource (`*@numeric`) cannot be resolved from column names alone, so it counts as changed.
+3. **Trials** that ran here, by the same rule. A Trial reading a node the current Pipeline no longer has cannot be judged and is dropped too. Their results in this Experimenter (history and collected data) are removed so the next `exp()` reruns them.
+
+Everything else is kept, and its history keeps the `data_version` it actually ran on — every row in `experiment_hist`, `node_hist` and `collect_hist` is stamped, and `get_hist(data_version=...)` filters by it.
+
+The new data must satisfy the Pipeline's DataSource schema; if it does not, nothing changes. To move every managed Experimenter (and optionally Trainer) to its dataset's latest version at once:
 
 ```python
-e = Experimenter.load_experimenter('exp/cv5', df, aug_data='@ext:extra', resolver=project.resolver)
+project.update_data(dry_run=True)    # {'experimenters': {name: {from, to, splits, nodes, trials}}, 'trainers': {}}
+project.update_data()                # checks them all first, then rebinds
+project.update_data(trainers=True)
 ```
 
 ## Related
