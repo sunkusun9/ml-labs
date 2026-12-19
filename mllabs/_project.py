@@ -14,6 +14,7 @@ from pathlib import Path
 
 from ._cache import DataCache
 from ._data_store import DataStore
+from ._data_wrapper import wrap
 from ._trial import Trial
 from ._trial_store import TrialStore
 from ._project_store import ProjectStore
@@ -1003,6 +1004,28 @@ class Project:
             exp.set_pipeline(pipeline)
         for trainer in selected_trainers.values():
             trainer.set_pipeline(pipeline)
+        return report
+
+    def update_data(self, experimenters=True, trainers=False, dry_run=False):
+        selected = {
+            'experimenters': self.experimenters if experimenters else {},
+            'trainers': self.trainers if trainers else {},
+        }
+        report = {kind: {} for kind in selected}
+        moves = []
+        for kind, runs in selected.items():
+            for name, run in runs.items():
+                latest = self.datasets.latest(run.data_name)
+                if latest == run.data_version:
+                    continue
+                run.pipeline.check_data_compatibility(
+                    wrap(self.datasets.get(run.data_name, latest)))
+                report[kind][name] = {'from': run.data_version, 'to': latest,
+                                      **run.data_stale(latest)}
+                moves.append((run, latest))
+        if not dry_run:
+            for run, latest in moves:
+                run.rebind_data(latest)
         return report
 
     def _seed_base_version(self):

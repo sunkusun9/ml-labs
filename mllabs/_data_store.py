@@ -172,6 +172,10 @@ class DataStore:
             self._rows_since(name, version)
         return [dict(r) for r in rows]
 
+    def since(self, name, version):
+        return (self._rows_since(name, version),
+                {c['col']: c['since'] for c in self.columns(name, version)})
+
     def diff(self, name, old, new):
         old_since = {c['col']: c['since'] for c in self.columns(name, old)}
         new_since = {c['col']: c['since'] for c in self.columns(name, new)}

@@ -67,7 +67,7 @@ def _stop_native_redirect(state):
     state['log_f'].close()
 from ._common import (resolve_common_status, require_built_pipeline,
                       require_published_pipeline, error_payload)
-from ._pipeline import Pipeline
+from ._pipeline import Pipeline, data_edges_stale, split_inputs_changed
 
 
 
@@ -184,7 +184,6 @@ class Experimenter():
         self.data_name = data
         self.data_version = datastore.resolve_version(data, data_version)
         self.data = wrap(datastore.get(data, self.data_version))
-        data_native = unwrap(self.data)
         self.path = Path(path)
         self.path.mkdir(parents=True, exist_ok=True)
         self._store = ExperimenterStore(self.path)
@@ -193,31 +192,46 @@ class Experimenter():
         self.sp_v = sp_v
         self.splitter_params = splitter_params if splitter_params is not None else {}
 
+        self.cache = cache
+        self.node_store = NodeStore(self.path / '__folds')
+        self.collectors = Collectors(self.path / 'collectors', datastore=datastore)
+
+        self.outer_folds = self._make_outer_folds(self._compute_splits())
+        self.pipeline = Pipeline.empty()
+        self._os_log_state = None
+        self._save()
+
+    def _compute_splits(self):
         split_params = {}
         for k, v in self.splitter_params.items():
             split_params[k] = unwrap(self.data.select_columns(v))
 
         raw_splits = []
-        for outer_train_idx, test_idx in sp.split(data_native, **split_params):
-            if sp_v is not None:
+        for outer_train_idx, test_idx in self.sp.split(unwrap(self.data), **split_params):
+            if self.sp_v is not None:
                 train_data = self.data.iloc(outer_train_idx)
-                train_data_native = unwrap(train_data)
-                inner_split_params = {'X': train_data_native}
+                inner_split_params = {'X': unwrap(train_data)}
                 for k, v in self.splitter_params.items():
                     inner_split_params[k] = unwrap(train_data.select_columns(v))
                 inner_folds = [
                     (outer_train_idx[train_idx], outer_train_idx[valid_idx])
-                    for train_idx, valid_idx in sp_v.split(**inner_split_params)
+                    for train_idx, valid_idx in self.sp_v.split(**inner_split_params)
                 ]
             else:
                 inner_folds = [(outer_train_idx, None)]
             raw_splits.append((test_idx, inner_folds))
+        return raw_splits
 
-        self.cache = cache
-        self.node_store = NodeStore(self.path / '__folds')
-        self.collectors = Collectors(self.path / 'collectors', datastore=datastore)
+    def _current_splits(self):
+        return [
+            (fold.test_idx,
+             [(f.data_source.train_idx, f.data_source.valid_idx)
+              for f in fold.train_data_flows])
+            for fold in self.outer_folds
+        ]
 
-        self.outer_folds = [
+    def _make_outer_folds(self, raw_splits):
+        return [
             OuterFold(
                 outer_idx=i,
                 store=self.node_store,
@@ -228,9 +242,6 @@ class Experimenter():
             )
             for i, (test_idx, inner_folds) in enumerate(raw_splits)
         ]
-        self.pipeline = Pipeline.empty()
-        self._os_log_state = None
-        self._save()
 
     @property
     def pipeline_version(self):
@@ -425,6 +436,53 @@ class Experimenter():
         if self.pipeline.is_empty:
             return []
         return sorted(pipeline.diff_from(self.pipeline))
+
+    def data_stale(self, version=None):
+        version = self.datastore.resolve_version(self.data_name, version)
+        if version == self.data_version:
+            return {'splits': False, 'nodes': [], 'trials': []}
+        old = self.datastore.since(self.data_name, self.data_version)
+        new = self.datastore.since(self.data_name, version)
+        splits = split_inputs_changed(self.splitter_params, old, new)
+        if splits:
+            nodes = set(self.pipeline.topo_order())
+        else:
+            nodes = self.pipeline.data_stale_nodes(old[1], new[1])
+
+        trials = []
+        if self.trial_store is not None:
+            ran = sorted({r['trial_name']
+                          for r in self.trial_store.get_hist(experimenter=self.name)})
+            known = set(self.pipeline.nodes)
+            for name in ran:
+                trial = self.trial_store.get_by_name(name)
+                if (splits or trial is None
+                        or trial.node_names() - known
+                        or data_edges_stale(trial.edges, nodes, old[1], new[1])):
+                    trials.append(name)
+        return {'splits': splits, 'nodes': sorted(nodes), 'trials': trials}
+
+    def rebind_data(self, version=None):
+        version = self.datastore.resolve_version(self.data_name, version)
+        plan = self.data_stale(version)
+        if version == self.data_version:
+            return plan
+        data = wrap(self.datastore.get(self.data_name, version))
+        self.pipeline.check_data_compatibility(data)
+
+        self.reset_nodes(plan['nodes'])
+        for name in plan['trials']:
+            self.remove_trial_result(name)
+
+        raw_splits = None if plan['splits'] else self._current_splits()
+        self.data_version = version
+        self.data = data
+        self.outer_folds = self._make_outer_folds(
+            self._compute_splits() if raw_splits is None else raw_splits)
+        for collector in self.collectors:
+            collector._experimenter = None
+        self._store.set(self.name, 'data_version', version)
+        return plan
 
     def _require_trial_store(self):
         if self.trial_store is None:

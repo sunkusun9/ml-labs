@@ -250,6 +250,37 @@ def _ds_columns_unchanged(edges, old_source, new_source):
     return True
 
 
+def data_edges_stale(edges, stale_nodes, old_since, new_since):
+    for dsl_string in edges.values():
+        for name, expr in iter_segments(dsl_string):
+            if name is not None:
+                if name in stale_nodes:
+                    return True
+                continue
+            try:
+                old_cols = eval_expr(expr, _SchemaColumns(old_since))
+                new_cols = eval_expr(expr, _SchemaColumns(new_since))
+            except Exception:
+                return True
+            if old_cols != new_cols:
+                return True
+            if any(old_since[c] != new_since[c] for c in new_cols):
+                return True
+    return False
+
+
+def split_inputs_changed(splitter_params, old, new):
+    (old_rows, old_cols), (new_rows, new_cols) = old, new
+    if old_rows != new_rows:
+        return True
+    for v in splitter_params.values():
+        for col in ([v] if isinstance(v, str) else list(v)):
+            col = str(col)
+            if col not in old_cols or old_cols.get(col) != new_cols.get(col):
+                return True
+    return False
+
+
 def _find_descendants(nodes, node_name):
     """Names of every node reachable downstream of *node_name*.
 
@@ -790,6 +821,13 @@ class Pipeline:
                 if stale & referenced_nodes(dsl_string):
                     stale.add(name)
                     break
+        return stale
+
+    def data_stale_nodes(self, old_since, new_since):
+        stale = set()
+        for name in self.topo_order():
+            if data_edges_stale(self.nodes[name].edges, stale, old_since, new_since):
+                stale.add(name)
         return stale
 
     def check_data_compatibility(self, data):

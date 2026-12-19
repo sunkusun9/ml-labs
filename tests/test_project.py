@@ -1798,3 +1798,214 @@ class TestTrainerUnderProject:
         assert reopened.pipeline_version == version
         assert reopened.selected_nodes == ['s1']
         assert reopened.get_status('dt') == 'built'
+
+
+class TestDataRebind:
+    """Rebinding a run to another version of its dataset drops exactly what
+    the columns it reads say changed, judged from per-column ``since``."""
+
+    @pytest.fixture
+    def data3(self):
+        rng = np.random.RandomState(0)
+        n = 60
+        return pd.DataFrame({'f1': rng.randn(n), 'f2': rng.randn(n),
+                             'target': rng.randint(0, 2, n)})
+
+    @pytest.fixture
+    def prj(self, tmp_path, data3):
+        prj = Project(tmp_path / 'proj')
+        prj.datasets.set('train', data3)
+        p = prj.pipeline
+        p.set_datasource({'f1': 'numerical', 'f2': 'numerical', 'target': 'binary'})
+        p.set_grp('scale', processor='sklearn.preprocessing.StandardScaler',
+                  method='transform')
+        p.set_node('s1', grp='scale', edges={'X': '{f1}'})
+        p.set_node('s2', grp='scale', edges={'X': '{f2}'})
+        p.build()
+        return prj
+
+    def _run(self, prj, splitter_params=None):
+        e = prj.set_experimenter(
+            'run_a', 'train',
+            sp=ShuffleSplit(n_splits=2, test_size=0.2, random_state=0),
+            splitter_params=splitter_params)
+        e.build()
+        prj.set_trials([
+            Trial('t1', TREE, {'X': 's1:(*)', 'y': '{target}'}, params={'max_depth': 2}),
+            Trial('t2', TREE, {'X': 's2:(*)', 'y': '{target}'}, params={'max_depth': 2}),
+        ])
+        e.exp(['t1', 't2'])
+        return e
+
+    def _ran(self, prj, name):
+        return prj.trials.get_status(name, 'run_a')
+
+    def test_a_changed_column_drops_only_its_readers(self, prj, data3):
+        e = self._run(prj)
+        v2 = prj.datasets.set('train', data3.assign(f2=data3['f2'] * 2))
+        plan = e.rebind_data()
+        assert plan == {'splits': False, 'nodes': ['s2'], 'trials': ['t2']}
+        assert e.data_version == v2
+        assert e.get_status('s1') == 'built' and e.get_status('s2') is None
+        assert self._ran(prj, 't1') and not self._ran(prj, 't2')
+
+    def test_the_next_build_and_exp_redo_what_was_dropped(self, prj, data3):
+        e = self._run(prj)
+        prj.datasets.set('train', data3.assign(f2=data3['f2'] * 2))
+        e.rebind_data()
+        e.build()
+        e.exp(['t1', 't2'])
+        assert e.get_status('s2') == 'built'
+        assert set(self._ran(prj, 't2').values()) == {'built'}
+
+    def test_preview_matches_the_act_and_changes_nothing(self, prj, data3):
+        e = self._run(prj)
+        v2 = prj.datasets.set('train', data3.assign(f2=data3['f2'] * 2))
+        preview = e.data_stale(v2)
+        assert e.data_version == 1 and e.get_status('s2') == 'built'
+        assert self._ran(prj, 't2')
+        assert e.rebind_data(v2) == preview
+
+    def test_an_added_column_nobody_reads_drops_nothing(self, prj, data3):
+        e = self._run(prj)
+        prj.datasets.set('train', data3.assign(f3=1.0))
+        assert e.rebind_data() == {'splits': False, 'nodes': [], 'trials': []}
+        assert e.get_status('s1') == 'built' and e.get_status('s2') == 'built'
+
+    def test_changed_rows_redo_everything(self, prj, data3):
+        e = self._run(prj)
+        prj.datasets.set('train', data3.iloc[:50])
+        plan = e.rebind_data()
+        assert plan == {'splits': True, 'nodes': ['s1', 's2'], 'trials': ['t1', 't2']}
+        assert e.outer_folds[0].train_data_flows[0].data_source.train_idx.max() < 50
+
+    def test_a_changed_split_input_redoes_everything(self, prj, data3):
+        e = self._run(prj, splitter_params={'y': 'target'})
+        prj.datasets.set('train', data3.assign(target=1 - data3['target']))
+        assert e.rebind_data()['splits'] is True
+        assert e.get_status('s1') is None
+
+    def test_unchanged_splits_keep_their_indices(self, prj, data3):
+        e = self._run(prj)
+        before = e.outer_folds[0].test_idx.copy()
+        prj.datasets.set('train', data3.assign(f2=data3['f2'] * 2))
+        e.rebind_data()
+        assert (e.outer_folds[0].test_idx == before).all()
+
+    def test_a_trial_reading_an_unknown_node_is_dropped(self, prj, data3):
+        e = self._run(prj)
+        prj.trials.register(Trial('ghost', TREE, {'X': 'gone:(*)', 'y': '{target}'},
+                                  pipeline_version=1))
+        prj.trials.record('ghost', 'run_a', 0, 0, 1, 'built')
+        prj.datasets.set('train', data3.assign(f3=1.0))
+        assert e.rebind_data()['trials'] == ['ghost']
+
+    def test_a_dtype_selector_on_the_datasource_counts_as_changed(self, prj, data3):
+        p = prj.pipeline
+        p.set_node('s3', grp='scale', edges={'X': '*@numeric'})
+        e = prj.set_experimenter('run_b', 'train', pipeline_version=p.build().version)
+        prj.datasets.set('train', data3.assign(f3=1.0))
+        assert e.data_stale()['nodes'] == ['s3']
+
+    def test_rebinding_back_to_an_older_version(self, prj, data3):
+        e = self._run(prj)
+        prj.datasets.set('train', data3.assign(f2=data3['f2'] * 2))
+        e.rebind_data()
+        e.build()
+        e.exp(['t1', 't2'])
+        assert e.rebind_data(1) == {'splits': False, 'nodes': ['s2'], 'trials': ['t2']}
+        assert e.data_version == 1
+
+    def test_same_version_is_a_no_op(self, prj):
+        e = self._run(prj)
+        assert e.rebind_data() == {'splits': False, 'nodes': [], 'trials': []}
+        assert e.get_status('s2') == 'built'
+
+    def test_incompatible_data_changes_nothing(self, prj, data3):
+        e = self._run(prj)
+        prj.datasets.set('train', data3.drop(columns=['f2']))
+        with pytest.raises(ValueError):
+            e.rebind_data()
+        assert e.data_version == 1 and e.get_status('s2') == 'built'
+        assert self._ran(prj, 't2')
+
+    def test_the_binding_survives_a_reload(self, prj, data3):
+        e = self._run(prj)
+        v2 = prj.datasets.set('train', data3.assign(f2=data3['f2'] * 2))
+        e.rebind_data()
+        reopened = Experimenter.load_experimenter(e.path, prj.datasets)
+        assert reopened.data_version == v2
+        assert prj.data_bindings()[('experimenter', 'run_a')] == ('train', v2)
+
+    def test_collectors_reattach_after_a_rebind(self, prj, data3):
+        e = self._run(prj)
+        mc = e.collectors.set_collector(
+            'acc', 'mllabs.MetricCollector', 'mllabs._connector.Connector',
+            params={'output_var': None,
+                    'metric_func': {'__callable__': 'sklearn.metrics.accuracy_score'}})
+        mc.on_attach(e)
+        prj.datasets.set('train', data3.assign(f2=data3['f2'] * 2))
+        e.rebind_data()
+        assert mc._experimenter is None
+
+    def _trainer(self, prj):
+        t = prj.set_trainer('tr', 'train')
+        t.train([
+            Predictor('p1', TREE, {'X': 's1:(*)', 'y': '{target}'}, params={'max_depth': 2}),
+            Predictor('p2', TREE, {'X': 's2:(*)', 'y': '{target}'}, params={'max_depth': 2}),
+        ])
+        return t
+
+    def test_trainer_resets_readers_to_init(self, prj, data3):
+        t = self._trainer(prj)
+        prj.datasets.set('train', data3.assign(f2=data3['f2'] * 2))
+        plan = t.rebind_data()
+        assert plan == {'splits': False, 'nodes': ['s2'], 'predictors': ['p2']}
+        assert t.predictor_status('p1') == 'trained'
+        assert t.predictor_status('p2') == 'init'
+        assert t.get_status('p2') is None
+        t.train()
+        assert t.predictor_status('p2') == 'trained'
+
+    def test_trainer_recomputes_its_splits_when_rows_change(self, prj, data3):
+        t = prj.set_trainer('tr', 'train',
+                            splitter=ShuffleSplit(n_splits=2, test_size=0.2, random_state=0))
+        prj.datasets.set('train', data3.iloc[:50])
+        assert t.rebind_data()['splits'] is True
+        from mllabs import Trainer
+        reopened = Trainer.load_trainer(t.path, prj.datasets)
+        assert reopened.data_version == 2
+        assert reopened.train_folds[0].train_data_flows[0].data_source.train_idx.max() < 50
+
+    def test_update_data_moves_experimenters_only_by_default(self, prj, data3):
+        e = self._run(prj)
+        t = self._trainer(prj)
+        prj.datasets.set('train', data3.assign(f2=data3['f2'] * 2))
+        report = prj.update_data()
+        assert report == {
+            'experimenters': {'run_a': {'from': 1, 'to': 2, 'splits': False,
+                                        'nodes': ['s2'], 'trials': ['t2']}},
+            'trainers': {},
+        }
+        assert e.data_version == 2 and t.data_version == 1
+
+    def test_update_data_dry_run_moves_nothing(self, prj, data3):
+        e = self._run(prj)
+        t = self._trainer(prj)
+        prj.datasets.set('train', data3.assign(f2=data3['f2'] * 2))
+        report = prj.update_data(trainers=True, dry_run=True)
+        assert report['trainers']['tr']['predictors'] == ['p2']
+        assert e.data_version == 1 and t.data_version == 1
+        assert e.get_status('s2') == 'built'
+
+    def test_update_data_skips_what_is_already_latest(self, prj):
+        self._run(prj)
+        assert prj.update_data() == {'experimenters': {}, 'trainers': {}}
+
+    def test_a_rebound_away_version_can_be_removed(self, prj, data3):
+        e = self._run(prj)
+        prj.datasets.set('train', data3.assign(f2=data3['f2'] * 2))
+        with pytest.raises(ValueError):
+            prj.remove_data_version('train', 1)
+        e.rebind_data()
+        prj.remove_data_version('train', 1)

@@ -9,7 +9,7 @@ from ._trainer_store import TrainerStore
 from ._trial import Trial
 from ._edge_dsl import parse, eval_expr, referenced_nodes
 from ._logger import resolve_logger
-from ._pipeline import Pipeline
+from ._pipeline import Pipeline, data_edges_stale, split_inputs_changed
 from ._serialize import _obj_to_ref, serialize_value
 from ._common import (resolve_common_status, require_built_pipeline,
                       require_published_pipeline)
@@ -571,6 +571,66 @@ class Trainer:
                 self.predictor_defs.set_status(name, INIT)
         self.save()
 
+    def _data_reach(self, version):
+        old = self.datastore.since(self.data_name, self.data_version)
+        new = self.datastore.since(self.data_name, version)
+        splits = split_inputs_changed(self.splitter_params, old, new)
+        if splits:
+            nodes = set(self.pipeline.topo_order())
+        else:
+            nodes = self.pipeline.data_stale_nodes(old[1], new[1])
+        known = set(self.pipeline.nodes)
+        predictors = {
+            p.name for p in self.predictors
+            if splits or p.node_names() - known
+            or data_edges_stale(p.edges, nodes, old[1], new[1])
+        }
+        affected, predictor_names = self._reach_of(sorted(nodes | predictors))
+        return splits, affected, predictor_names
+
+    def data_stale(self, version=None):
+        version = self.datastore.resolve_version(self.data_name, version)
+        if version == self.data_version:
+            return {'splits': False, 'nodes': [], 'predictors': []}
+        splits, affected, predictor_names = self._data_reach(version)
+        return {
+            'splits': splits,
+            'nodes': sorted(affected - predictor_names),
+            'predictors': sorted(n for n in affected & predictor_names
+                                 if self.predictor_defs.get_status(n) != RETIRED),
+        }
+
+    def rebind_data(self, version=None):
+        version = self.datastore.resolve_version(self.data_name, version)
+        plan = self.data_stale(version)
+        if version == self.data_version:
+            return plan
+        data = wrap(self.datastore.get(self.data_name, version))
+        self.pipeline.check_data_compatibility(data)
+
+        splits, affected, predictor_names = self._data_reach(version)
+        self._drop_artifacts(affected, predictor_names)
+        for name in plan['predictors']:
+            self.predictor_defs.set_status(name, INIT)
+
+        split_indices = None if splits else self._current_split_indices()
+        self.data_version = version
+        self.data = data
+        if splits:
+            split_indices = self._make_splits()
+        self.train_folds = self._make_train_folds(split_indices)
+        self.save()
+        return plan
+
+    def _current_split_indices(self):
+        if self.splitter is None:
+            return None
+        return [
+            (fold.train_data_flows[0].data_source.train_idx,
+             fold.train_data_flows[0].data_source.valid_idx)
+            for fold in self.train_folds
+        ]
+
     def remove_predictor(self, name):
         """Erase *name* from this Trainer entirely — definition, artifacts,
         history.
@@ -923,14 +983,7 @@ class Trainer:
 
     def save(self):
         """Persist meta and splits. Artifacts and Predictors save themselves."""
-        if self.splitter is None:
-            split_indices = None
-        else:
-            split_indices = [
-                (fold.train_data_flows[0].data_source.train_idx,
-                 fold.train_data_flows[0].data_source.valid_idx)
-                for fold in self.train_folds
-            ]
+        split_indices = self._current_split_indices()
         self._store.save({
             'name': self.name,
             'data_name': self.data_name,
