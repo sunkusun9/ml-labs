@@ -814,6 +814,11 @@ published라서 `versions` 테이블에 status 컬럼도 없다(행의 존재가
   - **`wrap()`은 멱등** — 이미 `DataWrapper`면 그대로 반환. `unwrap()`이 native에 대해 멱등인 것과 대칭이고, 덕분에 `Experimenter`/`Trainer`가 native든 wrapped든 받을 수 있음
   - `PolarsWrapper.get_columns()`: `pl.DataFrame`이면 `.columns`, `pl.Series`이면 `.name` 반환
   - `select_by_dtype(kind)`: `'category'|'numeric'|'int'|'float'|'str'|'bool'`에 해당하는 컬럼명(numpy는 정수 offset) 리스트 반환 — `col.py`의 `@numeric` 등 dtype selector가 쓰는 primitive
+  - `get_dtypes()` → `{col: dtype 문자열}`
+  - **`diff_from(old)`** → `{'rows_changed', 'added', 'removed', 'changed'}`: 데이터 버전 비교의 primitive(#151). 값으로 비교한다(해시 없음)
+    - 행: 래퍼 종류가 다르거나 행 수가 다르거나 인덱스가 다르면(순서 포함, pandas/cudf만 — polars/numpy는 인덱스가 없어 행 수만) `rows_changed`. 그때 `changed`는 공통 컬럼 전부
+    - 행이 같으면 컬럼마다 dtype 문자열 → 값 순으로 비교. 같은 자리의 NaN/null은 같은 값으로 본다(numpy object 배열만 예외 — `equal_nan`이 안 돼서 NaN이 있으면 변경으로 잡힌다, 보수적인 쪽)
+    - 래퍼별로 구현하는 건 `get_dtypes`/`_same_column`/`_same_index`(기본 `True`)뿐이고 판정 순서는 base 한 곳
   - 벡터화 원칙: pandas는 `isna()`+`where()`+문자열 벡터 연산(Python 루프 금지), polars는 `map_elements` 금지하고 `when/then/otherwise`+native expression, numpy object 배열은 `np.vectorize`
 - **_edge_dsl.py**: edges DSL 파서/평가기 — 위 "Edge DSL" 섹션
 - **_serialize.py**: ref 기반 직렬화/해석
