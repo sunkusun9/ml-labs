@@ -151,16 +151,6 @@ class Experimenter():
             is not persisted: a ``TrialStore`` is project-level, and an
             Experimenter reopened from its own directory has no way to find one
             that would not amount to guessing at the layout above it.
-        resolver (Resolver, optional): Resolves a stored spec's params into
-            live objects — used both by ``Collectors`` at Collector
-            construction and by ``build()``/``exp()`` at Processor
-            construction (``_executor._process``), so an ``'@ext:name'``
-            param resolves the same way for a Pipeline node, a Trial, or a
-            Collector. Same injection story as *cache*: a project has exactly
-            one, and it is not persisted (a ``Resolver`` may hold an
-            ``ExtDataProvider``, itself project-scoped). Omitted, everything
-            downstream falls back to a bare ``Resolver()`` with no
-            ``ExtDataProvider``.
 
     Attributes:
         cache (DataCache): Shared LRU cache, or ``None``.
@@ -186,7 +176,7 @@ class Experimenter():
             self, path, name, datastore, data, data_version=None,
             sp = ShuffleSplit(n_splits=1, random_state=1), sp_v=None,
             splitter_params=None, title=None,
-            cache=None, trial_store=None, resolver=None
+            cache=None, trial_store=None
         ):
         self.name = name
         self.trial_store = trial_store
@@ -224,9 +214,8 @@ class Experimenter():
             raw_splits.append((test_idx, inner_folds))
 
         self.cache = cache
-        self.resolver = resolver
         self.node_store = NodeStore(self.path / '__folds')
-        self.collectors = Collectors(self.path / 'collectors', resolver=resolver)
+        self.collectors = Collectors(self.path / 'collectors', datastore=datastore)
 
         self.outer_folds = [
             OuterFold(
@@ -253,7 +242,7 @@ class Experimenter():
         return self.pipeline.version
 
     @staticmethod
-    def load_experimenter(path, datastore, cache=None, trial_store=None, resolver=None):
+    def load_experimenter(path, datastore, cache=None, trial_store=None):
         """Reopen the Experimenter rooted at *path*.
 
         Everything comes out of that directory — meta and splitters from its
@@ -265,13 +254,10 @@ class Experimenter():
         Args:
             path: The Experimenter's base directory.
             datastore (DataStore): Holds the dataset this Experimenter is
-                bound to.
+                bound to, and any its Collectors read.
             cache (DataCache, optional): Shared LRU cache.
             trial_store (TrialStore, optional): Not saved on disk, so a
                 reopened Experimenter has one only if it is given one here.
-            resolver (Resolver, optional): Turns a Collector's stored spec
-                into live objects (see ``Collectors``) — not saved on disk
-                either, same reasoning as ``trial_store``.
 
         Returns:
             Experimenter: The reopened Experimenter.
@@ -295,7 +281,7 @@ class Experimenter():
         exp = Experimenter(
             path, meta['name'], datastore, meta['data_name'],
             data_version=meta['data_version'], title=meta.get('title'),
-            cache=cache, trial_store=trial_store, resolver=resolver,
+            cache=cache, trial_store=trial_store,
             **split_kwargs,
         )
         pipeline = store.load_pipeline()
@@ -695,11 +681,10 @@ class Experimenter():
             if n_jobs > 1:
                 log_dir = self.path / '__worker_logs' if self._os_log_state is not None else None
                 errors = _execute_multi(jobs, n_jobs, self.node_store, gpu_id_list=gpu_id_list,
-                                        tracker=tracker, log_dir=log_dir, chained=True,
-                                        resolver=self.resolver)
+                                        tracker=tracker, log_dir=log_dir, chained=True)
             else:
                 errors = _execute_single(jobs, self.node_store, gpu_id_list=gpu_id_list,
-                                         tracker=tracker, chained=True, resolver=self.resolver)
+                                         tracker=tracker, chained=True)
         finally:
             tracker.close()
 
@@ -802,11 +787,10 @@ class Experimenter():
                 log_dir = self.path / '__worker_logs' if self._os_log_state is not None else None
                 errors = _execute_multi(jobs, n_jobs, trial_store, gpu_id_list=gpu_id_list,
                                         collectors=collectors, tracker=tracker,
-                                        log_dir=log_dir, resolver=self.resolver)
+                                        log_dir=log_dir)
             else:
                 errors = _execute_single(jobs, trial_store, gpu_id_list=gpu_id_list,
-                                         collectors=collectors, tracker=tracker,
-                                         resolver=self.resolver)
+                                         collectors=collectors, tracker=tracker)
         finally:
             tracker.close()
 

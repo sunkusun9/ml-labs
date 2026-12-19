@@ -8,7 +8,7 @@ from sklearn.model_selection import ShuffleSplit, KFold
 from mllabs import (
     Project, Trial, Connector, ProcessorSpec,
     MetricCollector, StackingCollector, ModelAttrCollector, OutputCollector,
-    ProcessCollector, ProbToLabel,
+    ProcessCollector, ProbToLabel, Collectors,
 )
 
 TREE = 'sklearn.tree.DecisionTreeClassifier'
@@ -74,12 +74,10 @@ def _register(trial, e):
 
 
 def _ext(built, data, name='ext'):
-    """Registers *data* into *built*'s Project.ext_data and returns the
-    '@ext:name' reference a Collector's params should hold instead of the
-    live object — set_collector's _validate_params gate now rejects a raw
-    DataFrame there, same rule PipelineBuilder enforces for node params."""
-    built.project.ext_data.register(name, data)
-    return f'@ext:{name}'
+    """Registers *data* as dataset *name* and returns the name a
+    ProcessCollector's ``ext_data`` param holds."""
+    built.project.datasets.set(name, data)
+    return name
 
 
 def _run(built, *trials, collectors=None, n_jobs=1):
@@ -1008,6 +1006,52 @@ class TestRegistryIsPerRun:
         assert project.trials.get_status('dt', e_a.name) == {}
         e_a.exp([_register(trial, e_a)])
         assert mc_a.get_metric('dt') is not None
+
+
+class TestProcessCollectorDataBinding:
+    PROC = ('proc', 'mllabs.ProcessCollector', 'mllabs._connector.Connector')
+
+    @pytest.fixture
+    def ext_data(self, sample_data):
+        return sample_data.iloc[:20].reset_index(drop=True)
+
+    def test_pins_the_latest_version_by_default(self, built_exp, ext_data):
+        _ext(built_exp, ext_data)
+        built_exp.e.collectors.set_collector(*self.PROC, params={'ext_data': 'ext'})
+        entity = built_exp.e.collectors._store.get_entity('proc')
+        assert entity.data_version == 1
+        assert built_exp.e.collectors._store.get_params('proc') == {'ext_data': 'ext'}
+
+    def test_explicit_version_is_what_gets_read(self, built_exp, ext_data):
+        _ext(built_exp, ext_data)
+        _ext(built_exp, ext_data.iloc[:5])
+        pc = built_exp.e.collectors.set_collector(*self.PROC, params={'ext_data': 'ext'},
+                                                  data_version=1)
+        assert pc.get_ext_data().get_shape()[0] == 20
+
+    def test_reopening_reads_the_pinned_version(self, built_exp, ext_data):
+        _ext(built_exp, ext_data)
+        built_exp.e.collectors.set_collector(*self.PROC, params={'ext_data': 'ext'})
+        _ext(built_exp, ext_data.iloc[:5])
+        reopened = Collectors(built_exp.e.collectors.path, datastore=built_exp.project.datasets)
+        assert reopened.get_collector('proc').get_ext_data().get_shape()[0] == 20
+
+    def test_unknown_dataset_raises(self, built_exp):
+        with pytest.raises(KeyError, match='nope'):
+            built_exp.e.collectors.set_collector(*self.PROC, params={'ext_data': 'nope'})
+        assert 'proc' not in built_exp.e.collectors
+
+    def test_registry_without_datastore_refuses(self, tmp_path):
+        with pytest.raises(ValueError, match='no DataStore'):
+            Collectors(tmp_path).set_collector(*self.PROC, params={'ext_data': 'ext'})
+
+    def test_version_on_a_collector_reading_no_dataset_is_an_error(self, built_exp):
+        with pytest.raises(ValueError, match='reads no dataset'):
+            built_exp.e.collectors.set_collector(
+                'acc', 'mllabs.MetricCollector', 'mllabs._connector.Connector',
+                params={'output_var': None,
+                        'metric_func': {'__callable__': 'test_collector.accuracy_metric'}},
+                data_version=1)
 
 
 class TestProcessCollector:

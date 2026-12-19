@@ -14,8 +14,6 @@ from pathlib import Path
 
 from ._cache import DataCache
 from ._data_store import DataStore
-from ._ext_data import ExtDataProvider
-from ._resolver import Resolver
 from ._trial import Trial
 from ._trial_store import TrialStore
 from ._project_store import ProjectStore
@@ -31,9 +29,6 @@ class Project:
           project.db          ProjectStore — what this project manages
           trials.db           TrialStore (definitions + execution history)
           data/               DataStore — named, versioned datasets
-          ext_data/           named external data (ExtDataProvider) — {name}.pkl
-                               each, referenced from Collector params as
-                               '@ext:name'
           pipeline/           pipeline.db — the working copy, which is the
                                builder itself and never a version — plus
                                v{n}.pkl and v{n}_builder.pkl per published one
@@ -68,8 +63,6 @@ class Project:
         self.trials = TrialStore(self.path)
         self.store = ProjectStore(self.path)
         self.datasets = DataStore(self.path / 'data')
-        self.ext_data = ExtDataProvider(self.path / 'ext_data')
-        self.resolver = Resolver(ext_data=self.ext_data)
         self._pipeline = None
         self._experimenters = {}
         self._trainers = {}
@@ -80,13 +73,16 @@ class Project:
     # ------------------------------------------------------------------
 
     def data_bindings(self):
-        """``{(kind, name): (dataset, version)}`` for every managed run.
+        """``{(kind, name): (dataset, version)}`` for every managed run and
+        every Collector of a managed Experimenter that reads a dataset.
 
-        *kind* is ``'experimenter'`` or ``'trainer'``. Read from each run's
-        meta row, so nothing is opened and no data is loaded.
+        *kind* is ``'experimenter'``, ``'trainer'`` or ``'collector'``; a
+        collector's *name* is ``(experimenter, collector)``. Read from meta and
+        definition rows, so nothing is opened and no data is loaded.
         """
         from ._experimenter_store import ExperimenterStore
         from ._trainer_store import TrainerStore
+        from .collector import Collectors
         out = {}
         for kind, names, path_of, store_cls in (
                 ('experimenter', self.list_experimenters(), self.exp_path, ExperimenterStore),
@@ -95,6 +91,10 @@ class Project:
                 meta = store_cls(path_of(name)).fetch()
                 if meta is not None:
                     out[(kind, name)] = (meta['data_name'], meta['data_version'])
+        for exp_name in self.list_experimenters():
+            bindings = Collectors.stored_data_bindings(self.exp_path(exp_name) / 'collectors')
+            for c_name, bound in bindings.items():
+                out[('collector', (exp_name, c_name))] = bound
         return out
 
     def remove_data_version(self, name, version):
@@ -251,7 +251,7 @@ class Project:
                 raise ValueError(f'Unknown exist mode: {exist!r}')
         exp = Experimenter(
             self.exp_path(name), name, self.datasets, data, data_version=data_version,
-            cache=self.cache, trial_store=self.trials, resolver=self.resolver, **kwargs,
+            cache=self.cache, trial_store=self.trials, **kwargs,
         )
         exp.set_pipeline(self.load_pipeline(pipeline_version))
         self.store.register_experimenter(name)
@@ -292,7 +292,7 @@ class Project:
                 raise ValueError(f'Unknown exist mode: {exist!r}')
         trainer = Trainer(
             self.trainer_path(name), name, self.datasets, data, data_version=data_version,
-            cache=self.cache, resolver=self.resolver, **kwargs,
+            cache=self.cache, **kwargs,
         )
         trainer.set_pipeline(self.load_pipeline(pipeline_version))
         self.store.register_trainer(name)
@@ -364,14 +364,14 @@ class Project:
         from ._experimenter import Experimenter
         return Experimenter.load_experimenter(
             self.exp_path(name), self.datasets,
-            cache=self.cache, trial_store=self.trials, resolver=self.resolver,
+            cache=self.cache, trial_store=self.trials,
         )
 
     def _open_trainer(self, name):
         from ._trainer import Trainer
         return Trainer.load_trainer(
             self.trainer_path(name), self.datasets,
-            cache=self.cache, resolver=self.resolver,
+            cache=self.cache,
         )
 
     def set_trial(self, trial):
@@ -581,7 +581,7 @@ class Project:
         return pending
 
     def set_collector(self, experimenter, name, collector, connector, path=None,
-                      params=None, exist='skip'):
+                      params=None, data_version=None, exist='skip'):
         """Register a Collector on *experimenter*'s own registry.
 
         A thin proxy, not ownership — Project holds no Collector registry of
@@ -594,7 +594,7 @@ class Project:
 
         Args:
             experimenter (str): Name of the Experimenter to register it on.
-            name, collector, connector, path, params, exist: Passed straight
+            name, collector, connector, path, params, data_version, exist: Passed straight
                 to ``Collectors.set_collector`` — see there for what each
                 means and what gets validated.
 
@@ -606,7 +606,8 @@ class Project:
                 *experimenter*.
         """
         return self.experimenters[experimenter].collectors.set_collector(
-            name, collector, connector, path=path, params=params, exist=exist)
+            name, collector, connector, path=path, params=params,
+            data_version=data_version, exist=exist)
 
     def get_collector(self, experimenter, name):
         """Read back a Collector already registered on *experimenter*.

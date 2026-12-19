@@ -46,8 +46,8 @@ class TrainFold:
 class Trainer:
     """Runs cross-validation training on a subset of Pipeline nodes.
 
-    No ``Project`` dependency, and nothing to inject but a ``cache`` and a
-    ``resolver``: like :class:`~mllabs.Experimenter`, a Trainer owns its own store — here a
+    No ``Project`` dependency, and nothing to inject but a ``datastore`` and a
+    ``cache``: like :class:`~mllabs.Experimenter`, a Trainer owns its own store — here a
     :class:`~mllabs._trainer_store.TrainerStore`, built from ``path`` — and
     everything needed to reopen it lives in that directory. ``Project``
     supplies the path and records the name in its index.
@@ -93,7 +93,7 @@ class Trainer:
     """
 
     def __init__(self, path, name, datastore, data, data_version=None, splitter=None,
-                 splitter_params=None, cache=None, resolver=None):
+                 splitter_params=None, cache=None):
         self.name = name
         self.datastore = datastore
         self.data_name = data
@@ -104,7 +104,6 @@ class Trainer:
         self.splitter = splitter
         self.splitter_params = splitter_params if splitter_params is not None else {}
         self.cache = cache
-        self.resolver = resolver
         self._store = TrainerStore(self.path)
         self.node_store = NodeStore(self.path)
         self.predictor_path = self.path / '__predictors'
@@ -118,7 +117,7 @@ class Trainer:
         self.save()
 
     @staticmethod
-    def load_trainer(path, datastore, cache=None, resolver=None):
+    def load_trainer(path, datastore, cache=None):
         """Reopen the Trainer rooted at *path*.
 
         Everything comes out of that directory — meta and splits from its
@@ -132,10 +131,6 @@ class Trainer:
             datastore (DataStore): Holds the dataset this Trainer is bound to;
                 its name and pinned version come from the meta.
             cache (DataCache, optional): Shared LRU cache.
-            resolver (Resolver, optional): Resolves a stored spec's params
-                into live objects at Processor-construction time (see
-                ``Experimenter``'s *resolver* for the full story). Not saved
-                on disk, same reasoning as *cache*.
 
         Returns:
             Trainer: The reopened Trainer.
@@ -163,7 +158,6 @@ class Trainer:
         trainer.splitter = splits.get('splitter')
         trainer.splitter_params = splits.get('splitter_params') or {}
         trainer.cache = cache
-        trainer.resolver = resolver
         trainer._store = store
         trainer.node_store = NodeStore(path)
         trainer.predictor_path = path / '__predictors'
@@ -786,11 +780,11 @@ class Trainer:
                 if n_jobs > 1:
                     node_errors = _execute_multi(
                         node_jobs, n_jobs, self.node_store, gpu_id_list=gpu_id_list, tracker=node_tracker,
-                        log_dir=self.path / '__worker_logs', chained=True, resolver=self.resolver)
+                        log_dir=self.path / '__worker_logs', chained=True)
                 else:
                     node_errors = _execute_single(
                         node_jobs, self.node_store, gpu_id_list=gpu_id_list, tracker=node_tracker,
-                        chained=True, resolver=self.resolver)
+                        chained=True)
                 error_nodes.update(n for _, _, n in node_errors)
 
             if predictor_jobs:
@@ -805,11 +799,11 @@ class Trainer:
                     predictor_errors = _execute_multi(
                         predictor_jobs, n_jobs, self.predictor_store, gpu_id_list=gpu_id_list,
                         collectors=[], tracker=predictor_tracker,
-                        log_dir=self.path / '__worker_logs', resolver=self.resolver)
+                        log_dir=self.path / '__worker_logs')
                 else:
                     predictor_errors = _execute_single(
                         predictor_jobs, self.predictor_store, gpu_id_list=gpu_id_list,
-                        collectors=[], tracker=predictor_tracker, resolver=self.resolver)
+                        collectors=[], tracker=predictor_tracker)
                 error_nodes.update(n for _, _, n in predictor_errors)
         finally:
             base_tracker.close()

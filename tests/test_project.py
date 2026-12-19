@@ -414,6 +414,57 @@ class TestSetCollector:
             project.set_collector('nope', 'acc', 'mllabs.MetricCollector',
                                   'mllabs._connector.Connector')
 
+    def test_data_version_is_passed_through(self, project, sample_data):
+        project.set_experimenter('run_a', 'train')
+        project.datasets.set('test', sample_data.iloc[:10])
+        project.datasets.set('test', sample_data.iloc[:5])
+        pc = project.set_collector('run_a', 'proc', 'mllabs.ProcessCollector',
+                                   'mllabs._connector.Connector',
+                                   params={'ext_data': 'test'}, data_version=1)
+        assert pc.get_ext_data().get_shape()[0] == 10
+
+
+class TestDataBindings:
+    def _proc(self, project, run, version=None):
+        project.set_collector(run, 'proc', 'mllabs.ProcessCollector',
+                              'mllabs._connector.Connector',
+                              params={'ext_data': 'test'}, data_version=version)
+
+    @pytest.fixture
+    def bound(self, project, sample_data):
+        project.datasets.set('test', sample_data.iloc[:10])
+        project.datasets.set('test', sample_data.iloc[:5])
+        project.set_experimenter('run_a', 'train')
+        project.set_trainer('t1', 'train')
+        self._proc(project, 'run_a', version=1)
+        return project
+
+    def test_lists_runs_and_collectors(self, bound):
+        assert bound.data_bindings() == {
+            ('experimenter', 'run_a'): ('train', 1),
+            ('trainer', 't1'): ('train', 1),
+            ('collector', ('run_a', 'proc')): ('test', 1),
+        }
+
+    def test_reads_without_opening_anything(self, bound):
+        reopened = Project(bound.path)
+        assert reopened.data_bindings() == bound.data_bindings()
+        assert reopened._experimenters == {} and reopened._trainers == {}
+
+    def test_a_version_a_collector_reads_cannot_be_removed(self, bound):
+        with pytest.raises(ValueError, match="collector"):
+            bound.remove_data_version('test', 1)
+        assert bound.datasets.versions('test')
+
+    def test_an_unbound_version_can_be_removed(self, bound, sample_data):
+        bound.datasets.set('test', sample_data.iloc[:3])
+        bound.remove_data_version('test', 2)
+        assert [v['version'] for v in bound.datasets.versions('test')] == [1, 3]
+
+    def test_a_removed_collector_releases_its_version(self, bound):
+        bound.experimenters['run_a'].collectors.remove_collector('proc')
+        assert ('collector', ('run_a', 'proc')) not in bound.data_bindings()
+
 
 class TestGetCollector:
     """Project.get_collector — the read-side counterpart to set_collector,
