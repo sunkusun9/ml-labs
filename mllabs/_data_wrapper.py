@@ -207,6 +207,40 @@ class DataWrapper(ABC):
         """최빈값으로 집계"""
         pass
 
+    @abstractmethod
+    def get_dtypes(self):
+        pass
+
+    @abstractmethod
+    def _same_column(self, other, col):
+        pass
+
+    def _same_index(self, other):
+        return True
+
+    def _column_list(self):
+        cols = self.get_columns()
+        return [cols] if isinstance(cols, str) else list(cols)
+
+    def diff_from(self, old):
+        old = wrap(old)
+        cols, old_cols = self._column_list(), old._column_list()
+        old_set, col_set = set(old_cols), set(cols)
+        added = [c for c in cols if c not in old_set]
+        removed = [c for c in old_cols if c not in col_set]
+        common = [c for c in cols if c in old_set]
+        rows_changed = (type(self) is not type(old)
+                        or self.get_shape()[0] != old.get_shape()[0]
+                        or not self._same_index(old))
+        if rows_changed:
+            changed = common
+        else:
+            dtypes, old_dtypes = self.get_dtypes(), old.get_dtypes()
+            changed = [c for c in common
+                       if dtypes[c] != old_dtypes[c] or not self._same_column(old, c)]
+        return {'rows_changed': rows_changed, 'added': added,
+                'removed': removed, 'changed': changed}
+
 
 class PandasWrapper(DataWrapper):
     """Wrapper for pandas DataFrame/Series"""
@@ -308,6 +342,20 @@ class PandasWrapper(DataWrapper):
 
     def squeeze(self):
         return PandasWrapper(self.data.squeeze())
+
+    def _col(self, col):
+        return self.data[col] if hasattr(self.data, 'columns') else self.data
+
+    def get_dtypes(self):
+        if hasattr(self.data, 'columns'):
+            return {c: str(t) for c, t in self.data.dtypes.items()}
+        return {self.get_columns()[0]: str(self.data.dtype)}
+
+    def _same_index(self, other):
+        return self.data.index.equals(other.data.index)
+
+    def _same_column(self, other, col):
+        return self._col(col).equals(other._col(col))
 
     @staticmethod
     def mode(iterator):
@@ -467,6 +515,17 @@ class PolarsWrapper(DataWrapper):
             return PolarsWrapper(self.data.to_series())
         return self
 
+    def _col(self, col):
+        return self.data[col] if isinstance(self.data, pl.DataFrame) else self.data
+
+    def get_dtypes(self):
+        if isinstance(self.data, pl.DataFrame):
+            return {c: str(t) for c, t in self.data.schema.items()}
+        return {self.data.name: str(self.data.dtype)}
+
+    def _same_column(self, other, col):
+        return self._col(col).equals(other._col(col), check_names=False, null_equal=True)
+
     @staticmethod
     def mode(iterator):
         data_list = [unwrap(i) for i in iterator]
@@ -596,6 +655,20 @@ class CudfWrapper(DataWrapper):
 
     def squeeze(self):
         return CudfWrapper(self.data.squeeze())
+
+    def _col(self, col):
+        return self.data[col] if hasattr(self.data, 'columns') else self.data
+
+    def get_dtypes(self):
+        if hasattr(self.data, 'columns'):
+            return {c: str(t) for c, t in self.data.dtypes.items()}
+        return {self.get_columns()[0]: str(self.data.dtype)}
+
+    def _same_index(self, other):
+        return self.data.index.equals(other.data.index)
+
+    def _same_column(self, other, col):
+        return self._col(col).equals(other._col(col))
 
     @staticmethod
     def mode(iterator):
@@ -757,6 +830,19 @@ class NumpyWrapper(DataWrapper):
     def squeeze(self):
         return NumpyWrapper(np.squeeze(self.data))
 
+    def _col(self, col):
+        return self.data if self.data.ndim == 1 else self.data[:, self.columns.index(col)]
+
+    def get_dtypes(self):
+        return {c: str(self.data.dtype) for c in self.columns}
+
+    def _same_column(self, other, col):
+        a, b = self._col(col), other._col(col)
+        try:
+            return bool(np.array_equal(a, b, equal_nan=True))
+        except TypeError:
+            return bool(np.array_equal(a, b))
+
     @staticmethod
     def mode(iterator):
         from scipy import stats
@@ -815,28 +901,17 @@ from ._flow import DataSourceProvider
 class DataWrapperProvider(DataSourceProvider):
     """DataSourceProvider backed by a DataWrapper and fold indices.
 
-    _data and _aug_data are transient — not serialized.
-    Only train_idx and valid_idx are persisted.
-
-    Call set_data(data) to re-inject DataWrapper after deserialization.
+    _data is transient — not serialized. Only the indices are persisted.
     """
 
-    def __init__(self, data, train_idx, valid_idx=None, test_idx=None, aug_data=None):
+    def __init__(self, data, train_idx, valid_idx=None, test_idx=None):
         self._data = data
-        self._aug_data = aug_data
         self.train_idx = train_idx
         self.valid_idx = valid_idx
         self.test_idx = test_idx
 
-    def set_data(self, data, aug_data=None):
-        self._data = data
-        self._aug_data = aug_data
-
     def get_train(self):
-        train = self._data.iloc(self.train_idx)
-        if self._aug_data is not None:
-            train = type(train).concat([train, self._aug_data], axis=0)
-        return train
+        return self._data.iloc(self.train_idx)
 
     def get_valid(self):
         if self.valid_idx is None:
@@ -857,4 +932,3 @@ class DataWrapperProvider(DataSourceProvider):
         self.valid_idx = state['valid_idx']
         self.test_idx = state.get('test_idx')
         self._data = None
-        self._aug_data = None

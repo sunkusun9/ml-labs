@@ -12,8 +12,7 @@ from ._trial_store import TrialStore
 from ._predictor import Predictor
 from ._predictor_store import PredictorStore
 from ._project import Project
-from ._ext_data import ExtDataProvider
-from ._resolver import Resolver
+from ._data_store import DataStore
 from .collector import Collector, Collectors, CollectHist, CollectorEntity, CollectorStore, MetricCollector, ProbToLabel, StackingCollector, ModelAttrCollector, SHAPCollector, OutputCollector, ProcessCollector
 from .filter import DataFilter, RandomFilter, IndexFilter
 
@@ -49,8 +48,7 @@ __all__ = [
     'Predictor',
     'PredictorStore',
     'Project',
-    'ExtDataProvider',
-    'Resolver',
+    'DataStore',
     'BaseLogger',
     'DefaultLogger',
     'ProgressSessionLogger',

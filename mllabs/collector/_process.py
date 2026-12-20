@@ -13,6 +13,7 @@ class ProcessCollector(Collector):
         '_buf': dict,
         '_input_cache': dict,
     }
+    data_param = 'ext_data'
 
     def __init__(self, name, connector, ext_data, output_var=None, method='mean'):
         super().__init__(name, connector)

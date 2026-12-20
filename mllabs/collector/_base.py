@@ -1,5 +1,6 @@
 class Collector:
     _SAVE_EXCLUDE = {'_buf': dict}  # {attr: factory} — load 시 factory()로 초기화
+    data_param = None
 
     def __init__(self, name, connector):
         self.name = name

@@ -12,7 +12,7 @@ from sklearn.model_selection import KFold
 from mllabs._pipeline import PipelineBuilder
 from mllabs._trainer import Trainer
 from mllabs._inferencer import Inferencer
-from mllabs import Predictor
+from mllabs import Predictor, DataStore
 from mllabs._cache import DataCache
 from mllabs._data_wrapper import unwrap, wrap
 from mllabs._serialize import _ref_to_obj
@@ -23,7 +23,9 @@ DT_EDGES = {'X': 'scaler:(*)', 'y': '{target}'}
 
 
 def _make_trainer(pipeline, name, data, path, splitter=None):
-    return Trainer(name=name, data=wrap(data), path=path,
+    ds = DataStore(path.parent / '__data')
+    ds.set('train', data)
+    return Trainer(path, name, ds, 'train',
                    splitter=splitter, splitter_params={}, cache=DataCache())
 
 

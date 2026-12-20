@@ -13,6 +13,7 @@ _SCHEMA_SQL = """
         outer_idx        INTEGER NOT NULL,
         inner_idx        INTEGER NOT NULL,
         pipeline_version INTEGER,
+        data_version     INTEGER,
         status           TEXT,
         recorded_at      TEXT,
         info             TEXT,
@@ -204,7 +205,7 @@ class NodeStore(ArtifactStore):
     # -------------------------------------------------------------------------
 
     def record(self, node_name, outer_idx, inner_idx, pipeline_version=None, status=None,
-               recorded_at=None, info=None):
+               recorded_at=None, info=None, data_version=None):
         """Upsert one fold's outcome.
 
         Args:
@@ -212,6 +213,7 @@ class NodeStore(ArtifactStore):
             outer_idx (int), inner_idx (int): Fold coordinates.
             pipeline_version (int, optional): The Pipeline version this ran against.
             status (str, optional): ``'built'`` or ``'error'``.
+            data_version (int, optional): The bound dataset version this ran on.
             recorded_at (str, optional): When this row was written — UTC
                 ISO-8601, same format as ``CollectHist.collect_date``.
                 Defaults to now. Distinct from ``info['started_at']`` (when
@@ -226,14 +228,15 @@ class NodeStore(ArtifactStore):
         with sqlite3.connect(str(self.db_path)) as conn:
             conn.execute(
                 "INSERT OR REPLACE INTO node_hist "
-                "(node_name, outer_idx, inner_idx, pipeline_version, status, "
-                "recorded_at, info) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (node_name, outer_idx, inner_idx, pipeline_version, status,
+                "(node_name, outer_idx, inner_idx, pipeline_version, data_version, status, "
+                "recorded_at, info) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (node_name, outer_idx, inner_idx, pipeline_version, data_version, status,
                  recorded_at or utc_now(),
                  json.dumps(info) if info is not None else None),
             )
 
-    def get_hist(self, node_name=None, outer_idx=None, inner_idx=None, pipeline_version=None):
+    def get_hist(self, node_name=None, outer_idx=None, inner_idx=None, pipeline_version=None,
+                 data_version=None):
         """History rows matching whichever filters are given.
 
         Each row's ``info`` is decoded back into a dict (``None`` if it was
@@ -243,7 +246,8 @@ class NodeStore(ArtifactStore):
         for column, value in (('node_name', node_name),
                               ('outer_idx', outer_idx),
                               ('inner_idx', inner_idx),
-                              ('pipeline_version', pipeline_version)):
+                              ('pipeline_version', pipeline_version),
+                              ('data_version', data_version)):
             if value is not None:
                 where.append(f"{column} = ?")
                 params.append(value)

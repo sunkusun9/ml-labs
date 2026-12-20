@@ -601,6 +601,33 @@ class TestCollectorsRegistry:
         assert reg.names() == ['m']
         assert not (tmp_path / 'collectors.db').exists()
 
+    def _leave_results(self, reg, name):
+        reg.hist.record(name, 'dt', 0, 0, status='collected')
+        path = reg.get_collector(name).path
+        path.mkdir(parents=True, exist_ok=True)
+        (path / 'leftover.pkl').write_bytes(b'x')
+        return path
+
+    def test_remove_drops_results_and_history(self, tmp_path):
+        reg = self._reg(tmp_path)
+        self._set(reg, 'a')
+        self._set(reg, 'b')
+        a_path = self._leave_results(reg, 'a')
+        b_path = self._leave_results(reg, 'b')
+        reg.remove_collector('a')
+        assert not a_path.exists()
+        assert reg.hist.get_hist(collector_name='a') == []
+        assert b_path.exists()
+        assert len(reg.hist.get_hist(collector_name='b')) == 1
+
+    def test_replace_drops_results_and_history(self, tmp_path):
+        reg = self._reg(tmp_path)
+        self._set(reg, 'a')
+        path = self._leave_results(reg, 'a')
+        self._set(reg, 'a', exist='replace')
+        assert not (path / 'leftover.pkl').exists()
+        assert reg.hist.get_hist(collector_name='a') == []
+
 
 class TestCollectorStore:
     """The entity columns describe a row without unpickling its instance —

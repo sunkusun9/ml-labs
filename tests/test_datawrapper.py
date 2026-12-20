@@ -545,3 +545,111 @@ class TestCudfWrapper:
         w = CudfWrapper(cdf1)
         result = w.squeeze()
         assert result.to_native().ndim == 1
+
+
+# ── diff_from ──
+
+def _nothing(d):
+    return d == {'rows_changed': False, 'added': [], 'removed': [], 'changed': []}
+
+
+class TestDiffFromPandas:
+
+    def test_identical(self, pdf):
+        assert _nothing(wrap(pdf.copy()).diff_from(pdf))
+
+    def test_accepts_wrapped_old(self, pdf):
+        assert _nothing(wrap(pdf.copy()).diff_from(wrap(pdf)))
+
+    def test_value_changed(self, pdf):
+        new = pdf.copy()
+        new.loc[1, 'b'] = 50
+        d = wrap(new).diff_from(pdf)
+        assert d['changed'] == ['b']
+        assert not d['rows_changed']
+
+    def test_added_and_removed(self, pdf):
+        new = pdf.drop(columns=['a']).assign(d=[0, 0, 0])
+        d = wrap(new).diff_from(pdf)
+        assert d['added'] == ['d']
+        assert d['removed'] == ['a']
+        assert d['changed'] == []
+
+    def test_dtype_change_is_a_change(self, pdf):
+        new = pdf.astype({'c': 'float64'})
+        assert wrap(new).diff_from(pdf)['changed'] == ['c']
+
+    def test_nan_in_same_place_is_equal(self):
+        old = pd.DataFrame({'a': [1.0, np.nan, 3.0], 's': ['x', None, 'z']})
+        assert _nothing(wrap(old.copy()).diff_from(old))
+
+    def test_row_count_change(self, pdf):
+        new = pd.concat([pdf, pdf.iloc[:1]], ignore_index=True)
+        d = wrap(new).diff_from(pdf)
+        assert d['rows_changed']
+        assert d['changed'] == ['a', 'b', 'c']
+
+    def test_reordered_rows_change_rows(self, pdf):
+        d = wrap(pdf.iloc[::-1]).diff_from(pdf)
+        assert d['rows_changed']
+
+    def test_relabelled_index_changes_rows(self, pdf):
+        new = pdf.set_axis([10, 11, 12], axis=0)
+        assert wrap(new).diff_from(pdf)['rows_changed']
+
+    def test_range_and_int_index_are_equal(self, pdf):
+        new = pdf.set_axis(pd.Index([0, 1, 2]), axis=0)
+        assert _nothing(wrap(new).diff_from(pdf))
+
+    def test_different_library_changes_rows(self, pdf):
+        d = wrap(pdf.to_numpy()).diff_from(pdf)
+        assert d['rows_changed']
+
+    def test_dtypes(self, pdf):
+        assert wrap(pdf.astype({'b': 'float32'})).get_dtypes() == {
+            'a': 'int64', 'b': 'float32', 'c': 'int64'}
+
+
+@skip_polars
+class TestDiffFromPolars:
+
+    @pytest.fixture
+    def old(self):
+        return pl.DataFrame({'a': [1, 2, 3], 'b': [1.0, float('nan'), None], 's': ['x', None, 'z']})
+
+    def test_identical_with_nan_and_null(self, old):
+        assert _nothing(wrap(old.clone()).diff_from(old))
+
+    def test_value_changed(self, old):
+        new = old.with_columns(pl.Series('a', [1, 2, 4]))
+        assert wrap(new).diff_from(old)['changed'] == ['a']
+
+    def test_dtype_change_is_a_change(self, old):
+        new = old.with_columns(pl.col('a').cast(pl.Int32))
+        assert wrap(new).diff_from(old)['changed'] == ['a']
+
+    def test_reorder_changes_columns_not_rows(self, old):
+        d = wrap(old.reverse()).diff_from(old)
+        assert not d['rows_changed']
+        assert d['changed'] == ['a', 'b', 's']
+
+    def test_row_count_change(self, old):
+        d = wrap(old.head(2)).diff_from(old)
+        assert d['rows_changed']
+
+
+class TestDiffFromNumpy:
+
+    def test_identical_with_nan(self):
+        old = np.array([[1.0, np.nan], [3.0, 4.0]])
+        assert _nothing(wrap(old.copy()).diff_from(old))
+
+    def test_value_changed(self):
+        old = np.array([[1.0, 2.0], [3.0, 4.0]])
+        new = old.copy()
+        new[0, 1] = 9.0
+        assert wrap(new).diff_from(old)['changed'] == [1]
+
+    def test_object_array(self):
+        old = np.array([['a', 1], ['b', 2]], dtype=object)
+        assert _nothing(wrap(old.copy()).diff_from(old))

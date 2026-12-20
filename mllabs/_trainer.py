@@ -9,8 +9,7 @@ from ._trainer_store import TrainerStore
 from ._trial import Trial
 from ._edge_dsl import parse, eval_expr, referenced_nodes
 from ._logger import resolve_logger
-from ._pipeline import Pipeline
-from ._resolver import Resolver
+from ._pipeline import Pipeline, data_edges_stale, split_inputs_changed
 from ._serialize import _obj_to_ref, serialize_value
 from ._common import (resolve_common_status, require_built_pipeline,
                       require_published_pipeline)
@@ -27,9 +26,9 @@ class TrainFold:
     get_test_data() returns None (Trainer has no separate test set).
     """
 
-    def __init__(self, split_idx, store, data, train_idx, valid_idx=None, cache=None, aug_data=None):
+    def __init__(self, split_idx, store, data, train_idx, valid_idx=None, cache=None):
         self.split_idx = split_idx
-        provider = DataWrapperProvider(data, train_idx, valid_idx=valid_idx, aug_data=aug_data)
+        provider = DataWrapperProvider(data, train_idx, valid_idx=valid_idx)
         self.train_data_flows = [
             TrainDataFlow(
                 store=store,
@@ -40,11 +39,6 @@ class TrainFold:
             )
         ]
 
-    def set_data(self, data, cache=None, aug_data=None):
-        self.train_data_flows[0].data_source.set_data(data, aug_data)
-        if cache is not None:
-            self.train_data_flows[0].cache = cache
-
     def get_test_data(self, edges, inner_idx=0):
         return None
 
@@ -52,8 +46,8 @@ class TrainFold:
 class Trainer:
     """Runs cross-validation training on a subset of Pipeline nodes.
 
-    No ``Project`` dependency, and nothing to inject but a ``cache`` and a
-    ``resolver``: like :class:`~mllabs.Experimenter`, a Trainer owns its own store — here a
+    No ``Project`` dependency, and nothing to inject but a ``datastore`` and a
+    ``cache``: like :class:`~mllabs.Experimenter`, a Trainer owns its own store — here a
     :class:`~mllabs._trainer_store.TrainerStore`, built from ``path`` — and
     everything needed to reopen it lives in that directory. ``Project``
     supplies the path and records the name in its index.
@@ -78,6 +72,10 @@ class Trainer:
     :class:`~mllabs.PredictorStore` with the definitions themselves, so a
     reloaded Trainer comes back with its selection intact.
 
+    The dataset is bound by name in *datastore* and pinned to *data_version*
+    (latest at construction when omitted), both persisted, exactly as for
+    :class:`~mllabs.Experimenter`.
+
     Attributes:
         name (str): Trainer name.
         pipeline (Pipeline): The adopted Pipeline, kept as this Trainer's own
@@ -94,24 +92,23 @@ class Trainer:
         train_folds (list[TrainFold]): Per-split data flows and artifact stores.
     """
 
-    def __init__(self, path, name, data, splitter=None, splitter_params=None,
-                 aug_data=None, cache=None, resolver=None):
+    def __init__(self, path, name, datastore, data, data_version=None, splitter=None,
+                 splitter_params=None, cache=None):
         self.name = name
-        self.data = wrap(data)
+        self.datastore = datastore
+        self.data_name = data
+        self.data_version = datastore.resolve_version(data, data_version)
+        self.data = wrap(datastore.get(data, self.data_version))
         self.path = Path(path)
         self.path.mkdir(parents=True, exist_ok=True)
         self.splitter = splitter
         self.splitter_params = splitter_params if splitter_params is not None else {}
         self.cache = cache
-        self.resolver = resolver
         self._store = TrainerStore(self.path)
         self.node_store = NodeStore(self.path)
         self.predictor_path = self.path / '__predictors'
         self.predictor_store = NodeStore(self.predictor_path)
         self.predictor_defs = PredictorStore(self.predictor_path)
-        _resolver = resolver if resolver is not None else Resolver()
-        aug_data = _resolver.value(aug_data) if aug_data is not None else None
-        self.aug_data = wrap(aug_data) if aug_data is not None else None
 
         self.pipeline = Pipeline.empty()
 
@@ -120,7 +117,7 @@ class Trainer:
         self.save()
 
     @staticmethod
-    def load_trainer(path, data, aug_data=None, cache=None, resolver=None):
+    def load_trainer(path, datastore, cache=None):
         """Reopen the Trainer rooted at *path*.
 
         Everything comes out of that directory — meta and splits from its
@@ -131,21 +128,16 @@ class Trainer:
 
         Args:
             path: The Trainer's base directory.
-            data: Dataset to attach.
-            aug_data (optional): External data appended to train splits. A
-                live dataset, or an ``'@ext:name'`` string resolved against
-                *resolver*'s ``ExtDataProvider`` (see ``Resolver.value``).
+            datastore (DataStore): Holds the dataset this Trainer is bound to;
+                its name and pinned version come from the meta.
             cache (DataCache, optional): Shared LRU cache.
-            resolver (Resolver, optional): Resolves a stored spec's params
-                into live objects at Processor-construction time (see
-                ``Experimenter``'s *resolver* for the full story). Not saved
-                on disk, same reasoning as *cache*.
 
         Returns:
             Trainer: The reopened Trainer.
 
         Raises:
-            KeyError: If *path* holds no saved Trainer.
+            KeyError: If *path* holds no saved Trainer, or *datastore* no
+                longer holds its pinned dataset version.
         """
         path = Path(path)
         if not TrainerStore.stored_at(path):
@@ -158,20 +150,19 @@ class Trainer:
 
         trainer = object.__new__(Trainer)
         trainer.name = meta['name']
-        trainer.data = wrap(data)
+        trainer.datastore = datastore
+        trainer.data_name = meta['data_name']
+        trainer.data_version = datastore.resolve_version(meta['data_name'], meta['data_version'])
+        trainer.data = wrap(datastore.get(trainer.data_name, trainer.data_version))
         trainer.path = path
         trainer.splitter = splits.get('splitter')
         trainer.splitter_params = splits.get('splitter_params') or {}
         trainer.cache = cache
-        trainer.resolver = resolver
         trainer._store = store
         trainer.node_store = NodeStore(path)
         trainer.predictor_path = path / '__predictors'
         trainer.predictor_store = NodeStore(trainer.predictor_path)
         trainer.predictor_defs = PredictorStore(trainer.predictor_path)
-        _resolver = resolver if resolver is not None else Resolver()
-        aug_data = _resolver.value(aug_data) if aug_data is not None else None
-        trainer.aug_data = wrap(aug_data) if aug_data is not None else None
         trainer.pipeline = Pipeline.empty()
         trainer.train_folds = trainer._make_train_folds(splits.get('split_indices'))
 
@@ -211,11 +202,11 @@ class Trainer:
             full_idx = np.arange(n_rows)
             return [
                 TrainFold(0, self.node_store, self.data, full_idx, valid_idx=None,
-                          cache=self.cache, aug_data=self.aug_data)
+                          cache=self.cache)
             ]
         return [
             TrainFold(i, self.node_store, self.data, train_idx, valid_idx=valid_idx,
-                      cache=self.cache, aug_data=self.aug_data)
+                      cache=self.cache)
             for i, (train_idx, valid_idx) in enumerate(split_indices)
         ]
 
@@ -580,6 +571,66 @@ class Trainer:
                 self.predictor_defs.set_status(name, INIT)
         self.save()
 
+    def _data_reach(self, version):
+        old = self.datastore.since(self.data_name, self.data_version)
+        new = self.datastore.since(self.data_name, version)
+        splits = split_inputs_changed(self.splitter_params, old, new)
+        if splits:
+            nodes = set(self.pipeline.topo_order())
+        else:
+            nodes = self.pipeline.data_stale_nodes(old[1], new[1])
+        known = set(self.pipeline.nodes)
+        predictors = {
+            p.name for p in self.predictors
+            if splits or p.node_names() - known
+            or data_edges_stale(p.edges, nodes, old[1], new[1])
+        }
+        affected, predictor_names = self._reach_of(sorted(nodes | predictors))
+        return splits, affected, predictor_names
+
+    def data_stale(self, version=None):
+        version = self.datastore.resolve_version(self.data_name, version)
+        if version == self.data_version:
+            return {'splits': False, 'nodes': [], 'predictors': []}
+        splits, affected, predictor_names = self._data_reach(version)
+        return {
+            'splits': splits,
+            'nodes': sorted(affected - predictor_names),
+            'predictors': sorted(n for n in affected & predictor_names
+                                 if self.predictor_defs.get_status(n) != RETIRED),
+        }
+
+    def rebind_data(self, version=None):
+        version = self.datastore.resolve_version(self.data_name, version)
+        plan = self.data_stale(version)
+        if version == self.data_version:
+            return plan
+        data = wrap(self.datastore.get(self.data_name, version))
+        self.pipeline.check_data_compatibility(data)
+
+        splits, affected, predictor_names = self._data_reach(version)
+        self._drop_artifacts(affected, predictor_names)
+        for name in plan['predictors']:
+            self.predictor_defs.set_status(name, INIT)
+
+        split_indices = None if splits else self._current_split_indices()
+        self.data_version = version
+        self.data = data
+        if splits:
+            split_indices = self._make_splits()
+        self.train_folds = self._make_train_folds(split_indices)
+        self.save()
+        return plan
+
+    def _current_split_indices(self):
+        if self.splitter is None:
+            return None
+        return [
+            (fold.train_data_flows[0].data_source.train_idx,
+             fold.train_data_flows[0].data_source.valid_idx)
+            for fold in self.train_folds
+        ]
+
     def remove_predictor(self, name):
         """Erase *name* from this Trainer entirely — definition, artifacts,
         history.
@@ -781,19 +832,21 @@ class Trainer:
         base_tracker = LoggerExecuteTracker(total, n_jobs, logger)
         # Each store records its own history, so the two kinds of job get a
         # tracker apiece — same class, different store.
-        node_tracker = NodeInfoTracker(base_tracker, self.node_store, self.pipeline_version)
-        predictor_tracker = NodeInfoTracker(base_tracker, self.predictor_store, self.pipeline_version)
+        node_tracker = NodeInfoTracker(base_tracker, self.node_store, self.pipeline_version,
+                                       data_version=self.data_version)
+        predictor_tracker = NodeInfoTracker(base_tracker, self.predictor_store,
+                                            self.pipeline_version, data_version=self.data_version)
         error_nodes = set()
         try:
             if node_jobs:
                 if n_jobs > 1:
                     node_errors = _execute_multi(
                         node_jobs, n_jobs, self.node_store, gpu_id_list=gpu_id_list, tracker=node_tracker,
-                        log_dir=self.path / '__worker_logs', chained=True, resolver=self.resolver)
+                        log_dir=self.path / '__worker_logs', chained=True)
                 else:
                     node_errors = _execute_single(
                         node_jobs, self.node_store, gpu_id_list=gpu_id_list, tracker=node_tracker,
-                        chained=True, resolver=self.resolver)
+                        chained=True)
                 error_nodes.update(n for _, _, n in node_errors)
 
             if predictor_jobs:
@@ -808,11 +861,11 @@ class Trainer:
                     predictor_errors = _execute_multi(
                         predictor_jobs, n_jobs, self.predictor_store, gpu_id_list=gpu_id_list,
                         collectors=[], tracker=predictor_tracker,
-                        log_dir=self.path / '__worker_logs', resolver=self.resolver)
+                        log_dir=self.path / '__worker_logs')
                 else:
                     predictor_errors = _execute_single(
                         predictor_jobs, self.predictor_store, gpu_id_list=gpu_id_list,
-                        collectors=[], tracker=predictor_tracker, resolver=self.resolver)
+                        collectors=[], tracker=predictor_tracker)
                 error_nodes.update(n for _, _, n in predictor_errors)
         finally:
             base_tracker.close()
@@ -884,6 +937,8 @@ class Trainer:
         return {
             'name': self.name,
             'pipeline_version': self.pipeline_version,
+            'data_name': self.data_name,
+            'data_version': self.data_version,
             'n_splits': self.get_n_splits(),
             'splitter': None if self.splitter is None else _obj_to_ref(type(self.splitter)),
             'splitter_params': serialize_value(self.splitter_params),
@@ -932,16 +987,11 @@ class Trainer:
 
     def save(self):
         """Persist meta and splits. Artifacts and Predictors save themselves."""
-        if self.splitter is None:
-            split_indices = None
-        else:
-            split_indices = [
-                (fold.train_data_flows[0].data_source.train_idx,
-                 fold.train_data_flows[0].data_source.valid_idx)
-                for fold in self.train_folds
-            ]
+        split_indices = self._current_split_indices()
         self._store.save({
             'name': self.name,
+            'data_name': self.data_name,
+            'data_version': self.data_version,
             'pipeline_version': self.pipeline_version,
         })
         self._store.save_splits(self.name, {
