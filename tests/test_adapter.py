@@ -161,8 +161,8 @@ class TestCatBoostEvalWeight:
         return CatBoostAdapter(eval_mode=eval_mode, verbose=0)
 
     def test_eval_set_becomes_pool_when_weighted(self):
-        from catboost import Pool
         adapter = self._adapter('both')
+        from catboost import Pool
         train_data = {'X': pd.DataFrame({'a': [1, 2, 3]}), 'y': pd.Series([0, 1, 0]),
                       'sample_weight': pd.Series([1.0, 1.0, 2.0])}
         valid_data = {'X': pd.DataFrame({'a': [4, 5, 6]}), 'y': pd.Series([1, 0, 1]),
