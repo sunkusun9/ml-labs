@@ -5,6 +5,107 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+Data gets the version control a Pipeline already had (#151). Datasets live in
+a named, versioned `DataStore`; a run binds `(name, version)` instead of
+holding a dataframe, and moving to a new version drops exactly what the
+changed columns invalidate. Data versioning is a separate axis from Pipeline
+versioning.
+
+Alongside it, the API fixes found while building the Kaggle S6E7 example on
+the library (#150).
+
+### Added
+
+- `DataStore` (`project.datasets`): named datasets with versions from 1.
+  `set(name, df)` compares by value and reuses the latest number when nothing
+  differs. Each column records `since` (the version its values date from) and
+  each version `rows_since`, so `diff(name, old, new)` and rebinding never load
+  old data. Loaded versions are shared while held (`WeakValueDictionary`)
+- `DataWrapper.diff_from(old)` — value comparison of two datasets
+  (`rows_changed`/`added`/`removed`/`changed`) across pandas, polars, cudf
+  and numpy
+- `Experimenter`/`Trainer` `data_stale(version)` previews and
+  `rebind_data(version)` moves a run to another version of its dataset —
+  newer or older. A split-input change (rows, or a `splitter_params` column)
+  recomputes splits and drops everything; otherwise nodes, Trials and
+  Predictors are dropped only if they read a changed column or a dropped node.
+  Trainer Predictors go back to `init`, not `retired`
+- `Project.update_data(experimenters=True, trainers=False, dry_run=False)`
+  rebinds managed runs to their dataset's latest version, checking them all
+  first, and reports the cost per run
+- `Project.data_bindings()` and `Project.remove_data_version(name, version)`,
+  which refuses the latest version and any version a run or Collector is
+  bound to
+- `experiment_hist`, `node_hist` and `collect_hist` record the `data_version`
+  each row ran on; every `get_hist` filters by it, the error reports carry it,
+  and `Inferencer.trainer_spec` gains `data_name`/`data_version`
+- Collectors that read a dataset name it in `params` (the class declares
+  which param via `data_param`); the version is pinned at registration in a
+  new `data_version` column
+- `ListTrials(combos, ...)` — the explicit-list counterpart to `GridTrials`
+  for `Project.make_trials`, for batches that are not one shared sweep (e.g.
+  a bake-off where `processor` differs per entry). Shared defaults, per-entry
+  overrides; `params` merge by key, `edges` combine with `+`/`-` like
+  `Trial.chain` (#150)
+- `TrialStore.list_trials(name=, processor=, method=, pipeline_version=,
+  src_trial=, tag=, desc=)` filters in SQL; `desc` is a substring match and
+  `tag` checks list membership (#150)
+- Project proxies over a named Experimenter: `get_collector`,
+  `get_collect_hist`, `build` and `exp` — the latter two wrap the call in
+  `os_log()` by default (`os_log=False` to opt out) (#150)
+- `Project.remove_error_trials(experimenter=None)` removes every Trial with
+  an errored fold (#150)
+- Run timestamps: `info['started_at']` when a job starts, and a
+  `recorded_at` column on `node_hist`/`experiment_hist` when its row is
+  written (#150)
+- `CatConverter(safe_cast=True)` and `PolarsLoader(safe_cast=True)` route
+  numeric category names through strings, so xgboost does not reject float
+  category names and polars can cast numeric columns to `Categorical`
+
+### Changed
+
+- `Project.add_experimenter`/`add_trainer` are now
+  `set_experimenter`/`set_trainer` with `exist='error'` (default) /
+  `'skip'` / `'replace'`, the same modes as `set_collector` (#150)
+- `set_experimenter(name, data, ...)`/`set_trainer(name, data, ...)` take a
+  dataset name, required, and `data_version=` (latest when omitted).
+  `Experimenter`/`Trainer` take a `DataStore` and a name;
+  `load_experimenter(path, datastore)`/`load_trainer(path, datastore)` read
+  the binding from the run's own meta
+- `ProcessCollector`'s `ext_data` param is a dataset name, not
+  `'@ext:name'`
+- `Collectors.remove_collector` (and `set_collector(exist='replace')`) also
+  delete the collector's storage directory and its `CollectHist` rows
+
+### Removed
+
+- `Project(path, data=)`, `Project.data`, `Project.set_data`,
+  `stale_nodes(data=)`, `Pipeline.stale_nodes_for_data`
+- `aug_data` everywhere, `data_key`, the project-level `data.pkl`
+- `ExtDataProvider` (`project.ext_data`), `Resolver` and the `'@ext:name'`
+  syntax — spec resolution calls the pure `_serialize` functions directly
+- `Project.add_experimenter`/`add_trainer` (renamed, see Changed)
+
+### Fixed
+
+- A `sample_weight` edge now weights the validation side of `eval_set` too,
+  not only the training fit — early stopping and eval metrics were silently
+  unweighted. LightGBM (`eval_sample_weight`) and XGBoost
+  (`sample_weight_eval_set`) get a weight list matching `eval_set`; CatBoost
+  gets weighted `Pool`s; `NNClassifier`/`NNRegressor` gain
+  `fit(eval_sample_weight=)` and also weight their `validation_fraction`
+  auto-split (#150)
+- `ListTrials` merged an entry's `edges` as a plain dict override, ignoring
+  `+`/`-` continuation (#150)
+
+### Breaking, no migration
+
+Experimenter/Trainer meta, `collectors`, and all three history tables gain
+columns. A project directory created before this release will not open
+against it.
+
 ## [0.10.0] - 2026-08-17
 
 Closes out the "agent-workable surface" milestone. 0.9.0 made a project's root

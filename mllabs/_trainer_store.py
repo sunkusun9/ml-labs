@@ -11,8 +11,8 @@ simpler and its result being artifacts rather than a comparison:
 - the split blob carries the resolved ``split_indices`` alongside the splitter,
   because a Trainer may have no splitter at all (a single full-data fold), and
   reopening must land on exactly the folds that were trained
-- there is no ``data_key``/``title``: nothing here is compared against another
-  Trainer, so there is nothing to label or guard a mismatch against
+- there is no ``title``: nothing here is compared against another Trainer, so
+  there is nothing to label
 
 What a Trainer trains is *not* here — that is
 :class:`~mllabs.PredictorStore`'s, kept separate so the definitions stay
@@ -27,12 +27,14 @@ from ._common import load_pipeline, save_pipeline
 _SCHEMA_SQL = """
     CREATE TABLE IF NOT EXISTS trainer (
         name             TEXT PRIMARY KEY,
+        data_name        TEXT,
+        data_version     INTEGER,
         pipeline_version INTEGER,
         splits           BLOB
     );
 """
 
-_COLUMNS = ('name', 'pipeline_version')
+_COLUMNS = ('name', 'data_name', 'data_version', 'pipeline_version')
 
 #: Basename of the Trainer's own db, without the ``.db`` suffix.
 DB_NAME = '__trainer'

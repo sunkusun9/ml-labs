@@ -25,17 +25,15 @@ Git 관련 내용(커밋 메시지, PR, 이슈 코멘트)은 영어로 작성한
 
 ## 아키텍처 개요
 ```
-Project(path, data, cache_maxsize)   경로·데이터·캐시·resolver 소유 + 관리 목록
-  ├─ data                            메인 데이터셋 (data.pkl, 지연 로드)
-  ├─ ext_data ──ExtDataProvider──►    이름별 외부 데이터(aug_data 포함) — 캐싱 없이 매번 디스크에서
-  ├─ resolver ──Resolver──►           spec을 실제 값으로: '@ext:name'은 ext_data에서, 나머지는 기존 resolve_* 재사용
+Project(path, cache_maxsize)         경로·데이터·캐시 소유 + 관리 목록
+  ├─ datasets ──DataStore──►          이름별 버전 데이터셋 (data/). Experimenter/Trainer/Collector가 이름+버전으로 바인딩
   ├─ pipeline ──build()──► Pipeline 프로젝트당 하나. 빌더가 워킹카피, build가 publish
   │              draft()──► Pipeline 같은 스냅샷, 등록 안 함 (채택 불가)
   ├─ TrialStore                     Trial 정의 + 실행 이력 (프로젝트 전역 — 결과 비교가 목적)
   ├─ ProjectStore                   이름 목록만 (experimenters / trainers)
   ├─ experimenters{name: Experimenter}   CV 실험 (exp/{name}/) — Trial을 평가
   │    ├─ ExperimenterStore         meta + splitter + pipeline.pkl (이 Experimenter만)
-  │    └─ Collectors(resolver=) ──CollectorStore──► Collector 정의(entity 행 + params TEXT) → resolver로 재조립
+  │    └─ Collectors(datastore=) ──CollectorStore──► Collector 정의(entity 행 + params TEXT + data_version) → 재조립
   │         └─ CollectHist          수집 이력 (이 Experimenter만)
   └─ trainers{name: Trainer}        전체 데이터 학습 (trainers/{name}/) — Predictor를 학습
        ├─ TrainerStore              meta + splits + pipeline.pkl (이 Trainer만)
@@ -44,14 +42,15 @@ Project(path, data, cache_maxsize)   경로·데이터·캐시·resolver 소유 
 ```
 **경계**: Experimenter/Trainer 하나에 대한 것(splitter, 채택한 Pipeline, 아티팩트/이력, Collector,
 학습할 Predictor)은 전부 그 디렉토리 안 → **어느 쪽이든 Project 없이 열 수 있다**
-(`Experimenter.load_experimenter(path, data)` / `Trainer.load_trainer(path, data)`).
+(`Experimenter.load_experimenter(path, datastore)` / `Trainer.load_trainer(path, datastore)`).
 
-**예외는 데이터셋 하나뿐이다** — 자기 디렉토리에서 복원할 수 없는 유일한 것이라 Project가 들고 있고,
-그래서 프로젝트에 무엇이 있냐를 묻는 데 데이터프레임을 들고 오지 않아도 된다.
+**예외는 데이터셋 하나뿐이다** — 데이터는 자기 디렉토리에 없고 `DataStore`에 있다. 디렉토리에는
+어느 데이터셋의 몇 번 버전인지(`data_name`/`data_version`)만 남고, 열 때 `DataStore`를 주입받아 그걸 꺼낸다.
+그래서 프로젝트에 무엇이 있냐를 묻는 데 데이터프레임을 들고 오지 않아도 된다(`Project.data_bindings()`는 meta만 읽음).
 
 - **Project** (`_project.py`): 디렉토리 레이아웃 + 데이터셋 + `pipeline`/`TrialStore`/`ProjectStore`/`cache`, 그리고 자기가 내준 Experimenter/Trainer를 이름으로 들고 있음(같은 이름은 같은 객체). 별도 `save()`는 없다 — 각 컴포넌트가 이미 write-through
 - **PipelineBuilder / Pipeline** (`_pipeline.py`): 가변 빌더 + `build()`가 만드는 불변 **노드 전용** 그래프
-- **Trial / GridTrials** (`_trial.py`): 평가할 구성 하나 / 그 구성들을 만들어내는 생성기 하나. Pipeline 밖에 있음
+- **Trial / GridTrials / ListTrials** (`_trial.py`): 평가할 구성 하나 / 그 구성들을 만들어내는 생성기 둘. Pipeline 밖에 있음
 - **TrialStore** (`_trial_store.py`): `trials`(정의) + `experiment_hist`(fold별 실행 이력). 저작은 `Project.set_trial`, 실행은 `Experimenter.exp`가 **이름으로** 꺼내 씀
 - **Predictor** (`_predictor.py`): Trainer가 학습하는 끝지점 출력 노드. Trial과 같은 실행 정의 + 출처(`src_trial`/`src_experimenter`)
 - **PredictorStore** (`_predictor_store.py`): `predictors`(정의 + `status`) 하나뿐 — fold별 이력은 Trainer의 두 번째 `NodeStore`가 가짐
@@ -127,7 +126,6 @@ PipelineBuilder  — 가변. grps 계층, SQLite(pipeline.db), set_grp/set_node
 - `topo_order()`: DataSource에서 내려오는 깊이순 노드명 (DataSource 제외) — 빌드 시 1회 계산해 캐시
 - `descendants(name)`, `check_data_compatibility(data)`
 - `diff_from(old)` → `set[str]`: "Staleness" 섹션 참조
-- `stale_nodes_for_data(old_data, new_data)` → `set[str]`: `diff_from`의 데이터판 — Pipeline 정의(자기 자신)는 그대로 두고, DataSource-origin edge가 old/new 실제 데이터(`DataWrapper`)에서 다른 컬럼셋으로 풀리는 노드 + downstream을 stale로 잡는다. "Staleness — 데이터 변경" 섹션 참조
 - `subset(node_names)`: 지정 노드 + 조상만 담은 새 Pipeline
 - **불변성의 한계**: `params`/`edges`는 shallow copy — 중첩 값은 builder와 공유. "수정하지 않는다"는 관례로 지킴
 
@@ -185,7 +183,13 @@ PipelineBuilder  — 가변. grps 계층, SQLite(pipeline.db), set_grp/set_node
   - **이름을 전혀 안 만든다** — 예전 자유함수 `make_trials`가 `{name}_{idx}`를 combo 개수 기반 zero-pad로 파생시켰던 게 결함이었다(#132): 1개→2개면 원래 이름이 사라지고, 10개→11개면 자릿수가 늘어 **전부** 밀리고, grid 값이 하나 늘면 같은 idx가 다른 조합을 가리키게 됐다. `GridTrials`는 애초에 이름 개념이 없어서 이 결함이 구조적으로 불가능하다 — 이름은 순전히 `Project.make_trials` 쪽(`TrialStore.next_name`) 책임
   - `params`(전 combo 공통) + `param_grid`(`{param: [values]}`) 카테시안 곱, grid 키 정렬 기준 결정적 순서
   - `_validate_processor`/`_validate_adapter`/`_validate_params`로 생성자에서 spec 검증 (Pipeline과 동일 규칙)
-  - **`GridTrials` 하나만이 아니다** — `combos() -> list[dict]`만 지키면 다른 생성기도 같은 자리에 낄 수 있다(모델 계열 bake-off, edges 스윕 등). 지금은 `GridTrials`만 구현, 나머지는 실제로 필요해지면
+  - **`GridTrials` 하나만이 아니다** — `combos() -> list[dict]`만 지키면 다른 생성기도 같은 자리에 낄 수 있다. `_validate_edges(edges, where)`(`_trial.py`)로 edges 구조 검증을 뽑아둬서 `GridTrials`/`ListTrials`가 같은 검증을 공유
+
+- **`ListTrials(combos, processor=None, edges=None, method='predict', adapter=None, params=None, tag=None)`** — `GridTrials`가 못 하는 자리(모델 계열 bake-off처럼 combo마다 `processor` 자체가 다른 경우)를 위한 생성기. *combos*는 `Trial` 생성자 kwargs를 `name` 뺀 채로 손으로 나열한 리스트(`processor`/`edges`/`method`/`adapter`/`params`/`tag`/`desc`) — 아무것도 필수가 아니고, 생성자의 `processor`/`edges`/`method`/`adapter`/`params`/`tag`가 각 엔트리의 공통 기본값이 된다
+  - **`processor`/`method`/`adapter`/`tag`/`desc`는 통째로 override** — 엔트리가 지정하면 공통값을 완전히 대체. `desc`만 공통 기본값이 없다(손으로 쓰는 리스트라 조합마다 설명을 다는 게 자연스러워서)
+  - **`params`/`edges`는 키 단위로 병합** — `{**공통, **엔트리}`, 공통에 있고 엔트리에 없는 키는 남고, 둘 다 있으면 엔트리가 이긴다. `Trial.chain`의 `_combine_edges`(DSL 문자열 `+`/`-` 상속)와는 다른, 더 단순한 dict-level override
+  - `processor`는 최소 하나(공통 또는 엔트리)는 있어야 함 — 최종 병합된 값마다 `GridTrials`와 동일하게 `_validate_processor`/`_validate_adapter`/`_validate_params`/`_validate_edges`로 생성자에서 검증
+  - 이름은 여기서도 안 만든다 — `GridTrials`와 같은 이유로 `Project.make_trials`(`TrialStore.next_name`) 책임
 
 ### compare_specs (`_describer.py`)
 여러 `ProcessorSpec`의 공통점/차이점을 분석하는 도구. `{name: spec}`을 받는다 — Trial이면
@@ -200,31 +204,32 @@ PipelineBuilder  — 가변. grps 계층, SQLite(pipeline.db), set_grp/set_node
 
 ### Project (`_project.py`)
 디렉토리 레이아웃 + **데이터셋** + 프로젝트 전역인 것 소유, 그리고 **자기가 내준 것을 들고 있음**.
-`add_experimenter()`/`add_trainer()`가 하는 일:
-1. 경로(`exp_path`/`trainer_path`)와 `cache`, 데이터셋 제공
+`set_experimenter()`/`set_trainer()`가 하는 일:
+1. 경로(`exp_path`/`trainer_path`)와 `cache`, `datasets` 제공
 2. `ProjectStore`에 이름 등록 + 자기 레지스트리에 객체 보관
 3. `pipeline_version`을 `load_pipeline()`으로 `Pipeline` 객체로 바꿔 채택시킴
 
-**모든 컴포넌트가 단독 동작 가능**한 건 그대로 — 단 데이터셋만은 Project에 있어야
+**모든 컴포넌트가 단독 동작 가능**한 건 그대로 — 데이터는 `DataStore`에 있고 각자는 이름+버전만 들고 있어서,
 "프로젝트에 뭐가 있나"를 데이터 없이 물을 수 있다.
 
-- `Project(path, data=None, cache_maxsize=4GB)` — `DataCache`를 소유하고 모든 Experimenter/Trainer가 공유
-- **데이터셋**: `data` property(첫 접근에 `data.pkl`에서 읽음 — 이름·이력 조회는 데이터를 안 건드림). 형식은 pkl(pandas/polars/cudf/numpy 다 되고 프로젝트가 이미 pipeline/splitter를 피클로 저장). 없으면 `_resolve_data`가 `ValueError`로 안내
-- **`set_data(data)`는 그냥 저장이 아니다 — 채택 커밋 지점**(`Experimenter.set_pipeline`/`Trainer.set_pipeline`과 같은 자리). 덮어쓰기 전에 `old = self.data`를 잡아, 이 프로젝트가 관리하는 각 Experimenter/Trainer의 **자기 adopted `pipeline`**으로 `pipeline.stale_nodes_for_data(old, new)`(`_pipeline.py`, "Staleness" 섹션 참조)를 호출해 영향받는 노드를 `reset_nodes(...)`한 뒤에 새 데이터를 쓴다. 이전 데이터가 없으면(`old is None`) 비교할 대상이 없어 아무것도 안 지운다 — 빈 Pipeline과 diff하는 것과 같은 이유. 호출 뒤 `self._experimenters`/`self._trainers`를 비워서, 이미 손에 든 인스턴스도 다음 접근에서 새 데이터로 재오픈되게 만든다(안 그러면 아티팩트는 리셋됐는데 메모리 속 객체는 옛 데이터로 다시 split을 낸 상태로 남는다)
-- **`ext_data`**: `ExtDataProvider`(`{path}/ext_data/`) — `data`와 달리 **여러 개**를 이름으로 등록해두는 자리라 메모리에 캐싱 안 하고 요청마다 디스크에서 새로 읽음. 자세한 내용은 "ExtDataProvider" 섹션
-- **`aug_data`는 이제 Project가 안 갖고 있다** — `project.ext_data.register(name, df)`로 등록해두고, `add_experimenter(..., aug_data='@ext:name')`처럼 참조 문자열로 넘긴다. `Project.__init__`에도 `aug_data` 파라미터가 없다 — 관리할 별도 상태가 아니라 `ext_data`의 이름 있는 항목 하나일 뿐이라서
-- **`resolver`**: `Resolver(ext_data=self.ext_data)` — `add_experimenter`/`add_trainer`가 만드는 Experimenter/Trainer에 그대로 주입돼, Collector 구성과 Processor 실행 양쪽에서 `'@ext:name'`을 같은 방식으로 푼다("Resolver" 섹션 참조)
+- `Project(path, cache_maxsize=4GB)` — `DataCache`를 소유하고 모든 Experimenter/Trainer가 공유
+- **`datasets`**: `DataStore`(`{path}/data/`, "DataStore" 섹션). 데이터를 넣는 건 `project.datasets.set(name, df)` — 프로젝트가 데이터를 직접 들고 있지 않는다
+- **`data_bindings()`** → `{(kind, name): (data_name, data_version)}`: 관리 중인 것들이 어느 데이터셋의 몇 번 버전에 묶여 있나. `kind`는 `'experimenter'`/`'trainer'`/`'collector'`이고, collector의 `name`은 `(experimenter, collector)` 튜플(Collector 레지스트리가 Experimenter별이라). 한 dict에 모아서 `remove_data_version`이 한 곳만 본다. 객체를 열지 않고 meta와 정의 행만 읽는다(`Collectors.stored_data_bindings(path)`)
+- **`remove_data_version(name, version)`**: 어딘가에 바인딩된 버전이면 `ValueError`, 아니면 `datasets.remove_version`(최신 거부는 그쪽 몫). 누가 그 버전을 쓰는지를 아는 자리가 여기라서 판정이 여기 있다
+- **`update_data(experimenters=True, trainers=False, dry_run=False)`**: 관리 중인 것들을 각자 데이터셋의 최신 버전으로 재바인딩 + 비용 보고 — `publish_pipeline`의 데이터판. "재바인딩" 섹션 참조
 - 경로: `pipeline_path`(property), `exp_path(name)`, `trainer_path(name)` — **collector 경로 없음**(레지스트리는 Experimenter 소유), **inferencer 경로도 없음**(아래 "Inferencer는 프로젝트 밖")
-- **레지스트리**: `experimenters`/`trainers` — `{name: 객체}`. 접근할 때마다 `list_*()`를 훑어 **아직 안 들고 있는 이름만** 연다(그래서 데이터셋이 필요). `list_experimenters()`/`list_trainers()`는 이름만 답하는 싼 질문이라 별개로 남는다
+- **레지스트리**: `experimenters`/`trainers` — `{name: 객체}`. 접근할 때마다 `list_*()`를 훑어 **아직 안 들고 있는 이름만** 연다(`datasets`를 주입해서 — 각자 저장된 이름+버전을 꺼냄). `list_experimenters()`/`list_trainers()`는 이름만 답하는 싼 질문이라 별개로 남는다
   - **`add_*`가 만든 객체가 곧 레지스트리가 돌려주는 객체다** — "안 들고 있는 것만 연다"의 요점이 이것. 한 디렉토리에 살아있는 인스턴스가 둘이면 각자 자기 Collectors와 노드 캐시를 들고 있어서, 한쪽으로 가한 변경이 다른 쪽엔 안 보인다(`Project.pipeline`이 builder 하나를 고수하는 것과 같은 이유)
   - 그래서 "다 훑었나" 플래그가 없다 — dict는 **내가 든 것** 하나만 뜻하고, 접근당 비용은 sqlite 쿼리 하나
-- **`add_experimenter(name, pipeline_version=None, aug_data=None, **kw)` / `add_trainer(...)`**: **추가 전용** — 이미 있는 이름이면 `ValueError`. 생성은 split을 다시 계산하고 provenance를 리셋하므로 기존 것 위에 하면 재개가 아니라 피해다(#128). 기존 것은 `project.experimenters[name]`으로
-  - **`data` 파라미터가 없다 — Experimenter/Trainer별 데이터 override는 없어졌다(#148).** 항상 `self._resolve_data()`(= 이 프로젝트의 `data`)를 쓴다. 이게 있어야 `set_data`가 "이 프로젝트가 관리하는 전부"를 대상으로 데이터 변경의 영향을 답할 수 있다 — 일부 Experimenter가 다른 데이터를 쓰면 그 답이 거짓이 된다
-  - `aug_data`는 그대로 Experimenter/Trainer에 전달만 한다(project 레벨 기본값으로의 폴백 없음) — 산 데이터셋이든 `'@ext:name'` 문자열이든 상관없이. 재오픈(`experimenters`/`trainers` property → `_open_experimenter`/`_open_trainer`)은 애초에 `aug_data`를 안 넘긴다 — 원래 미퍼시스트였던 값이라 project가 대신 기억해줄 방법이 없다(#131)
+- **`set_experimenter(name, data, data_version=None, pipeline_version=None, exist='error', **kw)` / `set_trainer(...)`**: get-or-create. `exist`는 `set_collector`와 같은 세 모드 — `'error'`(기본, 이미 있으면 `ValueError`), `'skip'`(있으면 그대로 반환), `'replace'`(지우고 무조건 새로 만듦). **`'diff'` 모드는 없다** — `set_grp`/`set_node`의 `'diff'`는 필드 단위 in-place 갱신이라 값싸지만, 여기서 "재생성"은 split 재계산 + provenance 리셋이라(#128) 결과가 같은지 미리 알아보는 것 자체가 다시 만드는 것만큼 비싸다. `sp`/`sp_v`도 ref-spec이 아니라 산 객체라 `==` 비교를 신뢰할 수 없어서 필드 diff가 애초에 성립 안 함
+  - `exist='error'`가 기본인 이유는 옛 `add_*`와 호출부 하위호환을 맞추기 위해서가 아니라, 실수로 덮어쓰는 사고를 막는 게 여전히 맞는 기본값이라서다 — `'skip'`/`'replace'`는 명시적 opt-in
+  - `'skip'`은 이 프로젝트가 관리하는 이름일 때만 기존 것을 반환한다. 디렉토리는 있는데 색인엔 없는 경우(`stored_at`은 참, `managed`엔 없음)는 "돌려줄 기존 것"이 뭔지 답할 수 없어 그대로 `ValueError` — `'error'`/`'replace'`는 두 경우 다 처리(전자는 거부, 후자는 둘 다 지움)
+  - **`data`는 필수, 기본값 없음** — `datasets`에 등록된 이름. `data_version=None`이면 생성 시점의 최신. 어느 데이터셋을 쓰는지는 생성 때 고정되고, 바뀔 수 있는 건 버전뿐이다. 이름이 없으면 `KeyError`
   - **존재 판정이 두 질문이다**: `ProjectStore`가 "이 프로젝트가 무엇을 관리하나"(멤버십), `ExperimenterStore.stored_at`/`TrainerStore.stored_at`이 "그 디렉토리가 이미 찼나"(점유). 색인엔 없는데 디스크엔 있는 건 모순이 아니라 "우리 것은 아니지만 자리는 찼다"는 정확한 사실이고, `add_*`는 둘 다 거부한다
   - `pipeline_version` 기본값은 **양쪽 다 최신 published** — 채택 가능한 게 published뿐이라 게이트를 그냥 통과하고, 아직 아무것도 빌드 안 했으면 v0(빈 Pipeline)라 특수 케이스가 없다. 빌더에 편집만 해두고 빌드 안 한 상태로 추가하면 **그 편집은 안 들어간다** — 채택하려면 `build()`가 먼저
 - **`remove_experimenter(name)` / `remove_trainer(name)`**: 디렉토리 삭제 + 색인 해제 + 레지스트리에서 제거. **Experimenter는 `experiment_hist` 행까지** 지운다 — 이름이 그 이력의 키라서, 남겨두면 다음에 같은 이름으로 추가한 것이 물려받고 `exp()`가 돌린 적 없는 fold를 건너뛴다. Trial *정의*는 프로젝트 소유라 안 건드림. Trainer는 프로젝트 전역 이력이 없어 디렉토리뿐
   - 디스크 밖에 남는 것: 그 Experimenter/Trainer의 `DataCache` 항목(scope가 랜덤 id라 도달 불가능한 채 LRU에서 밀릴 때까지 남음), 이미 손에 든 파이썬 객체
+- **`remove_error_trials(experimenter=None)`**: 에러난 Trial을 전부 찾아 `remove_trial(name)`로 지운다. **검색만 `experimenter`로 좁혀지고 삭제는 안 좁혀진다** — `error_trials`/`pending_trials`처럼 이름을 주면 그 experimenter 이력에서만 에러를 찾지만, 찾은 이름은 언제나 `remove_trial`로 지워서 다른 experimenter의 결과까지 전부 걷어낸다(`remove_trial`이 이미 부분 삭제를 거부하므로 여기서 그 계약을 다시 쪼개지 않는다). 한 experimenter에서 에러났고 다른 experimenter에선 성공한 이름도 지운다 — "범위 안 어딘가에서 에러난 적 있나"를 묻는 것이지 "에러만 났나"가 아니다. 반환은 지운 이름 리스트(`TrialStore.get_hist` 정렬 순서, 알파벳순)
 - **Pipeline**: `pipeline` property(프로젝트당 하나인 `PipelineBuilder`, 두 번 물어도 같은 객체 — 한 db 위의 두 사본이 갈라지지 않게). `load_pipeline(version=None)`, `list_pipeline_versions()`, `remove_pipeline_version(version)`. 버전 lifecycle은 아래 "Pipeline 버전" 섹션
 - **`publish_pipeline(experimenters=True, trainers=False, dry_run=False)`**: 빌드 + 채택 전파 + 비용 보고. **순서가 존재 이유다** — `set_trial`은 최신 published를 찍고, 채택이 Experimenter에게 대조할 버전을 주고, `exp()`는 스탬프≠채택버전을 거절한다. 빌드만 하고 전파를 안 하면 다음에 저작한 Trial이 아무도 안 든 버전을 달게 되고, 그게 `exp()`에서 거절로 튀어나온다(원인에서 멀리 떨어진 자리). 이 순서는 여러 Experimenter/Trainer에 걸쳐서 **여기 말고 살 데가 없다**
   - **Trainer가 기본 제외인 이유**: 값이 다르다. Experimenter는 다음 `build()`가 다시 만드는 노드 아티팩트를 잃지만, Trainer 채택은 입력이 바뀐 Predictor를 **폐기**(terminal)한다. 작업 흐름도 실험 → 결과 확인 → Trainer 승격 순이라, 실험 중의 publish가 이미 학습된 것에 손댈 이유가 없다
@@ -240,21 +245,23 @@ PipelineBuilder  — 가변. grps 계층, SQLite(pipeline.db), set_grp/set_node
   - 스탬프가 동결과 맞물린다: 파이프라인이 넘어간 뒤 성공 이력 있는 이름을 다시 등록하면 **버전이 달라져서 "변경"으로 잡히고** 그대로 `ValueError`. 옛 결과가 그걸 만든 적 없는 버전을 설명하게 되는 걸 관례가 아니라 기계가 막는다
   - `set_trials`는 **전부 검사한 뒤에 쓴다** — 하나가 얼려 있으면 아무것도 안 바뀐다(절반만 등록되면 반환한 작업 목록이 거짓이 됨). **스탬프가 먼저** 도는 이유는 미스탬프 Trial은 저장된 것과 필드가 하나 달라서, 찍기 전에 비교하면 전부 "변경"으로 나오기 때문
   - 문지기 없는 저수준 경로는 `trials.register()` — 테스트가 재정의 동작을 직접 확인할 때 씀(스탬프도 안 찍히므로 `exp()`가 거부한다. 테스트 헬퍼들이 직접 채워 넣는 이유)
-- **`make_trials(name, generator, pipeline_version=None)`**: `generator.combos()`(예: `GridTrials`)가 내놓은 각 combo에 `self.trials.next_name(name)`으로 이름을 채번해 `Trial`을 만들고 `self.set_trials(...)`로 등록까지 한 호출로. `pipeline_version`은 배치 전체에 동일 적용(안 주면 combo마다 `set_trial`이 최신 published로 채움). `chain_trial`과 같은 자리 — "채번 + 구성 + 등록"을 한데 묶어서, 스윕을 키워도 이미 등록된 이름은 절대 안 건드린다(매 호출이 항상 새 이름만 만들어내므로)
+- **`make_trials(name, generator, pipeline_version=None)`**: `generator.combos()`(예: `GridTrials`/`ListTrials`)가 내놓은 각 combo에 `self.trials.next_name(name)`으로 이름을 채번해 `Trial`을 만들고 `self.set_trials(...)`로 등록까지 한 호출로. `pipeline_version`은 배치 전체에 동일 적용(안 주면 combo마다 `set_trial`이 최신 published로 채움). `chain_trial`과 같은 자리 — "채번 + 구성 + 등록"을 한데 묶어서, 스윕을 키워도 이미 등록된 이름은 절대 안 건드린다(매 호출이 항상 새 이름만 만들어내므로)
 - **`chain_trial(src_name, name=None, pipeline_version=None, **overrides)`**: 등록된 Trial 하나에서 파생시켜 바로 등록. `self.trials.get_by_name(src_name)`으로 원본을 찾고(없으면 `KeyError`), `name`이 없으면 `self.trials.next_name(src_name)`으로 채운 뒤 `Trial.chain(...)` → `self.set_trial(...)`로 넘긴다 — freeze gate와 버전 스탬핑이 여느 저작과 똑같이 적용됨. 이름 충돌을 막는 별도 로직은 없다: `next_name`이 이미 등록된 걸 피해가지 않고, `set_trial`의 freeze gate가 유일한 안전망(성공 이력 없는 이름끼리 겹치면 조용히 덮어써진다 — 손으로 지은 이름이 겹칠 때와 같은 리스크)
-- **`error_trials(experimenter=None)`**: Trial 실행 실패를 fold당 dict 하나로 — `trial_name`/`experimenter`/`outer_idx`/`inner_idx`/`pipeline_version` + 평탄화된 `type`/`message`/`traceback`. `Experimenter.error_nodes`의 Trial판이고 **여기 있는 이유는 이력의 주인이 여기라서**(노드 이력은 Experimenter, Trial 이력은 프로젝트). 깨끗하면 `[]`
+- **`error_trials(experimenter=None)`**: Trial 실행 실패를 fold당 dict 하나로 — `trial_name`/`experimenter`/`outer_idx`/`inner_idx`/`pipeline_version`/`data_version` + 평탄화된 `type`/`message`/`traceback`. `Experimenter.error_nodes`의 Trial판이고 **여기 있는 이유는 이력의 주인이 여기라서**(노드 이력은 Experimenter, Trial 이력은 프로젝트). 깨끗하면 `[]`
 - **`pending_trials(experimenter=None)`**: 등록된 Trial 중 **에러났거나 이력이 아예 없는** 이름 목록. 둘 다 "아직 돌려야 할 것"이라 한 목록으로 낸다 — 손으로 쓰면 후자만 잡아서 실패한 게 조용히 빠진다(#130이 노트북에서 지목한 실제 버그)
   - **일부러 거칠다**: fold 일부만 돌다 끊긴 건 안 잡는다 — 그걸 판정하려면 fold 그리드와 대조해야 하는데 이 store는 그걸 모른다. 반환된 이름을 그냥 돌려도 안전하다(`exp()`가 끝난 fold를 건너뜀)
 - **`set_collector(experimenter, name, collector, connector, path=None, params=None, exist='skip')`**: 지정한 Experimenter의 `collectors`(`Collectors.set_collector`)에 그대로 위임하는 얇은 대행 메소드. **소유가 아니다** — Project는 여전히 Collector 레지스트리를 안 갖는다(#136, "Project owns no collector registry" 그대로 유지). `project.experimenters[experimenter].collectors.set_collector(...)`를 손으로 안 써도 되게 해주는 편의일 뿐, `chain_trial`이 `self.trials`를 대신 만져주는 것과 같은 자리
+- **`get_collector(experimenter, name)` / `get_collect_hist(experimenter, collector_name=, node_name=, status=, pipeline_version=, data_version=)` / `build(experimenter, ..., os_log=True)` / `exp(experimenter, trials, ..., os_log=True)`**: 같은 자리의 대행 메소드 셋 — 각각 `Experimenter.collectors.get_collector`/`Experimenter.collectors.hist.get_hist`/`Experimenter.build`/`Experimenter.exp`에 인자 그대로 위임. `set_collector`처럼 소유권은 없고 `project.experimenters[experimenter].X(...)`(`get_collect_hist`는 3단: `.collectors.hist.get_hist(...)`)의 반복 접근을 줄여주는 편의일 뿐이라, Experimenter를 여러 개 관리할 때 이름 하나로 조회/빌드/실행을 바로 걸 수 있다. 게이트를 추가하는 게 아니므로 `Experimenter.exp`/`build`가 이미 언제나 호출 가능하다는 성질(상태 게이트 없음)은 그대로 유지
+  - **`get_collect_hist`는 `collect_errors`와 다르다** — `collect_errors`는 여러 Experimenter를 팬아웃해 `experimenter` 키를 붙여 합치지만(`status='error'`로 고정), `get_collect_hist`는 이름 하나로 좁혀 `CollectHist.get_hist`가 내놓는 걸 그대로 돌려준다(필터 전부 그대로 통과, `status` 고정 없음). 여러 Experimenter를 가로지르는 질문이 아니라 하나의 이력을 있는 그대로 보고 싶을 때 씀
+  - **`os_log`는 `build`/`exp`에만 있다** (`get_collector`엔 없음) — 실제로 native 라이브러리(TensorFlow/LightGBM/CatBoost/cuDNN 등)가 fd 1/2에 직접 뭔가를 쓸 수 있는 자리는 이 둘뿐이라서. 기본 `True`: `with e.os_log(): e.build(...)`/`e.exp(...)`로 감싸 그 잡음을 콘솔 대신 `{exp_path}/__worker_logs/`로 보낸다. `False`를 주면 감싸지 않고 예전처럼 직접 호출 — 호출자가 이미 `with e.os_log():` 블록 안에서 여러 호출을 묶어 쓰는 경우(`open_os_log`는 이미 열려 있으면 `RuntimeError`) 이 자리에서 쓸 옵션. 대행이 게이트를 만드는 게 아니라 `open_os_log`가 이미 갖고 있던 제약을 그대로 물려받는 것뿐
 - **`collect_errors(experimenter=None, collectors=None)`**: 수집 실패를 fold당 dict 하나로. 세 번째 에러 읽기이고(노드는 `Experimenter.error_nodes`, Trial은 위 `error_trials`), **유일하게 Experimenter를 거쳐야 읽는다** — Collector 이력은 레지스트리 소유고 레지스트리는 Experimenter별이라, 자기 store가 없어 `Experimenter.collect_errors`에 묻는다
   - 팬아웃하면서 **`experimenter` 키를 얹는다** — `collect_hist`엔 그 컬럼이 일부러 없고(어느 것이냐는 db가 어디 있느냐로 답한다), 여러 레지스트리를 가로지를 때만 필요해지는 값이라
-- **`stale_nodes(pipeline=None, experimenter=None, trainer=None, data=None)`**: 그 정의를 채택하면 어느 노드의 아티팩트가 날아가는지를 **채택 전에** 본다 → `{'experimenters': {name: [노드...]}, 'trainers': {name: [노드...]}}`. `Experimenter.stale_nodes`/`Trainer.stale_nodes` 위임
+- **`stale_nodes(pipeline=None, experimenter=None, trainer=None)`**: 그 정의를 채택하면 어느 노드의 아티팩트가 날아가는지를 **채택 전에** 본다 → `{'experimenters': {name: [노드...]}, 'trainers': {name: [노드...]}}`. `Experimenter.stale_nodes`/`Trainer.stale_nodes` 위임
   - **키가 나뉜 이유**: `exp/{name}`과 `trainers/{name}`은 별개 네임스페이스라 한 이름이 양쪽에 있을 수 있고, 평평한 dict면 둘 중 하나가 말없이 사라진다. 이름을 주면 준 것만 답하고 반대쪽은 빈 dict
   - **양쪽 다 노드만 답한다 — Trainer에겐 과소평가다**: 채택은 Predictor 폐기도 일으키는데 그건 terminal이다. 전체 가격은 `publish_pipeline(dry_run=True, trainers=True)`
-  - `pipeline=None`이면 **working copy**를 `self.pipeline.draft()`로 스냅샷 떠서 쓴다 — draft는 등록을 안 하므로 조회가 버전을 찍지 않는다. 찍으면 `add_experimenter`/`add_trainer`의 기본값이 최신이라 **미리보기가 다음 채택 대상을 바꿔버린다**
+  - `pipeline=None`이면 **working copy**를 `self.pipeline.draft()`로 스냅샷 떠서 쓴다 — draft는 등록을 안 하므로 조회가 버전을 찍지 않는다. 찍으면 `set_experimenter`/`set_trainer`의 기본값이 최신이라 **미리보기가 다음 채택 대상을 바꿔버린다**
   - `load_pipeline()`을 넘기면 반대 방향 질문이 된다 — 각 Experimenter가 최신보다 얼마나 뒤처졌나
   - 노드 전용. Trial은 채택이 안 건드리므로 여기 안 나온다
-  - **`data`**: `set_data(data)`를 지금 부르면 뭐가 stale해지는지 같은 방식으로 미리 본다 — 각 Experimenter/Trainer의 자기 `pipeline`으로 `pipeline.stale_nodes_for_data(wrap(run.data), wrap(data))`를 호출해 `pipeline` 파라미터가 이미 낸 stale 집합과 합집합한다("Staleness — 데이터 변경" 섹션 참조). `None`(기본)이면 이 축은 안 물어서, 이 파라미터가 생기기 전과 동작이 같다
 - **`uncollected_trials(experimenter=None, collectors=None)`**: 돌긴 했는데 매칭되는 Collector가 아무것도 못 남긴 Trial. `Experimenter.uncollected_trials`에 위임하고 **`{experimenter: {collector: [trial...]}}`로 중첩**해 돌려준다(같은 Trial 이름이 여러 Experimenter에 있어도 읽히게)
   - 여기 있는 이유는 Collector가 답할 수 없어서다 — 노드 이름으로만 키잉돼 있고 프로젝트를 모른다. 반대로 `Experimenter`는 `trial_store`를 주입받고 레지스트리를 소유해서 세 조각이 거기서 만난다
 - **`remove_trial(name)`**: Trial 하나를 프로젝트에서 완전히 지운다 — 정의(`TrialStore.trials`) + 이력(`experiment_hist`, **모든 experimenter**) + 각 Experimenter가 수집한 데이터와 그 `CollectHist`. Trial은 아티팩트를 안 남기는 대신 흔적이 서로 모르는 store들에 흩어져 있고, **그걸 다 보는 건 Project뿐**이라 여기 있다(단일 store 위의 편의 래퍼가 아니라, 주인 없는 교차 연산에 주인을 준 것)
@@ -274,7 +281,7 @@ PipelineBuilder  — 가변. grps 계층, SQLite(pipeline.db), set_grp/set_node
 trials(name PK, desc, processor, method, adapter, params, edges, tag,
        pipeline_version, src_trial)
 experiment_hist(trial_name, experimenter, outer_idx, inner_idx,  -- PK
-                pipeline_version, status)
+                pipeline_version, data_version, status, recorded_at, info)
 trial_seq(id)  -- 오토인크리먼트뿐, next_name()의 전역 카운터
 ```
 - **`pipeline_version`이 양쪽에 다 있는데 뜻이 다르다** — `trials`의 것은 *요구* 버전(정의의 일부, 게이트가 대조하는 값), `experiment_hist`의 것은 *실제로 돈* 버전. 게이트가 있어서 새로 쓰이는 행은 항상 둘이 같지만, 게이트 이전에 기록된 행은 아니고 `get_hist(pipeline_version=)`과 `error_trials()` 반환 dict가 이 컬럼을 쓴다 — 중복이라 지우기엔 비용이 더 크다
@@ -284,28 +291,30 @@ trial_seq(id)  -- 오토인크리먼트뿐, next_name()의 전역 카운터
 - **재실행 여부는 `experiment_hist`가 판정한다** — `Experimenter._make_jobs`는 `experiment_hist`의 fold별 `status`만 본다: `'built'`면 스킵, `'error'`거나 기록이 없으면 job 생성. **디스크에 이와 어긋날 것이 애초에 없어서**(Trial은 아티팩트를 안 남김) 이게 유일하게 가능한 판정이고, 다시 돌리려면 `e.remove_trial_result(name)` 하나면 된다. 재정의해도 이미 `'built'`인 fold는 자동 재실행되지 않으며, **애초에 그런 재정의가 `Project.set_trial`에서 막힌다**
 - `register(trial)`/`register_all(trials)`: 이름 기준 upsert — **문지기가 없는 저수준 API**. 성공 이력 검사를 거치는 저작 진입점은 `Project.set_trial`/`set_trials`
 - `has(trial)`: 그 이름에 저장된 게 **지금** 이 정의와 같은지 필드별 비교. 저장된 게 아예 없으면 `False`(호출부가 부재를 따로 안 봐도 되게). `desc`/`tag`/`src_trial`은 비교 대상이 아님 — 표시·provenance용이라 실행이 달라지지 않음. **`pipeline_version`은 비교 대상**이다 — 어디서 돌 수 있는지를 가르므로, 같은 필드라도 다른 버전이면 다른 정의다. 파이프라인이 바뀐 뒤 같은 이름을 다시 등록하면 이게 "변경"으로 잡혀서 `set_trial`의 동결에 걸린다
-- `get_by_name(name)`/`list_trials()`: **`Trial` 객체**를 반환(`PredictorStore`와 같음). `exp()`가 이름으로 받아 여기서 정의를 꺼내 실행하므로, 넣은 것과 같은 것이 나와야 함
+- `get_by_name(name)`/`list_trials(name=, processor=, method=, pipeline_version=, src_trial=, tag=, desc=)`: **`Trial` 객체**를 반환(`PredictorStore`와 같음). `exp()`가 이름으로 받아 여기서 정의를 꺼내 실행하므로, 넣은 것과 같은 것이 나와야 함
+  - `list_trials`의 필터는 전부 SQL `WHERE`(AND 결합, `None`이면 스킵) — `get_hist`/`remove_hist`와 같은 동적 WHERE 모양. `name`/`processor`/`method`/`pipeline_version`/`src_trial`은 정확 일치, `desc`는 `LIKE '%...%'`(자유 서술문이라 부분일치), `tag`는 SQLite JSON1의 `json_each`로 **리스트 소속 여부**를 봄 — `tag` 컬럼은 JSON 배열 TEXT라, 저장된 문자열에 직접 부분일치를 걸면 `'b'`가 `'ab'`의 JSON 인코딩 안에서 잘못 걸릴 수 있어 그렇게 안 함. Pipeline 쪽 `get_node_names(query)`(None/list/정규식) 관례와는 **의도적으로 다르다** — 여긴 SQL 컬럼 값 매칭이 자연스러운 자리라서
 - `remove(name)`: **정의만** 삭제 — `experiment_hist`는 그대로 두어 "정의가 사라진 뒤에도 무엇이 돌았는지는 읽힌다". 프로젝트에서 통째로 걷어내는 건 여러 store에 걸친 일이라 `Project.remove_trial(name)`
-- `record(trial_name, experimenter, outer_idx, inner_idx, pipeline_version, status)`, `get_hist(trial_name=, experimenter=, pipeline_version=, status=)`, `get_status(...)`, `remove_hist(...)`
+- `record(trial_name, experimenter, outer_idx, inner_idx, pipeline_version, status, recorded_at=, info=, data_version=)`, `get_hist(trial_name=, experimenter=, pipeline_version=, status=, data_version=)`, `get_status(...)`, `remove_hist(...)`
+  - `recorded_at`은 이 행이 쓰인 시점(안 주면 `_common.utc_now()`, `NodeStore.node_hist`/`CollectHist.collect_date`와 같은 포맷) — `info['started_at']`(`_process()`가 실행을 시작한 시점)과는 다른 질문에 답한다
 - **`next_seq()`**: `trial_seq`에 빈 행을 하나 insert하고 그 rowid를 반환하는, 영속되는 단순 증가 카운터 — `PipelineStore`의 `MAX(version)+1`과 같은 자리지만, 기존 행에서 유도하지 않고 자기만의 테이블로 둔다(Pipeline 버전과 달리 Trial 이름은 재사용되지 않아서 유도할 "기존 최댓값"이라는 개념 자체가 신뢰할 수 없음)
 - **`next_name(name_or_prefix)`**: 이름 또는 prefix를 주면 앞쪽 비숫자 부분을 prefix로 뽑아 `next_seq()`와 이어붙인 `{prefix}{seq}`를 반환. 번호는 **전역**(전 prefix 공유)이고 그 prefix 아래 뭐가 등록돼 있는지는 안 본다 — "assign, never derive"(#132)를 그대로 구현한 것. 충돌 방지 로직은 없음 — 겹치면 `set_trial`의 freeze gate가 안전망
 
 ### Experimenter (`_experimenter.py`)
-- **Project 의존성 없음. 주입받는 건 `cache`와 `resolver` 둘** — 생성자: `Experimenter(path, name, data, data_names=, sp=, sp_v=, splitter_params=, title=, data_key=, aug_data=, cache=, resolver=)`. store는 `ExperimenterStore(self.path)`로 **자기가 만들고**, Pipeline은 `set_pipeline()`으로만 채택
-  - `data`는 native/`DataWrapper` 아무거나 — `self.data = wrap(data)`, splitter에는 `unwrap(data)`를 넘김
-  - `aug_data`는 산 데이터셋이든 `'@ext:name'` 문자열이든 상관없다 — 생성자가 `resolver.value(aug_data)`로 즉시 푼 뒤 `wrap()`한다(`resolver` 생략 시 `ext_data` 없는 기본 `Resolver()`라 `'@ext:'` 값이면 그 자리에서 에러). 안 정해지면 `None`
+- **Project 의존성 없음. 주입받는 건 `datastore`와 `cache`** — 생성자: `Experimenter(path, name, datastore, data, data_version=None, sp=, sp_v=, splitter_params=, title=, cache=, trial_store=)`. `datastore`는 자기 `collectors`에도 그대로 넘긴다. store는 `ExperimenterStore(self.path)`로 **자기가 만들고**, Pipeline은 `set_pipeline()`으로만 채택
+  - **`data`는 데이터셋 이름**이고 필수다. `data_version=None`이면 `datastore.resolve_version`이 최신으로 확정 → `data_name`/`data_version`/`data`(`wrap(datastore.get(...))`)로 들고 있고 meta에 저장. splitter에는 `unwrap(self.data)`
   - **생성자 = 신규 생성**. split을 다시 계산하고 상태를 새로 씀 → 기존 디렉토리에 대고 부르면 재개가 아니라 처음부터 다시 시작
-  - 복원은 **`Experimenter.load_experimenter(path, data, data_key=None, aug_data=None, cache=None, trial_store=None, resolver=None)`** staticmethod. `{path}/__exp.db`가 없으면 `KeyError` — store를 만들기 **전에** 검사한다(안 그러면 없는 Experimenter의 디렉토리와 빈 db를 만들어놓고 실패함). `aug_data`는 **미퍼시스트**라 여기서도 다시 넘겨야 하고(저장된 Experimenter가 대신 기억해주지 않음), 넘긴다면 `resolver`도 같이 넘겨야 `'@ext:name'`이 풀린다
+  - 복원은 **`Experimenter.load_experimenter(path, datastore, cache=None, trial_store=None)`** staticmethod. 데이터셋 이름과 버전은 meta에서 읽으니 넘길 게 `datastore`뿐이다. `{path}/__exp.db`가 없으면 `KeyError` — store를 만들기 **전에** 검사한다(안 그러면 없는 Experimenter의 디렉토리와 빈 db를 만들어놓고 실패함)
   - `Project.experimenter(...)`가 하는 일은 경로 + `cache` + ProjectStore 이름 등록 + (버전을 줬으면) `set_pipeline` 뿐
 - **이름이 식별자**: 경로는 `{project}/exp/{name}`, `TrialStore` 이력의 키도 이 이름. UUID 없음
-- **Pipeline은 객체로 지정** — `set_pipeline(pipeline)`이 이미 로드된 `Pipeline`을 받아 채택하며 **`require_published_pipeline`으로 draft를 거부**(Trainer와 같은 게이트, 버전 제한은 없음). 예전엔 아무 status나 받았는데 — 편집 중인 정의로 실험하는 게 실험의 목적이라는 근거였다 — Trial이 버전을 들고 오면서 무너졌다: 채택한 draft는 대조할 번호가 없다. 이 클래스는 버전으로 파이프라인을 **로드할 방법 자체가 없다**(project 참조가 없음) — 번호로 지정하려면 `Project.add_experimenter(..., pipeline_version=)`. `pipeline_version`은 **property**로 `self.pipeline`에서 읽는다(복사본을 두지 않으므로 어긋날 값이 없음)
-  - 채택한 Pipeline은 **실험 디렉토리의 `pipeline.pkl`로 저장되고 `load_experimenter()`가 그걸 다시 읽는다** — Project 없이도 마지막에 채택한 Pipeline이 복원됨. **생성자는 안 읽는다** — `Pipeline.empty()`로 두고 `_save()`가 meta를 기본값으로 덮어쓰므로, 기존 디렉토리에 대고 생성자를 부르면 provenance가 사라진다. `Project.add_experimenter`가 이미 있는 이름을 거부하는 이유(#128)
+- **Pipeline은 객체로 지정** — `set_pipeline(pipeline)`이 이미 로드된 `Pipeline`을 받아 채택하며 **`require_published_pipeline`으로 draft를 거부**(Trainer와 같은 게이트, 버전 제한은 없음). 예전엔 아무 status나 받았는데 — 편집 중인 정의로 실험하는 게 실험의 목적이라는 근거였다 — Trial이 버전을 들고 오면서 무너졌다: 채택한 draft는 대조할 번호가 없다. 이 클래스는 버전으로 파이프라인을 **로드할 방법 자체가 없다**(project 참조가 없음) — 번호로 지정하려면 `Project.set_experimenter(..., pipeline_version=)`. `pipeline_version`은 **property**로 `self.pipeline`에서 읽는다(복사본을 두지 않으므로 어긋날 값이 없음)
+  - 채택한 Pipeline은 **실험 디렉토리의 `pipeline.pkl`로 저장되고 `load_experimenter()`가 그걸 다시 읽는다** — Project 없이도 마지막에 채택한 Pipeline이 복원됨. **생성자는 안 읽는다** — `Pipeline.empty()`로 두고 `_save()`가 meta를 기본값으로 덮어쓰므로, 기존 디렉토리에 대고 생성자를 부르면 provenance가 사라진다. `Project.set_experimenter`가 이미 있는 이름을 거부하는 이유(#128)
   - **미채택 상태는 `None`이 아니라 `Pipeline.empty()`다** — 파이프라인이 없는 건 결손이 아니라 정상 상태다(Trial은 DataSource를 직접 읽으므로 노드가 하나도 없어도 `exp()`가 돈다). 객체로 말하면 소비자가 전부 분기 없이 맞는다: `build()`는 job이 없고, `topo_order()`는 빈 리스트, `check_data_compatibility`는 공허 통과 — `_require_pipeline()` 같은 게이트가 필요 없다. 프로젝트 안에서는 이게 곧 v0
   - 버전 전환 시 `pipeline.diff_from(self.pipeline)`으로 stale 판정 → `reset_nodes()`로 해당 노드 아티팩트만 제거. Trial은 건드리지 않음("Staleness" 섹션)
     - **단, 지금 것이 비어 있으면 diff를 아예 안 한다**(`if not self.pipeline.is_empty`). 빈 Pipeline은 "아직 아무것도 채택 안 함"이지 "빌드된 게 없음"이 아니다 — 리로드가 저장된 Pipeline을 다시 채택할 때 placeholder와 비교하면 디스크의 아티팩트를 전부 지워버린다. 반대 방향(실제 → v0)은 정상 판정이라 전부 stale이 맞다
 - `cache`(`DataCache`, optional) — `None`이면 캐시 없이 동작. store는 optional이 아니라(자기가 만듦) standalone Experimenter도 meta/splitter/Pipeline이 전부 저장됨
 - **`collectors`**: `Collectors({path}/collectors)` — 생성자에서 만들고(생성자가 곧 복원) `node_store`와 같은 자리. Collector가 쓰는 건 전부 노드 이름만으로 키잉되므로 **경로가 두 Experimenter를 가르는 유일한 수단**이다 — 프로젝트 전역 레지스트리였다면 이름이 겹치는 Trial마다 서로의 결과를 덮어썼다(무증상, 그리고 하필 비교가 필요한 바로 그 경우에). 대가는 Experimenter 간 비교가 store N개에 대한 읽기가 되는 것(#130)
 - **`trial_store`**(`TrialStore`, optional): 실행할 Trial을 읽고 결과를 기록하는 곳. `cache`처럼 **생성자에서 한 번** 주입 — 프로젝트에 하나뿐이고 Experimenter 수명 동안 바뀌지 않는다. **영속화 안 함**: 프로젝트 레벨 객체라 자기 디렉토리만 아는 Experimenter가 찾아낼 방법이 없고, 상위 레이아웃을 추측하는 건 이 구조가 피해온 암묵 결합. 없으면 `_require_trial_store()`가 두 공급 경로를 안내하며 `RuntimeError`
+- **`data_stale(version=None)` / `rebind_data(version=None)`**: 데이터 버전 재바인딩의 미리보기와 실행 — "재바인딩" 섹션
 - **`stale_nodes(pipeline)`**: `set_pipeline(pipeline)`이 지울 노드 이름(정렬). **`set_pipeline`이 이걸 호출한다** — 미리보기와 실제가 한 구현이라 갈라질 수 없다
   - **사후에 물을 수 없어서 사전에 묻는다**: staleness는 두 Pipeline 비교로 파생되자마자 삭제로 소비되고 어디에도 안 남는다. 채택이 끝난 디스크엔 stale한 아티팩트가 없다(지워졌으니까)
   - 아직 아무것도 채택 안 했으면 `[]` — 빈 Pipeline은 "이전 정의 없음"이지 "빌드된 게 없음"이 아니라, 그것과 비교하면 전 노드가 나온다
@@ -343,8 +352,7 @@ trial_seq(id)  -- 오토인크리먼트뿐, next_name()의 전역 카운터
   - `sys.stdout`/`stderr`는 원본 fd의 dup으로 rebind되므로 `DefaultLogger`의 진행률 등 Python 레벨 출력은 콘솔에 그대로 보인다 — dup2로 fd 1/2만 돌리기 때문에 native(C-level) 직접 write만 잡힘
   - `get_worker_logs(worker=None)`: 캡처된 네이티브 출력 — `{worker_idx: text, 'master': text}`. 매 실행마다 덮어씀
 - `get_train_data(edges, o_idx=0, i_idx=0)` / `get_valid_data(...)` / `get_test_data(...)`: 출력 추출 헬퍼
-- `aug_data`: 외부 데이터를 DataSource 수준에서 inner train split에 append — 미퍼시스트, `'@ext:name'`이면 `resolver`로 풀림
-- 저장/로드: meta/splitter는 **그 Experimenter의 `{exp_path}/__exp.db`**(`_experimenter_store.py`) — `experimenter(name PK, data_key, title, pipeline_version, splitters BLOB)`. 프로젝트 전역 experimenter db는 없다
+- 저장/로드: meta/splitter는 **그 Experimenter의 `{exp_path}/__exp.db`**(`_experimenter_store.py`) — `experimenter(name PK, data_name, data_version, title, pipeline_version, splitters BLOB)`. 프로젝트 전역 experimenter db는 없다
   - **`pipeline_version`이 NULL인 경우는 채택 전(`Pipeline.empty()`)뿐이다.** draft는 이제 채택 자체가 안 되고, 프로젝트 안에서는 `add_*`가 곧바로 v0 published를 채택시켜서 이 상태가 관측되지 않는다 — standalone에서 `set_pipeline` 없이 돌릴 때만 남는다(그때는 Trial 스탬프도 `None`이라 게이트가 공허 통과한다)
   - splitter 객체(`sp, sp_v, splitter_params`)는 ref-직렬화 불가라 컬럼이 아니라 **BLOB**(pickle)
 
@@ -357,39 +365,35 @@ trial_seq(id)  -- 오토인크리먼트뿐, next_name()의 전역 카운터
 - `get_data(scope, node, typ)`, `put_data(scope, node, typ, data)`
 - `clear_nodes(nodes)`: 특정 노드들의 캐시 삭제(이름만 매칭 — scope 무관하게 지움. 여러 Experimenter/Trainer가 같은 노드 이름을 쓰면 서로의 캐시까지 같이 지워짐. 안전하지만 낭비 — 미해결)
 
-### ExtDataProvider (`_ext_data.py`)
-메인 `data` 외의 외부 데이터를 이름으로 등록해두는 레지스트리. `Project`가 소유(`project.ext_data`, `{project.path}/ext_data/`).
-`Collector`(예: `ProcessCollector`의 `ext_data`)처럼 정의로 표현 못 하는 산 데이터를 params에 직접 pickle해 넣는 대신, **이름(문자열)만 정의에 남기고 실제 데이터는 여기서 요청 시점에 받아오게** 하려는 게 동기(#131 — Collector params가 유일하게 JSON-순수 데이터 규칙을 못 따르는 자리였음). `Collector` params뿐 아니라 `Experimenter`/`Trainer`의 `aug_data`도 이걸 이름으로 참조한다 — **`aug_data`는 이제 여기 등록된 항목 하나일 뿐, Project가 따로 관리하는 두 번째 파일이 아니다**("Resolver" 섹션의 `'@ext:name'` 참조).
+### DataStore (`_data_store.py`)
+이름 있는 데이터셋의 버전 레지스트리(#151). main/ext 구분이 없다 — 모든 데이터셋이 이름 하나씩. **Pipeline 버전과 무관한 별개 축**이다(DataSource는 입력의 모양만, 어느 데이터의 몇 번 버전인지는 쓰는 쪽이 말한다).
 
-- `register(name, data)`/`get(name)`/`remove(name)`/`names()`/`name in provider`/`size(name)`/`sizes()`
-- **`DataCache`와 다르게 캐시가 아니다** — `get()`이 항상 디스크에서 새로 읽고, 메모리에 아무것도 안 들고 있는다. 그래서 용량 상한/eviction 정책이 필요 없다: ext_data는 계산 결과가 아니라 호출자가 준 원본이라 evict되면 재계산으로 복구할 방법이 없기 때문. `DataCache`의 "예산 넘으면 LRU로 밀어낸다"가 이 데이터엔 안전하지 않다는 게 이 클래스가 캐시가 아닌 이유
-- 그 대신 매 `get()`마다 디스크 I/O가 드는데, 감내 가능한 트레이드오프로 봄 — Collector/aug_data가 이걸 읽는 빈도는 생성·재오픈 시점 1회지 hot loop가 아니라서
-- `data.pkl`과 달리 **여러 개**를 이름으로 구분해 들고 있어야 해서(메인 데이터는 하나뿐이라 `Project._data`처럼 메모리에 캐싱해도 안전하지만, 이건 개수가 안 정해져 있어 전부 캐싱하면 메모리를 예측 불가능하게 먹음) — 아예 캐싱을 안 하는 쪽을 택함
-- 파일 하나당 하나의 pickle(`{path}/{name}.pkl`) — `CollectorStore`의 `params`(JSON `TEXT` 컬럼)와 달리 이 provider 자체는 ref-spec 검증이나 구조 강제가 없다. 순수 pickle in/out — 산 객체를 그대로 여기 등록해두고 정의 쪽에는 이름만 남기는 게 이 클래스의 요점이라서
-
-### Resolver (`_resolver.py`)
-spec을 실제 값으로 푸는 지점을 하나로 모은 것. `_serialize.py`의 `resolve_processor`/`resolve_instance`/`resolve_ref_values`는 순수 함수라 spec만으로 답이 나오지만, `'@ext:name'` 값은 그 프로젝트의 `ExtDataProvider`를 알아야 풀리므로 순수 함수로 못 둔다 — `Resolver`가 그 함수들을 감싸고 상태(`ext_data`) 하나를 더한 게 전부다.
-
-- `Resolver(ext_data=None)` — `ext_data`가 없으면 `'@ext:'` 값을 만났을 때 조용히 통과시키지 않고 즉시 `ValueError`
-- `processor(processor)`: `"module.ClassName"` → 클래스 (`resolve_processor` 그대로)
-- `instance(spec)`: 문자열 ref / `{'__ref__': ...}` → 인스턴스 (adapter, connector에 사용, `resolve_instance` 그대로)
-- `params(params)`: dict의 각 값을 `value()`로 재귀적으로 품
-- **`value(value)`**: 값 하나를 푸는 공개 메소드 — `params()`가 여기에 맵핑하고, params dict 밖에서 `'@ext:name'` 하나만 필요한 자리(`aug_data`)도 직접 이걸 부른다. 문자열이 `'@ext:name'` 패턴이면 `ext_data.get(name)`, `{'__ref__'/'__callable__': ...}` dict는 `resolve_ref_values`에 그대로 넘김, 그 외 dict/list는 재귀, 나머지는 그대로 통과
-- **쓰는 곳 셋**: `Collectors._build`(collector/connector/params), `_executor.py`의 `_process()`(processor/adapter/params — spec에서 Processor를 만드는 유일한 지점), `Experimenter`/`Trainer` 생성자·`load_*`의 `aug_data`(`resolver.value(aug_data)`)
-- **`resolve_node_adapter`(`adapter/__init__.py`)는 의도적으로 밖에 남아 있다** — `adapter_spec`이 `None`일 때 processor 클래스명 기반 기본 adapter를 찾는 실질적인 로직이 있어서(순수 통과가 아님), `TransformProcessor`/`PredictProcessor.__init__` 안에 그대로 남고 `spec.adapter` 자체는 `_process()`에서 미리 `Resolver.instance()`로 풀어 인스턴스로 건넨다 — processor/params와 같은 자리에서 같은 방식으로 풀리는 게 일관돼서
-- **넘기지 않으면 기본 `Resolver()`**(`ext_data=None`) — `_process()`/`Experimenter`/`Trainer` 전부 `resolver` 인자가 없으면 이걸로 대체하므로, `'@ext:'` 참조가 없는 한 동작이 이전(직접 resolve하던 시절)과 같다
+```sql
+versions(name, version, created_at, note, n_rows, rows_since)   PK(name, version)
+columns(name, version, col, pos, dtype, since)                  PK(name, version, col)
+```
+- 파일은 `{path}/{name}/v{n}.pkl`, db는 `{path}/data.db`. 이름 규칙 `^[a-z][a-z0-9_]*$`(`check_data_name` — 대소문자 무시 파일시스템 때문에 소문자만). 번호는 **v1부터**(Pipeline의 v0 같은 "빈 상태"가 데이터엔 없다), `MAX+1`이라 지운 번호는 재사용 안 됨
+- **`set(name, data, note=None)`**: 최신 버전을 읽어 `DataWrapper.diff_from`으로 **값 비교**. 아무것도 안 다르면 **최신 번호를 그대로 반환하고 아무것도 안 쓴다**(`PipelineBuilder.build()`와 같은 규칙 — prep을 다시 돌려도 버전이 안 쌓임)
+- **`since`(컬럼별)**: 그 컬럼의 지금 값이 몇 번 버전부터인가. 새 버전에서 바뀐/추가된 컬럼은 새 번호, 나머지는 이전 `since`를 물려받는다. **행이 바뀌면 전 컬럼이 새 번호**. `rows_since`는 행 정체성의 같은 값
+  - 그래서 두 버전 사이의 변화(`diff(name, old, new)`, `diff_from`과 같은 모양)를 **데이터를 안 읽고** `since` 비교만으로 답한다 — 건너뛴 버전(v2→v5)도 diff를 이어붙일 필요 없이 정확. 별도 diff 컬럼을 두지 않는 이유(한 사실은 한 곳)
+  - 받아들인 부정확: 값을 바꿨다가 옛 값으로 되돌린 컬럼은 새 `since`를 받아 바뀐 것으로 읽힌다 — 남는 쪽이 아니라 더 지우는 쪽이라 안전
+  - `col`은 `str(col)`로 저장(numpy의 정수 컬럼은 `'0'`, `'1'`), `pos`가 원래 순서
+- `get(name, version=None)`(없으면 최신, 없는 건 `KeyError`)/`resolve_version(name, version=None)`(`None`→최신 번호, 없는 이름·파일이면 `KeyError`)/`since(name, version)`(`(rows_since, {col: since})` — 재바인딩 판정 입력)/`latest`/`versions`/`columns`/`names`/`in`
+- **`remove_version(name, version)`은 최신을 거부한다** — 다음 `set()`이 비교할 대상이 최신이라서. 누가 그 버전을 쓰고 있는지는 이 store가 모른다(그 판정은 쓰는 쪽을 아는 자리의 몫)
+- **로드된 버전은 `WeakValueDictionary`로 공유한다** — 버전은 불변이라 누가 들고 있는 동안은 같은 객체를 돌려주고(같은 버전에 묶인 Experimenter 여럿이 사본을 따로 들지 않음), 아무도 안 들면 GC가 회수한다. 용량 상한·eviction이 없는 이유가 이것 — 붙잡는 건 사용자뿐이다. weakref가 안 되는 타입이면 공유 없이 매번 읽는다
 
 ### NodeStore (`_store.py`)
 - `ArtifactStore`를 상속해 아티팩트 메소드를 전부 구현
 - **Experimenter/Trainer 하나당 인스턴스 하나** — `outer_idx`/`inner_idx`를 매 호출마다 받아서 그 fold의 경로/이력을 그때그때 계산. Experimenter/Trainer가 각자 자기 base path(`exp/{name}`, `trainers/{name}`)로 생성자에서 한 번만 만들고, 그 안의 모든 fold가 같은 인스턴스를 공유
 - 아티팩트: `{path}/{outer_idx}/{inner_idx}/{node_name}/`
-  - `obj.pkl` — processor 객체, `result.pkl` — fit_transform/fit_predict 출력. **info.pkl 없음** — status/definition/fit_time/edges/train_shape/error는 전부 history에
+  - `obj.pkl` — processor 객체, `result.pkl` — fit_transform/fit_predict 출력. **info.pkl 없음** — status/definition/started_at/fit_time/edges/train_shape/error는 전부 history에
   - `node_path(name, outer_idx, inner_idx)`가 경로 조립. `write_objs`/`write_obj`/`write_result`/`get_objs`/`get_obj`/`get_result`/`list_nodes`/`status`/`reset_node` 전부 fold를 인자로 받는 instance 메소드
   - `status(name, outer_idx, inner_idx)`는 `None`/`'built'`만 반환(obj.pkl 존재만 봄) — `'error'`는 여기서 절대 안 보임
   - `NodeStore`는 열린 커넥션을 `self`에 들고 있지 않아 picklable — 서브프로세스 워커에 스폰 시점에 인스턴스 자체를 넘긴다(`ProcessWorker(conn, collectors, store, ...)`)
-- **history**: SQLite `node_hist(node_name, outer_idx, inner_idx, pipeline_version, status, info)` — PK는 `(node_name, outer_idx, inner_idx)`(Experimenter/Trainer 이름 컬럼 없음 — store 자체가 이미 거기에 스코프돼 있음)
-  - `record(name, outer_idx, inner_idx, pipeline_version=, status=, info=)` — `info`는 `status` 제외 나머지 전부(`build_id`, `definition`, `fit_time`, `edges`, `train_shape`, `warnings`, 실패 시 `error`) JSON 인코딩. `NodeInfoTracker`(`_tracker.py`)가 기록
-  - `get_hist(node_name=, outer_idx=, inner_idx=, pipeline_version=)`/`get_status(node_name)`/`get_info(node_name)`(`{(outer_idx, inner_idx): ...}`)/`get_fold_info(outer_idx, inner_idx)`(fold 하나의 `{node_name: info}` 전체 — `DataFlow`가 노드의 `edges`를 복원할 때 씀)/`remove_hist(node_name=)`
+- **history**: SQLite `node_hist(node_name, outer_idx, inner_idx, pipeline_version, data_version, status, recorded_at, info)` — PK는 `(node_name, outer_idx, inner_idx)`(Experimenter/Trainer 이름 컬럼 없음 — store 자체가 이미 거기에 스코프돼 있음)
+  - `record(name, outer_idx, inner_idx, pipeline_version=, status=, recorded_at=, info=)` — `info`는 `status` 제외 나머지 전부(`build_id`, `definition`, `started_at`, `fit_time`, `edges`, `train_shape`, `warnings`, 실패 시 `error`) JSON 인코딩. `NodeInfoTracker`(`_tracker.py`)가 기록
+  - **두 시점이 다른 걸 답한다**: `info['started_at']`는 `_process()`(`_executor.py`)가 실제로 돌기 시작한 순간, `recorded_at`은 그 결과가 이 테이블에 쓰인 순간 — 성공/실패 둘 다 `_process()`가 `started_at`을 채워 넣고, `record()`가 인자 없으면 `recorded_at`을 그때그때 새로 찍는다(`CollectHist.collect_date`와 같은 방식·같은 포맷, `_common.utc_now()` 공유). 멀티워커에선 워커가 처리를 시작한 시점과 부모가 그 결과를 받아 적는 시점이 갈릴 수 있어 둘을 구분해 남긴다
+  - `get_hist(node_name=, outer_idx=, inner_idx=, pipeline_version=, data_version=)`/`get_status(node_name)`/`get_info(node_name)`(`{(outer_idx, inner_idx): ...}`)/`get_fold_info(outer_idx, inner_idx)`(fold 하나의 `{node_name: info}` 전체 — `DataFlow`가 노드의 `edges`를 복원할 때 씀)/`remove_hist(node_name=)`
   - `'error'`는 오직 여기서만 보임 — `Experimenter.error_nodes`/`Trainer.get_node_error`가 조회
 
 ### DataFlow / TrainDataFlow (`_flow.py`)
@@ -411,10 +415,9 @@ spec을 실제 값으로 푸는 지점을 하나로 모은 것. `_serialize.py`�
   - **게시(`set_objs`)는 없다** — 빌드는 아티팩트를 쓰고 끝, 다음에 읽는 쪽이 디스크에서 가져간다. 그래서 `node_objs`의 모든 항목은 버려도 안전하다
 
 ### Trainer (`_trainer.py`)
-- **Project 의존성 없음. 주입받는 건 `cache`와 `resolver` 둘**(Experimenter와 동형) — 생성자: `Trainer(path, name, data, splitter=None, splitter_params=None, aug_data=None, cache=None, resolver=None)`. store(`TrainerStore(self.path)`)는 자기가 만들고, Pipeline은 `set_pipeline()`으로만
-  - `data`는 native/`DataWrapper` 아무거나 — 생성자와 `load_trainer()` 둘 다 `wrap(data)`
-  - `aug_data`는 Experimenter와 동일 — 산 데이터셋이든 `'@ext:name'`이든, 생성자가 `resolver.value(aug_data)`로 즉시 풀고 `wrap()`한다
-  - **생성자 = 신규 생성**, 복원은 **`Trainer.load_trainer(path, data, aug_data=None, cache=None, resolver=None)`** staticmethod. `{path}/__trainer.db`가 없으면 `KeyError`이고, Experimenter와 같은 이유로 **store를 만들기 전에** 검사. `aug_data`는 미퍼시스트라 여기서도 다시 넘겨야 하고, `resolver`도 같이 넘겨야 `'@ext:name'`이 풀린다
+- **Project 의존성 없음. 주입받는 건 `datastore`와 `cache`**(Experimenter와 동형) — 생성자: `Trainer(path, name, datastore, data, data_version=None, splitter=None, splitter_params=None, cache=None)`. store(`TrainerStore(self.path)`)는 자기가 만들고, Pipeline은 `set_pipeline()`으로만
+  - `data`/`data_version`은 Experimenter와 같다 — 데이터셋 이름(필수) + 버전(`None`이면 최신), meta에 `data_name`/`data_version`으로 저장
+  - **생성자 = 신규 생성**, 복원은 **`Trainer.load_trainer(path, datastore, cache=None)`** staticmethod. `{path}/__trainer.db`가 없으면 `KeyError`이고, Experimenter와 같은 이유로 **store를 만들기 전에** 검사
   - 복원 시 split은 **재계산이 아니라 저장된 `split_indices`를 그대로** 씀 — splitter가 아예 없는 Trainer(단일 full-data fold)도 있고, 학습된 fold와 정확히 같아야 하므로
 - 경로 `{project}/trainers/{name}`
 - **`set_pipeline(pipeline)`**: 이미 로드된 `Pipeline` 객체를 받되 **`require_published_pipeline`으로 draft를 거부**(Experimenter와 같은 게이트, 버전 제한 없음 — 옛 버전을 채택하는 게 옛 정의로 평가한 Predictor를 학습하는 방법이다) — `pipeline_version`은 property로 `pipeline.version`에서 읽음. 버전 전환 시 `diff_from`으로 stale 제거(Experimenter와 같이, 지금 것이 비어 있으면 건너뜀). 미채택 기본값도 `Pipeline.empty()`이고 이건 생성자가 직접 넣으므로 게이트를 안 거친다
@@ -443,6 +446,7 @@ spec을 실제 값으로 푸는 지점을 하나로 모은 것. `_serialize.py`�
   - `reset_nodes(nodes)`: **초기화**. 하위 종속 노드 포함, 리셋된 노드를 읽는 Predictor도 같이. Pipeline 정의는 그대로라 그 Predictor는 같은 모델로 다시 학습된다 → `init`으로 복귀. 이미 `retired`인 건 안 건드림(재학습 요청은 부활이 아님)
   - `set_pipeline(newer)`: **폐기**. 입력 노드 정의가 실제로 달라져 같은 모델을 못 만드므로 `retired`(terminal) — `train()`이 Job을 안 만들고, 이름으로 지정하면 `ValueError`
   - 판정(`_reach_of`)과 삭제(`_drop_artifacts`)가 분리돼 있어 미리보기와 실제가 같은 traversal을 탄다
+- **`data_stale(version=None)` / `rebind_data(version=None)`**: 데이터 버전 재바인딩 — 영향받는 Predictor는 `init`으로("재바인딩" 섹션)
 - **`stale_nodes(pipeline)` / `retiring_predictors(pipeline)`**: 채택 전에 묻는 두 절반. `set_pipeline`이 후자를 실제로 호출하므로 미리보기가 실제와 갈라질 수 없다. 사후엔 답할 대상이 없음(아티팩트가 이미 없음)
 - **`_restamp_predictors(exclude)`**: 폐기를 면한 것만 채택 버전으로 옮긴다. 아티팩트가 살아남았다 = 읽는 노드가 두 버전에서 동일 정의 = 새 버전에서 학습해도 같은 모델이라 새 버전을 말해도 참. 폐기된 것은 실제로 학습된 버전을 계속 말한다
 - **`predictor_status(name)` / `predictor_statuses()`**: 상태 조회. `_observed_status`(디스크가 함의하는 상태 — 폐기는 여기서 절대 안 나옴)를 `train()` 끝에 `_sync_predictor_status`가 되쓴다
@@ -475,7 +479,7 @@ predictors(name PK, desc, processor, method, adapter, params, edges, tag,
 - 생성자: `(node_specs, selected_nodes, selected_predictors, n_splits, node_objs, v=None, trainer_spec=None)`
 - **Pipeline 의존성 없음** — `node_specs`(`{name: ProcessorSpec}`)만 보유. 실제로 필요한 건 `spec.edges`뿐이라 배포 아티팩트가 가볍다
 - `node_objs`: `{name: [processor_split0, processor_split1, ...]}` — Processor 리스트 (Trainer 독립)
-- **`trainer_spec`**: 출처 — `{name, pipeline_version, n_splits, splitter, splitter_params}`. `Trainer.to_inferencer()`가 `_trainer_spec()`으로 찍어 넣고, 없으면 `None`
+- **`trainer_spec`**: 출처 — `{name, pipeline_version, data_name, data_version, n_splits, splitter, splitter_params}`. `Trainer.to_inferencer()`가 `_trainer_spec()`으로 찍어 넣고, 없으면 `None`
   - **문자열과 원시값만** 담는다(`splitter`는 `_obj_to_ref`로 ref 문자열, `splitter_params`는 `serialize_value`). 프로젝트를 떠나는 유일한 아티팩트라 "어느 Trainer가 어느 pipeline 버전으로 냈나"를 자기가 말할 수 있어야 하는데, 그러자고 Trainer나 splitter 객체를 싣고 다니면 배포 쪽이 프로젝트를 끌고 들어온다
   - `node_specs`가 **무엇을 하는가**를 말하고 이건 **어디서 왔는가**를 말한다 — 스펙만으로는 되짚을 수 없는 절반
   - `split_indices`는 안 담는다 — 원시값이지만 행 수만큼의 배열이라 스펙이 아니라 데이터다
@@ -505,11 +509,15 @@ predictors(name PK, desc, processor, method, adapter, params, edges, tag,
 
 ### Collector (`collector/` 패키지)
 - **Collectors** (`_registry.py`): Collector 인스턴스를 소유하는 레지스트리. **Experimenter 하나당 하나** — `e.collectors`(`{exp path}/collectors`)
-  - `Collectors(path=None)` — path 있으면 등록 시 `{path}/{name}`이 기본 저장 위치. **생성자가 곧 복원** — 그 path의 `CollectorStore`에서 등록돼 있던 걸 전부 되살림(별도 `load()` 없음)
+  - `Collectors(path=None, datastore=None)` — path 있으면 등록 시 `{path}/{name}`이 기본 저장 위치. **생성자가 곧 복원** — 그 path의 `CollectorStore`에서 등록돼 있던 걸 전부 되살림(별도 `load()` 없음). `datastore`는 데이터셋을 읽는 Collector만 쓴다(Experimenter가 자기 것을 넘김)
   - **왜 Experimenter 소유인가**: Collector가 쓰는 건 전부 노드 이름만으로 키잉된다(`MetricCollector` PK `(node, idx, inner_idx, split)`, 파일 기반은 `{path}/{node}...`). 그래서 둘을 가르는 건 **경로뿐**이고, 레지스트리를 공유하면 이름이 겹치는 Trial마다 서로의 결과를 덮어쓴다 — 무증상으로, 그리고 하필 비교가 필요한 바로 그 경우에. `NodeStore`와 같은 배치이고, 덕분에 standalone Experimenter가 collector까지 자족한다
-  - `set_collector(name, collector, connector, path=None, params=None, exist='skip')` — 부품에서 조립. `collector`는 클래스 또는 `"module.ClassName"`, `connector`는 인스턴스 또는 `{__ref__}`, `params`엔 `resolve_ref_values` 적용
+  - `set_collector(name, collector, connector, path=None, params=None, data_version=None, exist='skip')` — 부품에서 조립. `collector`는 `"module.ClassName"`, `connector`는 문자열 ref 또는 `{__ref__}`, `params`엔 `resolve_ref_values` 적용
+  - **데이터셋은 이름으로 참조한다** — Collector 클래스가 `data_param`(base `None`, `ProcessCollector`는 `'ext_data'`)으로 어느 param이 데이터셋 이름인지 선언한다. params엔 이름 문자열만 들어가고, 버전은 등록 시점에 `datastore.resolve_version`으로 확정해 entity의 `data_version`에 박는다(`None`이면 그때의 최신). `_build`가 그 param을 `datastore.get(name, data_version)`으로 바꿔 생성자에 넘긴다 — 등록과 복원이 같은 경로. 버전을 바꾸려면 `exist='replace'`로 재등록
+    - `data_param`이 없는 Collector에 `data_version`을 주면 `ValueError`, 데이터셋이 필요한데 `datastore`가 없으면 `ValueError`, 없는 이름은 `KeyError` — 전부 기존 등록을 지우기 **전에** 검사
   - **등록 즉시 영속화** — `set_collector`가 store에 write-through. `Collectors.save()`는 없다. path 없는 레지스트리는 메모리 전용
-  - `get_collector`/`remove_collector`(store 행+params 파일까지 삭제)/`names()`/`in`/`len`/`iter`
+  - `get_collector`/`names()`/`in`/`len`/`iter`
+  - **`remove_collector(name)`**: 정의 행 + 그 이름의 `hist` 행 + 그 Collector의 `path` 디렉토리(그 Collector가 소유한 저장 위치 — 사용자가 `path=`로 지정했어도)를 전부 지운다. `exist='replace'`도 이걸 거치므로, 정의가 바뀐 Collector 밑에 옛 결과가 남지 않는다
+  - **`stored_data_bindings(path)`**(staticmethod): 그 path 레지스트리의 `{collector: (dataset, version)}` — 정의 행만 읽고 아무것도 조립하지 않는다(`Project.data_bindings`가 씀)
   - **`resolve(names)`**: 미등록 이름이면 `KeyError` — 조용히 넘어가면 "아무것도 수집 안 됨"과 구분이 안 되기 때문. `None`이면 전부
   - **`remove_results(node_name)`**: 그 노드로 수집된 것 전부 삭제 — `hist` 행 + 각 Collector의 `reset_nodes([name])`. 두 절반을 다 보는 게 레지스트리뿐이라 여기 있다(정의는 안 건드림). `Experimenter.remove_trial_result`/`Project.remove_trial`이 이걸로 수렴
   - `match(spec, names=None)`
@@ -518,23 +526,23 @@ predictors(name PK, desc, processor, method, adapter, params, edges, tag,
 - **CollectHist** (`collector/_collect_hist.py`): 수집 이력
   ```sql
   collect_hist(collector_name, node_name, outer_idx, inner_idx,  -- PK
-               pipeline_version, status, collect_date, elapsed, info)
+               pipeline_version, data_version, status, collect_date, elapsed, info)
   ```
   - **`experimenter` 컬럼이 없는 이유**: 레지스트리가 이미 Experimenter 하나에 스코프돼 있어 어느 것인지는 **db가 어디 있느냐**로 답한다 — `node_hist`에 이름 컬럼이 없는 것과 같다
   - **키가 fold 단위인 이유**: Collector가 자기 상태를 다루는 단위는 노드(`has_node`/`abort_node`/`reset_nodes`/`_save_node`)지만, 실패는 fold 하나에서 나고 그게 어느 fold였는지가 분석의 시작점. 노드로 접으면 그 정보가 사라짐
   - `status`: `'collected'`(결과 반환) / `'empty'`(예외 없이 `None`) / `'error'`. **`empty`를 따로 가르는 게 핵심** — 실패와 "수집할 게 없음"이 둘 다 `None`이면 구분이 안 된다(보통 `output_var` 설정 실수)
   - `info`(에러 시 JSON): `{phase, type, message, traceback}`. `phase`는 `'output'`(공용 `obj.process` 준비) / `'ext'`(ProcessCollector의 `output_ext`) / `'collect'` / `'push'`
   - `elapsed`는 **`collect()` 호출 시간만** — 단일/멀티 워커에서 같은 의미가 되도록(멀티에선 push가 부모에서 돎)
-  - `record`/`record_all`/`get_hist(collector_name=, node_name=, status=, pipeline_version=)`/`get_status(collector_name, node_name=)`/`get_info`/`get_errors(collector_name=)`/`remove_hist(collector_name=, node_name=)`
+  - `record`/`record_all`/`get_hist(collector_name=, node_name=, status=, pipeline_version=, data_version=)`/`get_status(collector_name, node_name=)`/`get_info`/`get_errors(collector_name=)`/`remove_hist(collector_name=, node_name=)`
   - `get_status`/`get_info`의 키는 `(node_name, outer_idx, inner_idx)`
   - **게이트가 아니라 로그** — `experiment_hist`와 달리 이걸 보고 뭘 스킵하지 않는다. 다만 "`'built'`로 스킵된 fold엔 수집 기록이 없다"가 조회로 드러나서, 이미 다 돌린 실험에 collector를 새로 붙여 `exp()`를 다시 불렀을 때 아무것도 수집 안 되는 상황이 무증상으로 지나가지 않는다
 
 - **CollectorStore / CollectorEntity** (`collector/_store.py`): Collector 정의 저장소
-  - `collectors(name PK, collector TEXT, connector TEXT, params TEXT, path TEXT)` — `params`는 파일이 아니라 `TEXT` 컬럼(`serialize_to_json`/`deserialize_from_json`), `PipelineBuilder`가 노드/그룹 params에 쓰는 것과 같은 메커니즘
-  - **인스턴스를 저장하지 않는다** — 조립 부품(entity 행 + params JSON)만 남기고 로드 때 `build_collector(entity, params)`로 **다시 조립**. `set_collector`와 완전히 같은 경로를 타므로 등록과 복원이 구조적으로 같아진다. 실행 중 인스턴스에 붙는 값(`_n_outer`/`_n_inner`)은 영속화 대상이 아님
-  - `params`는 **plain data + ref spec만 허용** — `_validate_params`가 `PipelineBuilder`와 같은 규칙으로 강제한다(#131). `ProcessCollector(ext_data=df)`처럼 정의로 표현 못 하던 산 객체는 이제 `ExtDataProvider`에 이름으로 등록하고 `'@ext:name'` 참조로 넘긴다("ExtDataProvider" 섹션). `collector`/`connector`/`path`는 평문 컬럼이라 params를 역직렬화 안 해도 목록/내용 조회 가능(`list_entities()`)
-  - `CollectorEntity`(`__slots__`: `name`/`collector`/`connector`/`path`) — 한 행의 표현. `of(...)`가 준 대로의 **문자 원형**으로 정규화(클래스면 `_obj_to_ref`, `Connector` 인스턴스면 `{__ref__, __params__}`)
-  - `register(entity, params)` / `build(name)` / `load_all()` / `get_entity` / `list_entities` / `get_params` / `names` / `remove`
+  - `collectors(name PK, collector TEXT, connector TEXT, params TEXT, path TEXT, data_version INTEGER)` — `params`는 파일이 아니라 `TEXT` 컬럼(`serialize_to_json`/`deserialize_from_json`), `PipelineBuilder`가 노드/그룹 params에 쓰는 것과 같은 메커니즘
+  - **인스턴스를 저장하지 않는다** — 조립 부품(entity 행 + params JSON)만 남기고 로드 때 `Collectors._build(entity, params)`로 **다시 조립**. `set_collector`와 완전히 같은 경로를 타므로 등록과 복원이 구조적으로 같아진다. 실행 중 인스턴스에 붙는 값(`_n_outer`/`_n_inner`)은 영속화 대상이 아님
+  - `params`는 **plain data + ref spec만 허용** — `_validate_params`가 `PipelineBuilder`와 같은 규칙으로 강제한다(#131). 산 데이터셋은 params에 못 넣고 `DataStore` 이름으로 참조한다(위 `data_param`). `collector`/`connector`/`path`/`data_version`은 평문 컬럼이라 params를 역직렬화 안 해도 목록/내용 조회 가능(`list_entities()`)
+  - `CollectorEntity`(`__slots__`: `name`/`collector`/`connector`/`path`/`data_version`) — 한 행의 표현. `of(...)`가 준 대로의 **문자 원형**으로 정규화(클래스면 `_obj_to_ref`, `Connector` 인스턴스면 `{__ref__, __params__}`)
+  - `register(entity, params)` / `get_entity` / `list_entities` / `get_params` / `names` / `remove`
   - **Collector 클래스는 모듈 최상위여야 한다** — 함수 안에서 정의한 서브클래스는 ref로 resolve할 수 없고, 멀티워커 실행이 collector를 pickle해 워커로 보내므로 어차피 필요한 조건. `Collector.__getstate__`/`_SAVE_EXCLUDE`가 그 경로를 위해 존재
 
 - **Collector** (`_base.py`): 기본 클래스
@@ -590,11 +598,11 @@ predictors(name PK, desc, processor, method, adapter, params, edges, tag,
   - 쿼리: `get_output(node, idx, inner_idx)`, `get_outputs(node)`
 
 - **ProcessCollector** (`_process.py`): 외부(테스트) 데이터에 대한 예측 수집
-  - `__init__(name, connector, ext_data, output_var=None, method='mean')`
+  - `__init__(name, connector, ext_data, output_var=None, method='mean')` — `data_param = 'ext_data'`라 등록 params엔 데이터셋 이름을 쓰고(`params={'ext_data': 'test'}`), 생성자는 레지스트리가 `DataStore`에서 꺼낸 데이터를 받는다
   - `collect`: `context['output_ext']`에서 결과 추출 → `output_var`로 컬럼 필터
   - inner fold 결과는 `method`(mean/mode/simple)로 outer fold별 집계, 파일 저장: `{path}/{node}/{idx}.pkl`
   - 쿼리: `get_output(nodes=None, agg='mean')` — nodes 필터(None/list/regex) + outer fold 집계 후 column-wise concat 반환
-  - `ext_data`는 미저장 (런타임 전달)
+  - `_ext_data`는 pickle에서 빠진다(워커로 보낼 때) — 워커엔 부모가 준비한 `output_ext` 입력이 job 메시지로 간다
 
 ## edges 구조 — DSL 문자열 (`_edge_dsl.py`)
 - dict 형태: `{key: dsl_string}` — key는 변수 집합 이름(예: 'X', 'y', 'sample_weight'), 값은 **항상 순수 문자열**
@@ -673,7 +681,7 @@ published라서 `versions` 테이블에 status 컬럼도 없다(행의 존재가
   - **db 없는 빌더**(`PipelineBuilder()`, `copy()`가 만드는 사본 포함)는 발급할 곳이 없어 `build()`가 `ValueError`다. 스냅샷이 필요하면 `draft()`
 - **`draft()`는 `build()`와 같은 스냅샷을 등록 없이 낸다**(`version=None, status='draft'`). 정의를 *보기* 위한 것 — `Project.stale_nodes`가 "지금 편집한 걸 채택하면 뭘 잃나"를 묻는 데 쓴다. 묻는 행위가 커밋이 되면 안 되므로. 채택은 불가: 번호가 없으면 그걸로 돈 실행이 무엇에 대한 것인지 말할 수 없고, Trial/Predictor를 대조할 대상도 없다
 - **강등이 없어서 pickle된 status가 영구히 정확하다.** `publish()`가 pickle 뜨기 전에 `status = PUBLISHED`를 박고, 그걸 뒤집는 호출이 없다 — 이미 내준 사본을 갱신할 방법이 없으므로 강등 가능한 상태를 두면 객체가 거짓말을 하게 된다. 상태를 둘로 줄인 이유 중 하나가 이것
-- **삭제는 최신만 불가**(`Project.remove_pipeline_version`). 최신이 곧 "번호를 안 주면 이것"이라, 지우면 다음 `add_experimenter`가 조용히 다른 정의를 채택한다. 그 외 버전은 자유 — 지워도 그걸로 돌린 것은 안 깨진다(각자 `pipeline.pkl` 사본을 가짐)
+- **삭제는 최신만 불가**(`Project.remove_pipeline_version`). 최신이 곧 "번호를 안 주면 이것"이라, 지우면 다음 `set_experimenter`가 조용히 다른 정의를 채택한다. 그 외 버전은 자유 — 지워도 그걸로 돌린 것은 안 깨진다(각자 `pipeline.pkl` 사본을 가짐)
 - **publish는 built Pipeline과 빌더를 둘 다 저장**한다(`v{n}.pkl` / `v{n}_builder.pkl`). `build()`가 grp 상속을 해소해버려서 built 스냅샷은 편집 가능한 정의로 되돌아올 수 없기 때문 — 되돌리기 기능 자체는 아직 없고, 빌더 스냅샷이 그 문을 열어둔 것
 
 **게이트는 두 층이다.**
@@ -702,17 +710,29 @@ published라서 `versions` 테이블에 status 컬럼도 없다(행의 존재가
   - **`reset_nodes`와는 반대 동작이다** — 그쪽은 정의가 그대로라 같은 모델이 다시 나오므로 `init`으로 복귀시킨다. 지우는 파일은 같고 뜻이 정반대
   - 폐기를 면한 Predictor만 `_restamp_predictors`가 새 버전으로 옮긴다(아티팩트가 살아남았다 = 읽는 노드가 두 버전에서 동일 정의)
 
-## Staleness — 데이터 변경 (#148)
-위 판정은 **Pipeline 정의**가 바뀌는 경우다. **데이터 자체**가 바뀌는 경우는 별개 축이고, 판정 지점도 다르다 — `Project.set_data(data)` 한 곳(`set_pipeline`이 정의-변경 쪽 판정 지점인 것과 대칭).
+## 데이터 바인딩
+데이터 버전은 **Pipeline 버전과 무관한 별개 축**이다. Experimenter/Trainer는 생성 시점에
+`(data_name, data_version)` 하나에 묶이고 그 둘을 자기 meta에 남긴다 — 그 디렉토리의 아티팩트·이력은 전부 그 버전에 대한 것이다.
 
-`data_key` 같은 수동 라벨 비교(#148 이전)를 쓰지 않는다 — 이 프로젝트가 identity를 값으로 비교하듯([[pattern_identity_value_comparison]]), old/new 데이터를 직접 비교한다. 해시도 안 쓴다: 컨텐츠 해시나 old 데이터 자체를 통째로 들고 있는 것과 시간 복잡도는 같고(둘 다 전체를 한 번은 훑어야 함), Project는 애초에 old(`self.data`, 덮어쓰기 전)와 new(인자)를 동시에 실제 값으로 쥐고 있어서 그럴 필요가 없다.
+- **바인딩된 버전은 덮어써지지 않는다** — `datasets.set(name, df)`는 새 버전을 만들 뿐이고, 이미 묶인 Experimenter/Trainer는 계속 자기 버전을 읽는다. 그래서 데이터 변경이 실행 중인 것에 새어 들어가지 않는다(`Pipeline` 채택과 같은 원칙)
+- 묶인 버전은 지울 수 없다(`Project.remove_data_version`이 `data_bindings()`로 거부)
+- **데이터셋 이름은 생성 때 고정, 버전만 바꿀 수 있다** — `e.rebind_data(version=None)` / `t.rebind_data(version=None)`(`None`이면 최신). 옛 버전으로 되돌리는 것도 된다(DataStore에 남아 있는 한)
 
-**`Pipeline.stale_nodes_for_data(old_data, new_data)`** — `diff_from`처럼 위상 순서로 훑되, 비교 대상이 다른 Pipeline이 아니라 old/new 실제 데이터다: DataSource-origin edge segment(`_ds_columns_unchanged`)가 두 데이터에서 다른 컬럼셋으로 풀리면 그 노드 + downstream(`_affected_nodes`)이 stale. **선언된 schema/targets는 안 본다** — 실제 데이터가 기준이라 `set_datasource`를 다시 안 불러도 잡힌다. 또한 `_SchemaColumns`(컬럼명만 아는 가짜 데이터)가 아니라 진짜 `DataWrapper`를 넘기므로 `@numeric` 같은 dtype selector도 정확히 풀린다 — schema-vs-schema 비교(정의 변경 쪽)보다 오히려 정밀하다
+- **이력 행은 자기가 실제로 돈 데이터 버전을 남긴다** — `experiment_hist`/`node_hist`/`collect_hist`의 `data_version`. tracker(`TrialHistTracker`/`NodeInfoTracker`)가 `pipeline_version`과 같은 자리에서 그 실행 시점의 `self.data_version`을 찍는다. 기록이지 게이트가 아니다(`_make_jobs`는 여전히 `status`만 본다) — 재바인딩이 판정 지점이고, 살아남은 행은 다시 쓰지 않으므로 옛 버전을 그대로 말한다. 데이터셋 *이름*은 안 찍는다(실행 하나에 고정이라 experimenter 이름/디렉토리에서 나옴). Collector 자신의 데이터 버전도 안 찍는다(정의 행에 있고, 바꾸는 `exist='replace'`가 이력을 지움)
 
-- **판정·커밋이 `Project.set_data()` 한 곳**: 덮어쓰기 전에 `old = self.data`를 잡아, 이 프로젝트가 관리하는 **각 Experimenter/Trainer 자기 자신의 adopted `pipeline`**으로 `stale_nodes_for_data(old, new)`를 호출하고 stale한 것만 그 자리에서 `reset_nodes(...)`한 뒤 새 데이터를 쓴다. 미리보기는 `Project.stale_nodes(data=...)`가 같은 계산을 그대로 노출("Project" 섹션 참조) — `set_pipeline`/`stale_nodes(pipeline=)`와 같은 "미리보기가 실제와 같은 코드" 원칙
-- **Predictor는 폐기가 아니라 reset이다** — Pipeline 버전 교체와 의도적으로 다른 지점. 데이터가 바뀌어도 Pipeline **정의**는 그대로라 `Trainer.reset_nodes`가 쓰는 경로 그대로(`init`으로 복귀, 다음 `train()`이 새 데이터로 재학습) 재사용한다 — `retiring`/`RETIRED`로 보내지 않는다. 데이터 변경으로 모델이 실제로 달라질 수 있다는 점에서 완전히 정밀한 처리는 아니지만, 지금 범위는 **노드 단위 staleness 감지**로 한정했다(#148)
-- **Experimenter별/Trainer별 데이터 override는 없다(#148로 제거)** — `add_experimenter`/`add_trainer`에 `data` 파라미터가 없다. 전부 `Project.data`를 그대로 쓰기 때문에 `set_data`가 이 프로젝트가 관리하는 전부를 대상으로 답할 수 있다 — override가 있었다면 일부는 다른 데이터를 쓰고 있어서 이 계산 자체가 거짓이 됐을 것
-- `set_data` 호출 뒤 `self._experimenters`/`self._trainers`를 비운다 — 아티팩트는 reset했는데 메모리 속 객체가 옛 데이터로 만든 split을 계속 들고 있으면 다음 `build()`/`exp()`/`train()`이 새 데이터가 아니라 옛 데이터로 도는 모순이 생기므로, 다음 접근에서 새 데이터로 재오픈되게 강제한다
+### 재바인딩 — `since`만 보고 판정한다
+판정 지점은 재바인딩 하나고(`set_pipeline`과 같은 자리), **옛 데이터를 읽지 않는다** — `DataStore.since(name, version)` → `(rows_since, {col: since})` 두 개를 비교할 뿐이다. `data_stale(version)`이 미리보기이고 `rebind_data`가 그걸 호출해서 지우므로 둘이 갈라질 수 없다.
+
+1. **split 입력**(`split_inputs_changed`, `_pipeline.py`): `rows_since`가 다르거나 `splitter_params`가 읽는 컬럼의 `since`가 다르면 → split 재계산 + **전부** 무효. 안 바뀌었으면 기존 split 인덱스를 그대로 새 데이터에 얹는다(재계산하지 않음 — 랜덤 splitter라도 fold가 안 움직인다)
+   - 받아들인 근사: splitter가 `X`의 *값*을 읽는 경우는 안 본다(행 정체성과 `splitter_params`만)
+2. **노드**(`Pipeline.data_stale_nodes(old, new)`): 위상 순서로, DataSource 세그먼트가 두 버전에서 다른 컬럼 목록으로 풀리거나 그 컬럼 중 하나라도 `since`가 다르면, 또는 stale 노드를 읽으면 stale. 세그먼트 판정은 `data_edges_stale(edges, stale_nodes, old, new)` 하나를 노드/Trial/Predictor가 공유
+   - 컬럼 목록 뷰는 `diff_from`의 `_SchemaColumns`를 그대로 쓴다 — 이름 패턴은 풀리지만 dtype selector(`*@numeric`)는 못 풀어서 **stale로 친다**(DataSource 참조는 명시적 컬럼 목록이 관례라 실손해가 적다)
+3. **Trial**: 이 Experimenter의 `experiment_hist`에 행이 있는 것만 본다. 같은 규칙 + **지금 Pipeline에 없는 노드를 읽거나 정의가 사라졌으면 stale**(판정할 수 없는 건 지운다 — 남겨서 틀리는 것보다 다시 도는 게 안전). stale이면 `remove_trial_result`로 결과·이력을 지워 다음 `exp()`가 다시 돌린다
+4. 살아남은 결과는 그대로 — 살아남았다는 게 새 버전에서도 같은 결과라는 뜻이다
+
+- **Experimenter**: `data_stale(version)` → `{'splits', 'nodes', 'trials'}`. `rebind_data`는 `check_data_compatibility`를 **먼저** 통과해야 아무것이든 바꾼다. fold/flow는 split이 같아도 새 데이터로 다시 만들고(새 scope라 캐시도 안 섞인다), Collector의 attach 상태(`_experimenter`)를 비운다 — `ProbToLabel`처럼 `on_attach`에서 Experimenter 데이터를 캐싱하는 게 "같은 객체면 재계산 안 함"으로 옛 값을 쓰지 않게
+- **Trainer**: `data_stale(version)` → `{'splits', 'nodes', 'predictors'}`. 영향받는 Predictor는 **`init`으로** 돌아간다(`retired`가 아님 — 정의는 그대로라 같은 모델을 다시 학습할 수 있다). 노드 캐스케이드는 `_reach_of` 그대로, 이미 `retired`인 건 보고에서 빠진다. split 입력이 바뀌면 `split_indices`를 재계산해 저장
+- **`Project.update_data(experimenters=True, trainers=False, dry_run=False)`**: 관리 중인 것들을 각자 자기 데이터셋의 최신으로. 이미 최신이면 건너뜀. **전부의 호환성을 먼저 확인한 뒤에** 옮긴다(중간에 하나가 실패해 절반만 옮겨지지 않게). 반환은 `{'experimenters': {name: {from, to, splits, nodes, trials}}, 'trainers': {name: {from, to, splits, nodes, predictors}}}`. Trainer가 기본 제외인 이유는 `publish_pipeline`과 같다
 
 ## Trial/Predictor 버전 스탬프 — 정의가 자기 버전을 들고 다닌다
 `pipeline_version`은 이력 행에 붙는 메모가 아니라 **정의의 필드**다. 그래서
@@ -747,10 +767,9 @@ published라서 `versions` 테이블에 status 컬럼도 없다(행의 존재가
 ## Processor (`_node_processor.py`)
 - **TransformProcessor**: `fit`, `fit_process`, `process`
 - **PredictProcessor**: `fit`, `fit_process`, `process`
-- **processor(=transformer/estimator)/adapter/params가 실제 값으로 resolve되는 유일한 지점** — Pipeline은 이 셋을 절대 resolve 안 하고 spec 그대로 넘김("Lazy resolution" 섹션)
-  - `__init__`: `self.transformer`/`self.estimator = resolve_processor(...)` — processor가 클래스가 되는 유일한 곳
-  - `self.adapter = resolve_node_adapter(transformer/estimator, adapter)` — **resolve 전의 raw(문자열) processor**를 넘김("processor는 인스턴스 생성 시점에만 클래스로" 원칙)
-  - `self.params = _resolve_params(params)` — `{'__ref__':...}`/`{'__callable__':...}` 항목을 `resolve_ref_values()`로 해제(ColSelector 인스턴스화 등). `mllab_sampler` 값도 여기서 같이 resolve
+- **spec이 실제 값으로 풀리는 곳은 그 직전, `_executor._process()` 한 곳이다** — `resolve_processor(spec.processor)`/`resolve_instance(spec.adapter)`/`resolve_ref_values(spec.params)`(`_serialize.py`의 순수 함수)로 풀어서 Processor 생성자에 넘긴다. Pipeline은 이 셋을 절대 resolve 안 하고 spec 그대로 넘김("Lazy resolution" 섹션). 이 단계가 fit과 같은 try 안에 있어서 resolve 실패도 그 job의 `'error'`로 기록된다
+  - **`resolve_node_adapter`(`adapter/__init__.py`)만 생성자 안에 남는다** — adapter가 `None`이면 processor 클래스명으로 기본 adapter를 찾는 실질적인 로직이라서(이미 인스턴스면 그대로 통과)
+  - `mllab_sampler` 값도 params와 같이 풀려서 들어온다
 - `fit`/`fit_process`에서 y 데이터를 `squeeze()` 후 전달 (sklearn DataConversionWarning 억제)
 - `get_feature_names_out` 반환값은 `list()` 로 변환하여 사용 (list/ndarray 호환)
 - `process()`: `adapter.get_process_data(data)` 로 입력 타입 변환 — polars 등 라이브러리별 호환성 처리
@@ -771,6 +790,10 @@ published라서 `versions` 테이블에 status 컬럼도 없다(행의 존재가
 - `get_process_data(data)`: `process()` 입력 데이터 변환 — base: `unwrap(data)`
   - `LightGBMAdapter`: polars→pandas 변환 (LightGBM polars 미지원); `early_stopping` dict 수락 → 내부에서 `lgb_early_stopping` 콜백으로 변환 (params에 콜백 인스턴스를 넣을 수 없으므로 이 dict 형태가 유일한 지정 방법)
   - `CatBoostAdapter`: `_catboost_supports_polars()` (>=1.3.0) 기반 분기 — 구버전이면 polars→pandas (`get_fit_params`도 동일 적용)
+- **`eval_set`의 sample weight**: `sample_weight` edge가 있으면 train 쪽은 원래도 `fit_params['sample_weight']`로 갔지만, `eval_mode`(`'valid'`/`'both'`)가 만드는 `eval_set`의 validation 쪽은 지금까지 weight가 안 실렸다 — `valid_data['sample_weight']`를 아무도 안 읽었기 때문. 이제 셋 다 읽는다
+  - **LightGBM/XGBoost**: `eval_set`과 같은 순서의 weight 리스트 — `ModelAdapter._eval_weight_list(train_w, valid_w, eval_mode)`(`_base.py`, 두 어댑터 공유)가 `'valid'`→`[valid_w]`, `'both'`→`[train_w, valid_w]`로 위치를 맞춰 만든다. 한쪽만 있으면 없는 자리는 `None`(그 eval_set만 uniform weight — 자리를 비우면 `eval_set`과 길이가 어긋나므로 그대로 유지). 양쪽 다 없으면 파라미터 자체를 안 만든다(`eval_sample_weight`/`sample_weight_eval_set`, 기존 무weight 동작과 100% 동일). LightGBM은 `fit_params['eval_sample_weight']`, XGBoost는 `fit_params['sample_weight_eval_set']`
+  - **CatBoost**: 별도 weight 파라미터가 없다 — weight는 `Pool`에 귀속된 속성이라, train/valid 중 하나라도 weight가 있으면 `eval_set` 전체를 `Pool(X, y, weight=w)`(`w=None`도 허용, uniform) 리스트로 통일하고, 아무 쪽도 없으면 지금처럼 plain tuple 그대로 둔다(불필요하게 Pool을 안 만듦)
+  - **`NNAdapter`(`mllabs.nn`)도 같은 공백을 갖고 있었다** — "mllabs.nn 패키지" 섹션 `fit`의 `eval_sample_weight` 참조
 - `result_objs`: `{name: (callable, mergeable_bool)}`
 - **`stack_evals_result(evals_result)`(`_base.py`)**: `{split: {metric: [iteration별 값]}}` → 하나의 stacked Series. XGBoost/LightGBM/CatBoost/NN 네 어댑터의 `_get_evals_result`가 전부 이걸 쓴다
   - **한 split 안에서 metric 곡선 길이가 달라도 된다** — 각 곡선을 `pd.Series`로 감싸므로 iteration 인덱스로 정렬되고 짧은 쪽은 NaN으로 패딩됨. (`pd.DataFrame({metric: list})`로 만들면 `ValueError: All arrays must be of the same length`) 실제 사례: CatBoost `eval_metric='AUC'` + early stopping에서 loss와 AUC의 기록 길이가 어긋남
@@ -795,6 +818,11 @@ published라서 `versions` 테이블에 status 컬럼도 없다(행의 존재가
   - **`wrap()`은 멱등** — 이미 `DataWrapper`면 그대로 반환. `unwrap()`이 native에 대해 멱등인 것과 대칭이고, 덕분에 `Experimenter`/`Trainer`가 native든 wrapped든 받을 수 있음
   - `PolarsWrapper.get_columns()`: `pl.DataFrame`이면 `.columns`, `pl.Series`이면 `.name` 반환
   - `select_by_dtype(kind)`: `'category'|'numeric'|'int'|'float'|'str'|'bool'`에 해당하는 컬럼명(numpy는 정수 offset) 리스트 반환 — `col.py`의 `@numeric` 등 dtype selector가 쓰는 primitive
+  - `get_dtypes()` → `{col: dtype 문자열}`
+  - **`diff_from(old)`** → `{'rows_changed', 'added', 'removed', 'changed'}`: 데이터 버전 비교의 primitive(#151). 값으로 비교한다(해시 없음)
+    - 행: 래퍼 종류가 다르거나 행 수가 다르거나 인덱스가 다르면(순서 포함, pandas/cudf만 — polars/numpy는 인덱스가 없어 행 수만) `rows_changed`. 그때 `changed`는 공통 컬럼 전부
+    - 행이 같으면 컬럼마다 dtype 문자열 → 값 순으로 비교. 같은 자리의 NaN/null은 같은 값으로 본다(numpy object 배열만 예외 — `equal_nan`이 안 돼서 NaN이 있으면 변경으로 잡힌다, 보수적인 쪽)
+    - 래퍼별로 구현하는 건 `get_dtypes`/`_same_column`/`_same_index`(기본 `True`)뿐이고 판정 순서는 base 한 곳
   - 벡터화 원칙: pandas는 `isna()`+`where()`+문자열 벡터 연산(Python 루프 금지), polars는 `map_elements` 금지하고 `when/then/otherwise`+native expression, numpy object 배열은 `np.vectorize`
 - **_edge_dsl.py**: edges DSL 파서/평가기 — 위 "Edge DSL" 섹션
 - **_serialize.py**: ref 기반 직렬화/해석
@@ -804,9 +832,9 @@ published라서 `versions` 테이블에 status 컬럼도 없다(행의 존재가
   - `resolve_ref_values(value)`: params 값 재귀 해석 — `{"__callable__": "mod.fn"}`→**호출 안 하고** 그 객체 참조(metric_func 등), `{"__ref__": ..., "__params__": {...}}`→인스턴스화, 문자열/스칼라는 그대로. `set_grp`/`set_node`/`set_collector`의 params에 적용
 - **_project_store.py**: `ProjectStore` — `{project}/project.db`, `experimenters(name PK)`/`trainers(name PK)` **이름 목록만**. 등록/해제는 `Project.add_*`/`remove_*`가 함 — 직접 생성한 Experimenter/Trainer는 어느 색인에도 안 들어간다. 그게 곧 "이 프로젝트 소속인가"라서, "그 경로가 찼는가"(`stored_at`)와는 **다른 질문**이다
 - **_experimenter_store.py**: `ExperimenterStore(path)` — **Experimenter 하나 전용** `{path}/__exp.db`. meta 행 + splitter BLOB + `save_pipeline(pipeline)`/`load_pipeline()`(`_common`에 위임). `fetch`/`load_splitters`/`remove`는 행이 하나뿐이라 `name` 생략 가능
-- **_trainer_store.py**: `TrainerStore(path)` — Trainer판 동형. `{path}/__trainer.db`, `trainer(name PK, pipeline_version, splits BLOB)`. Experimenter판과 다른 점 둘: splits 블롭에 **`split_indices`가 같이** 들어감(splitter가 없을 수도 있고, 학습된 fold와 정확히 같아야 해서), `data_key`/`title`이 **없음**(다른 Trainer와 비교할 일이 없어 라벨도 mismatch 가드도 불필요)
+- **_trainer_store.py**: `TrainerStore(path)` — Trainer판 동형. `{path}/__trainer.db`, `trainer(name PK, data_name, data_version, pipeline_version, splits BLOB)`. Experimenter판과 다른 점 둘: splits 블롭에 **`split_indices`가 같이** 들어감(splitter가 없을 수도 있고, 학습된 fold와 정확히 같아야 해서), `title`이 **없음**(다른 Trainer와 비교할 일이 없어 라벨이 불필요)
   - **`save(meta)`가 `INSERT OR IGNORE` + `UPDATE`인 이유**(양쪽 store 공통): meta 컬럼만 나열한 `INSERT OR REPLACE`는 같은 행의 BLOB(splitters/splits)을 NULL로 날려버린다
-- **_common.py**: Experimenter/Trainer 공용 — `require_built_pipeline`, `require_published_pipeline`(양쪽 공용 채택 게이트 — draft만 거부), `resolve_common_status`, `save_pipeline(path, pipeline)`/`load_pipeline(path)`(`{path}/pipeline.pkl`, 없으면 `None`), `error_payload`
+- **_common.py**: Experimenter/Trainer 공용 — `require_built_pipeline`, `require_published_pipeline`(양쪽 공용 채택 게이트 — draft만 거부), `resolve_common_status`, `save_pipeline(path, pipeline)`/`load_pipeline(path)`(`{path}/pipeline.pkl`, 없으면 `None`), `error_payload`, `utc_now()`(ISO-8601 UTC, 초 단위 — `CollectHist.collect_date`/`node_hist`·`experiment_hist`의 `recorded_at`이 공유하는 시점 포맷)
 - **_describer.py**: desc_spec, desc_pipeline, desc_node, compare_specs
 - **_logger.py**: BaseLogger, DefaultLogger (start/update/end_progress, adhoc_progress, rename_progress)
 - **col.py / _connector.py / collector/ / filter/ / adapter/ / processor/**: 해당 섹션 참조
@@ -876,9 +904,9 @@ published라서 `versions` 테이블에 status 컬럼도 없다(행의 존재가
   project.db                        # ProjectStore — experimenters(name PK) / trainers(name PK).
                                     # 이 프로젝트가 무엇을 관리하나(멤버십). 나머지는 각자 디렉토리에
   trials.db                         # trials + experiment_hist
-  data.pkl                          # 프로젝트 데이터셋 — 각자 디렉토리에서 복원 못 하는 유일한 것
-  ext_data/                         # ExtDataProvider — 이름별 외부 데이터. aug_data도 여기 이름 하나일 뿐
-    {name}.pkl                      #   등록마다 하나. get()이 매번 여기서 새로 읽음(캐싱 없음)
+  data/                             # DataStore — 이름별 버전 데이터셋. 각자 디렉토리엔 이름+버전만
+    data.db                         #   versions(name, version, ...) / columns(name, version, col, ...)
+    {name}/v{n}.pkl                 #   버전마다 하나
 
   pipeline/                         # 프로젝트당 하나
     pipeline.db                     # PipelineBuilder 노드/그룹 정의(= open 버전)
@@ -891,16 +919,15 @@ published라서 `versions` 테이블에 status 컬럼도 없다(행의 존재가
 
   exp/{name}/                       # Experimenter — 이름이 곧 식별자, 디렉토리 하나로 자족
     __exp.db                        # ExperimenterStore — 이 Experimenter 전용.
-                                    #   experimenter(name PK, data_key, title,
+                                    #   experimenter(name PK, data_name, data_version, title,
                                     #                pipeline_version, splitters BLOB)
     pipeline.pkl                    # 이 Experimenter가 채택한 Pipeline 사본
     collectors/                     # 이 Experimenter의 Collectors — 프로젝트 전역 레지스트리는 없다.
                                     #   Collector 데이터가 노드 이름만으로 키잉되므로
                                     #   경로가 Experimenter를 가르는 유일한 수단
       collectors.db                 #   CollectorStore — collectors(name PK, collector,
-                                    #     connector, params, path). params도 JSON TEXT —
-                                    #     산 객체(예: ProcessCollector의 ext_data)는
-                                    #     project.ext_data에 등록하고 '@ext:name'으로 참조
+                                    #     connector, params, path, data_version). params도
+                                    #     JSON TEXT — 데이터셋은 DataStore 이름으로 참조
       collect_hist.db               #   CollectHist — 정의(위)와 별도 파일로,
                                     #     CollectorStore는 정의만 갖는다는 경계 유지
       {name}/                       #   Collector가 소유하는 저장 위치 — 데이터만
@@ -919,7 +946,7 @@ published라서 `versions` 테이블에 status 컬럼도 없다(행의 존재가
 
   trainers/{name}/
     __trainer.db                    # TrainerStore — 이 Trainer 전용.
-                                    #   trainer(name PK, pipeline_version,
+                                    #   trainer(name PK, data_name, data_version, pipeline_version,
                                     #           splits BLOB = splitter/splitter_params/split_indices)
     pipeline.pkl                    # 이 Trainer가 채택한 Pipeline 사본
     __node_hist.db                  # 노드용 NodeStore — exp/{name}과 별개 base path
@@ -933,7 +960,7 @@ published라서 `versions` 테이블에 status 컬럼도 없다(행의 존재가
 ```
 - **Experimenter/Trainer는 각자 `pipeline.pkl` 사본을 소유한다** — 자기 디렉토리만으로 재개 가능한 것이 목적. `pipeline_version`은 **provenance**로만 남는다(이 사본이 어느 버전에서 왔는지)
   - 실제 I/O는 `_common.save_pipeline`/`load_pipeline` 한 곳. Experimenter는 `ExperimenterStore`를 통해, Trainer는 직접 호출
-  - `Project.experimenters`/`trainers`가 복원할 때 **버전을 resolve하지 않는다** — 각자 자기 사본을 읽는다. 버전으로 지정하는 건 `add_experimenter()`/`add_trainer()`의 `pipeline_version=`뿐
+  - `Project.experimenters`/`trainers`가 복원할 때 **버전을 resolve하지 않는다** — 각자 자기 사본을 읽는다. 버전으로 지정하는 건 `set_experimenter()`/`set_trainer()`의 `pipeline_version=`뿐
 - **NodeStore는 project 전역이 아니라 Experimenter/Trainer 하나당 하나** — 프로젝트 전역 노드 이력 레지스트리는 없다. `Experimenter.node_store`/`Trainer.node_store`가 생성자에서 자기 base path로 만들어 모든 fold가 공유
 
 ## 패키지 정보
@@ -948,7 +975,9 @@ published라서 `versions` 테이블에 status 컬럼도 없다(행의 존재가
   - `embedding_dims`: `{col: dim}` dict로 per-column override
   - `head`: head factory 클래스 (default=`SimpleConcatHead`), `head_params`: head factory에 전달할 kwargs dict
   - `hidden`: `DenseHidden` 인스턴스 또는 dict (kwargs로 전달) 또는 None(기본값)
-  - `fit(X, y, eval_set=None, callbacks=None)`: constructor callbacks + fit callbacks + early stopping 순서로 합산
+  - `fit(X, y, eval_set=None, callbacks=None, sample_weight=None, eval_sample_weight=None)`: constructor callbacks + fit callbacks + early stopping 순서로 합산
+    - **`eval_sample_weight`**: `eval_set`의 (유일한) validation 쪽 weight — `_make_tf_dataset`이 `sample_weight`가 있으면 `(inputs, target, weight)` 3-tuple `tf.data.Dataset`을 만들고, Keras `Model.fit`은 `validation_data`로 받은 데이터셋이 3-tuple이면 val_loss/val_metrics에 그대로 적용한다. LightGBM/XGBoost의 `eval_sample_weight`/`sample_weight_eval_set`처럼 위치 리스트가 아니라 **배열 하나**인 이유는 NN의 `eval_set`이 애초에 항목 하나뿐이라서(그 셋엔 있는 `'both'`처럼 train을 두 번째 eval_set으로 넣는 개념 자체가 없음)
+    - **`validation_fraction>0`(명시적 `eval_set` 없이 자동 분할)일 때도 같은 문제가 있었다** — `_split_val`이 `sample_weight`를 `train_idx`로만 슬라이스하고 `val_idx` 쪽은 버렸다. 이제 `sw_val`도 같이 잘라 `val_ds`에 넣는다. 이건 어댑터의 `valid_data`와 무관한, `NNEstimator` 자체의 train-pool 자동 분할 기능이라 별개 경로다
   - `evals_result_`: `{'train': {metric: [...]}, 'valid': {metric: [...]}}` (history 저장)
   - Pickle: `__getstate__`/`__setstate__` — weights만 저장, `col_info_` 기반 architecture 재빌드
 - 컴포넌트: `SimpleConcatHead`, `FTTransformerHead`, `DenseHidden`, `LogitOutput`, `BinaryLogitOutput`, `RegressionOutput`
@@ -956,4 +985,4 @@ published라서 `versions` 테이블에 status 컬럼도 없다(행의 존재가
     - cat embedding → d_model projection, cont feature → per-feature learned (w, b) tokenization
     - CLS token prepend + N × FTBlock (pre-LN, MHA + FFN/GELU, residual dropout) → CLS token 반환
     - 파라미터: `d_model=192`, `n_heads=8`, `n_layers=3`, `ffn_factor=4/3`, `attention_dropout=0.2`, `ffn_dropout=0.1`, `residual_dropout=0.0`
-- `NNAdapter` (`adapter/_nn.py`): eval_set 전달 + `_ProgressCallback` (epoch 진행률 로깅) + `evals_result` result_obj
+- `NNAdapter` (`adapter/_nn.py`): eval_set 전달(+ `valid_data['sample_weight']`가 있으면 `eval_sample_weight`도) + `_ProgressCallback` (epoch 진행률 로깅) + `evals_result` result_obj

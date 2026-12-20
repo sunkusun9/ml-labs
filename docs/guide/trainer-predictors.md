@@ -7,9 +7,9 @@ Where an `Experimenter` compares candidates, a `Trainer` trains the ones you cho
 ```python
 from sklearn.model_selection import KFold
 
-t = project.add_trainer('final', pipeline_version=pipeline.version)
+t = project.set_trainer('final', 'train', pipeline_version=pipeline.version)
 
-t = project.add_trainer('cv5',
+t = project.set_trainer('cv5', 'train',
                         splitter=KFold(n_splits=5, shuffle=True, random_state=42),
                         splitter_params={'y': 'target'},
                         pipeline_version=pipeline.version)
@@ -23,23 +23,22 @@ Like an Experimenter, a Trainer owns its directory and reopens from it:
 
 ```python
 t = project.trainers['final']
-t = Trainer.load_trainer('trainers/final', df)      # no Project needed
+t = Trainer.load_trainer('trainers/final', project.datasets)   # no Project needed — just a DataStore
 ```
 
 Reopening replays the **stored split indices** rather than recomputing them, so the folds are exactly the ones that were trained — which also lets a Trainer with no splitter reopen at all.
 
-`aug_data` appends rows to the training split at the DataSource level. It is not persisted, so it has to be supplied again at every open — register it once on `project.ext_data` and pass a `'@ext:name'` reference:
+The dataset (`'train'`) is bound by name and version exactly as for an Experimenter. Rebinding follows the same rules — see [Rebinding to another data version](experimenter-trials.md#rebinding-to-another-data-version) — with two differences:
 
 ```python
-project.ext_data.register('extra', extra_df)
-project.add_trainer('final', pipeline_version=pipeline.version, aug_data='@ext:extra')
+t.data_stale()     # {'splits': ..., 'nodes': [...], 'predictors': [...]}
+t.rebind_data()
 ```
 
-Reopening through `project.trainers['final']` does not re-supply it; the standalone path does:
+- A Predictor reached by the change goes back to `init`, not `retired`. Its definition is unchanged, so retraining it gives the same kind of model on the new data — unlike a Pipeline version switch, where the inputs themselves changed.
+- If the split inputs changed, the stored split indices are recomputed and saved.
 
-```python
-t = Trainer.load_trainer('trainers/final', df, aug_data='@ext:extra', resolver=project.resolver)
-```
+`project.update_data()` leaves Trainers alone unless asked (`trainers=True`), for the same reason `publish_pipeline` does.
 
 ## Predictors
 

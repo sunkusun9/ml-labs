@@ -34,8 +34,8 @@ force a rerun.
 
 ``experiment_hist`` also carries an ``info`` column — everything
 ``_process()``/``_prep_error_info`` produced besides ``status``
-(``build_id``, ``definition``, ``fit_time``, ``edges``, ``train_shape``,
-``warnings``, and, on failure, ``error``), JSON-encoded, recorded by
+(``build_id``, ``definition``, ``started_at``, ``fit_time``, ``edges``,
+``train_shape``, ``warnings``, and, on failure, ``error``), JSON-encoded, recorded by
 ``TrialHistTracker``. It is a Trial's only post-mortem, and is queryable
 across folds and Experimenters without walking directories. See
 ``NodeStore.node_hist`` (``_store.py``) for the node-side equivalent, which
@@ -46,6 +46,7 @@ import re
 import sqlite3
 from pathlib import Path
 
+from ._common import utc_now
 from ._store import ArtifactStore
 from ._trial import Trial
 
@@ -68,7 +69,9 @@ _SCHEMA_SQL = """
         outer_idx        INTEGER NOT NULL,
         inner_idx        INTEGER NOT NULL,
         pipeline_version INTEGER,
+        data_version     INTEGER,
         status           TEXT,
+        recorded_at      TEXT,
         info             TEXT,
         PRIMARY KEY (trial_name, experimenter, outer_idx, inner_idx)
     );
@@ -205,10 +208,43 @@ class TrialStore(ArtifactStore):
             ).fetchone()
         return self._row_to_trial(row) if row else None
 
-    def list_trials(self):
+    def list_trials(self, name=None, processor=None, method=None,
+                     pipeline_version=None, src_trial=None, tag=None, desc=None):
+        """Trial definitions, filtered in SQL.
+
+        Every given filter is AND-combined; ``None`` (the default) skips it
+        — same dynamic-WHERE shape as :meth:`get_hist`/:meth:`remove_hist`,
+        so a bare ``list_trials()`` still returns everything.
+
+        ``name``/``processor``/``method``/``pipeline_version``/``src_trial``
+        match exactly. ``desc`` is a substring match (``LIKE '%...%'`` — it
+        is free text, so exact match would rarely find anything). ``tag``
+        checks membership in the stored tag list via SQLite's JSON1
+        ``json_each`` (``tag`` is a JSON array column): a raw substring
+        search on the column text could false-match one tag against a
+        substring of another (e.g. ``'b'`` inside ``'ab'``'s JSON encoding).
+        """
+        where, params = [], []
+        for column, value in (('name', name), ('processor', processor),
+                              ('method', method),
+                              ('pipeline_version', pipeline_version),
+                              ('src_trial', src_trial)):
+            if value is not None:
+                where.append(f"{column} = ?")
+                params.append(value)
+        if desc is not None:
+            where.append("desc LIKE ?")
+            params.append(f"%{desc}%")
+        if tag is not None:
+            where.append("EXISTS (SELECT 1 FROM json_each(tag) WHERE value = ?)")
+            params.append(tag)
+        sql = "SELECT * FROM trials"
+        if where:
+            sql += " WHERE " + " AND ".join(where)
+        sql += " ORDER BY rowid"
         with sqlite3.connect(str(self.db_path)) as conn:
             conn.row_factory = sqlite3.Row
-            rows = conn.execute("SELECT * FROM trials ORDER BY rowid").fetchall()
+            rows = conn.execute(sql, params).fetchall()
         return [self._row_to_trial(r) for r in rows]
 
     @staticmethod
@@ -238,7 +274,8 @@ class TrialStore(ArtifactStore):
     # ------------------------------------------------------------------
 
     def record(self, trial_name, experimenter, outer_idx, inner_idx,
-               pipeline_version=None, status=None, info=None):
+               pipeline_version=None, status=None, recorded_at=None, info=None,
+               data_version=None):
         """Upsert one fold's outcome.
 
         Args:
@@ -247,23 +284,32 @@ class TrialStore(ArtifactStore):
             outer_idx (int), inner_idx (int): Fold coordinates.
             pipeline_version (int, optional): The Pipeline version this ran
                 against (the Experimenter's ``pipeline_version``).
+            data_version (int, optional): The bound dataset version this ran on.
             status (str, optional): ``'built'`` or ``'error'``.
+            recorded_at (str, optional): When this row was written — UTC
+                ISO-8601, same format as ``CollectHist.collect_date``.
+                Defaults to now. Distinct from ``info['started_at']`` (when
+                ``_process()`` began running): a row can be written well
+                after the run that produced it started.
             info (dict, optional): Everything ``_process()``/``_write_prep_error``
                 produced besides ``status`` — ``build_id``,
-                ``definition``, ``fit_time``, ``edges``, ``train_shape``,
-                ``warnings``, and, on failure, ``error``. JSON-encoded.
+                ``definition``, ``started_at``, ``fit_time``, ``edges``,
+                ``train_shape``, ``warnings``, and, on failure, ``error``.
+                JSON-encoded.
         """
         with sqlite3.connect(str(self.db_path)) as conn:
             conn.execute(
                 "INSERT OR REPLACE INTO experiment_hist "
                 "(trial_name, experimenter, outer_idx, inner_idx, "
-                "pipeline_version, status, info) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                "pipeline_version, data_version, status, recorded_at, info) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (trial_name, experimenter, outer_idx, inner_idx,
-                 pipeline_version, status, json.dumps(info) if info is not None else None),
+                 pipeline_version, data_version, status, recorded_at or utc_now(),
+                 json.dumps(info) if info is not None else None),
             )
 
     def get_hist(self, trial_name=None, experimenter=None, pipeline_version=None,
-                 status=None):
+                 status=None, data_version=None):
         """History rows matching whichever filters are given.
 
         Each row's ``info`` is decoded back into a dict (``None`` if it was
@@ -273,6 +319,7 @@ class TrialStore(ArtifactStore):
         for column, value in (('trial_name', trial_name),
                               ('experimenter', experimenter),
                               ('pipeline_version', pipeline_version),
+                              ('data_version', data_version),
                               ('status', status)):
             if value is not None:
                 where.append(f"{column} = ?")

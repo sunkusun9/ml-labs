@@ -2,33 +2,47 @@
 
 ## Creating a project
 
-A `Project` is a directory. It hands out paths and owns what is shared across Experimenters and Trainers — the dataset, the pipeline, the Trial store, the cache.
+A `Project` is a directory. It hands out paths and owns what is shared across Experimenters and Trainers — the datasets, the pipeline, the Trial store, the cache.
 
 ```python
 from mllabs import Project
 
-project = Project('exp', data=df)      # created if missing
+project = Project('exp')               # created if missing
+project.datasets.set('train', df)      # → 1
+project.datasets.set('test', test_df)  # → 1
 ```
-
-The dataset belongs here because it is the one thing an Experimenter or Trainer cannot restore from its own directory. Give it once and `add_experimenter` / `add_trainer` and the registries stop asking for a dataframe. `project.set_data(df)` sets it later.
-
-Anything beyond the main dataset — a held-out test set, rows to append to inner train splits (`aug_data`) — goes through `project.ext_data`, a named registry that reads fresh from disk on every access rather than caching:
-
-```python
-project.ext_data.register('extra', extra_df)
-project.add_experimenter('cv5', aug_data='@ext:extra')   # resolved at open time
-```
-
-`'@ext:name'` is accepted anywhere `aug_data=` is: `add_experimenter`, `add_trainer`, and the `Experimenter`/`Trainer` constructors directly.
 
 Everything else is reached from it:
 
 ```python
+project.datasets                       # the DataStore — named, versioned datasets
 project.pipeline                       # the PipelineBuilder — one per project
 project.trials                         # the project-wide TrialStore
 project.list_experimenters()           # names only
 project.experimenters                  # the objects, opened on demand
 ```
+
+## Datasets
+
+`project.datasets` is a `DataStore`: every dataset has a name and numbered versions, and an Experimenter, Trainer or Collector refers to one by name and version instead of holding a dataframe. That is what lets a run reopen from its own directory — it records `(name, version)` and reads the data back from the store.
+
+```python
+project.datasets.set('train', df)      # 1 — first version
+project.datasets.set('train', df)      # 1 — identical data reuses the latest number
+project.datasets.set('train', df2)     # 2 — anything differs: a new version
+
+project.datasets.get('train')          # latest
+project.datasets.get('train', 1)       # a specific version
+project.datasets.versions('train')     # [{version, created_at, note, n_rows, rows_since}, ...]
+project.datasets.diff('train', 1, 2)   # {'rows_changed', 'added', 'removed', 'changed'}
+```
+
+- Names match `^[a-z][a-z0-9_]*$`; versions start at 1 and are never reused.
+- Comparison is by value. Rows are the same when the index (pandas) or row count matches; columns are compared by dtype, then values.
+- Every column records `since` — the version its current values date from — and each version records `rows_since` for row identity. `diff` and rebinding (see [Rebinding to another version](experimenter-trials.md#rebinding-to-another-data-version)) read these without loading old data.
+- A bound version is never overwritten: `set` only adds versions, and a run keeps reading the one it is bound to.
+
+`project.data_bindings()` lists who uses which version — `{(kind, name): (dataset, version)}` for every Experimenter, Trainer and Collector, read from their metadata without opening them. `project.remove_data_version(name, version)` refuses a version that appears there, and the latest one (the next `set` compares against it); any other version can go.
 
 Collectors are not among them — a registry belongs to the Experimenter that writes into it, as `e.collectors`. See [Collectors](collectors.md).
 
@@ -37,8 +51,8 @@ Collectors are not among them — a registry belongs to the Experimenter that wr
 ## Adding and removing Experimenters and Trainers
 
 ```python
-project.add_experimenter('cv5', sp=..., splitter_params={'y': 'target'})
-project.add_trainer('final')
+project.set_experimenter('cv5', 'train', sp=..., splitter_params={'y': 'target'})
+project.set_trainer('final', 'train')
 
 e = project.experimenters['cv5']       # reach an existing one
 t = project.trainers['final']
@@ -46,16 +60,18 @@ t = project.trainers['final']
 project.remove_experimenter('cv5')     # deletes the directory
 ```
 
-`add_*` is strictly an addition: a taken name raises. Constructing an Experimenter splits the data afresh and resets its provenance, so doing that over an existing one is damage rather than a reopen — and an accessor that quietly created when the name was free would turn a typo into a second Experimenter instead of an error.
+The second argument names the dataset, and is required. `data_version=` pins a version; omitted, the latest at creation. The dataset is fixed for the run's life — only its version can change later, by rebinding.
 
-Two different questions decide whether a name is free. `ProjectStore` says what this project *manages*; `ExperimenterStore.stored_at(path)` says whether the directory is *occupied*, possibly by something built outside the project. Either one refuses, with a message saying which.
+`set_*` defaults to strictly an addition: a taken name raises (`exist='error'`). Constructing an Experimenter splits the data afresh and resets its provenance, so doing that over an existing one is damage rather than a reopen — and an accessor that quietly created when the name was free would turn a typo into a second Experimenter instead of an error. Pass `exist='skip'` to get the existing one back untouched instead of raising, or `exist='replace'` to drop it and build fresh — unconditionally, since there is no cheap way to tell in advance that recomputing splits would have been a no-op.
+
+Two different questions decide whether a name is free. `ProjectStore` says what this project *manages*; `ExperimenterStore.stored_at(path)` says whether the directory is *occupied*, possibly by something built outside the project. `exist='error'` refuses either way, with a message saying which; `exist='skip'` only has something to hand back for the first case (the second still raises — an occupied-but-unmanaged directory isn't "the same one" `skip` can return); `exist='replace'` clears either.
 
 `remove_experimenter` also drops that name's rows from `experiment_hist`. The name is what keys them, so left behind they would attach to whatever is added under it next and `exp()` would skip folds it had never run. Trial *definitions* stay — those belong to the project.
 
-The registries open only names they are not already holding, so what `add_*` returned is what comes back:
+The registries open only names they are not already holding, so what `set_*` returned is what comes back:
 
 ```python
-e = project.add_experimenter('cv5', ...)
+e = project.set_experimenter('cv5', ...)
 project.experimenters['cv5'] is e      # True
 ```
 
@@ -188,7 +204,7 @@ project.load_pipeline(2)         # a specific version
 project.remove_pipeline_version(1)   # any but the latest
 ```
 
-The latest is what an omitted version number resolves to, so it cannot be removed — deleting it would silently change what the next `add_experimenter` adopts. Removing an older one breaks nothing that ran against it: every Experimenter and Trainer keeps its own Pipeline copy. What is lost is what a provenance pointer refers to.
+The latest is what an omitted version number resolves to, so it cannot be removed — deleting it would silently change what the next `set_experimenter` adopts. Removing an older one breaks nothing that ran against it: every Experimenter and Trainer keeps its own Pipeline copy. What is lost is what a provenance pointer refers to.
 
 ### Publishing and propagating
 

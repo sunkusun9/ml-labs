@@ -1,8 +1,9 @@
+import shutil
 from pathlib import Path
 
 from ._collect_hist import CollectHist
 from ._store import CollectorEntity, CollectorStore, _validate_collector, _validate_connector
-from .._resolver import Resolver
+from .._serialize import resolve_processor, resolve_instance, resolve_ref_values
 from .._pipeline import _validate_params
 
 
@@ -19,35 +20,33 @@ class Collectors:
     silently, and precisely when the results were worth comparing.
 
     Registration persists immediately when the registry has a path: a
-    :class:`CollectorEntity` row goes into ``{path}/collectors.db`` and the
-    constructor params into ``{path}/__params/{name}.pkl``. Constructing a
-    registry over that path rebuilds every Collector registered before from
-    those two halves — the instance itself is never stored.
+    :class:`CollectorEntity` row with its constructor params goes into
+    ``{path}/collectors.db``. Constructing a registry over that path rebuilds
+    every Collector registered before from that row — the instance itself is
+    never stored.
 
     ``hist`` is the :class:`~mllabs.CollectHist` over the same path — one row
     per (collector, node, fold) describing what that collect call did. It has
     no ``experimenter`` column because the registry holding it already belongs
     to one.
 
-    Turning a stored ``CollectorEntity``/params pair into a live instance is
-    this class's job, not the store's — ``_build`` is the one place that
-    happens, using an injected :class:`~mllabs.Resolver`. ``CollectorStore``
-    only ever hands back entities and params, never an instance.
+    A Collector class that reads a dataset names the param holding it in
+    ``data_param``. That param stores the dataset name as plain text, the
+    version is pinned in the entity's ``data_version``, and ``_build`` swaps
+    the name for the data from :attr:`datastore`.
 
     Args:
         path (str | Path, optional): Base directory. A Collector registered
             without an explicit ``path`` gets ``{path}/{name}``. Without a path
             the registry is memory-only — nothing is persisted, history included.
-        resolver (Resolver, optional): Turns a stored spec into live objects.
-            Defaults to a bare ``Resolver()`` (no ``ExtDataProvider``, so an
-            ``'@ext:name'`` param would raise) — pass one with ``ext_data``
-            set to resolve those.
+        datastore (DataStore, optional): Where a ``data_param`` dataset is
+            read from. Needed only by Collectors that declare one.
     """
 
-    def __init__(self, path=None, resolver=None):
+    def __init__(self, path=None, datastore=None):
         self.path = Path(path) if path is not None else None
         self._store = CollectorStore(self.path) if self.path is not None else None
-        self.resolver = resolver if resolver is not None else Resolver()
+        self.datastore = datastore
         self.collectors = (
             {e.name: self._build(e, self._store.get_params(e.name))
              for e in self._store.list_entities()}
@@ -55,11 +54,47 @@ class Collectors:
         )
         self.hist = CollectHist(self.path) if self.path is not None else None
 
+    @staticmethod
+    def stored_data_bindings(path):
+        """``{collector name: (dataset, version)}`` for the registry at *path*,
+        read from its definition rows — nothing is built and no data loaded."""
+        path = Path(path)
+        if not (path / 'collectors.db').exists():
+            return {}
+        store = CollectorStore(path)
+        out = {}
+        for e in store.list_entities():
+            if e.data_version is None:
+                continue
+            data_param = resolve_processor(e.collector).data_param
+            out[e.name] = (store.get_params(e.name)[data_param], e.data_version)
+        return out
+
+    def _pin_data(self, collector, params, data_version):
+        data_param = resolve_processor(collector).data_param
+        if data_param is None or data_param not in (params or {}):
+            if data_version is not None:
+                raise ValueError(f"{collector} reads no dataset; data_version must be None")
+            return None
+        if self.datastore is None:
+            raise ValueError(
+                f"{collector} reads dataset {params[data_param]!r}, "
+                f"but this registry has no DataStore"
+            )
+        return self.datastore.resolve_version(params[data_param], data_version)
+
     def _build(self, entity, params):
-        """A live Collector from *entity*/*params*, via :attr:`resolver`."""
-        cls = self.resolver.processor(entity.collector)
-        obj = cls(entity.name, self.resolver.instance(entity.connector),
-                  **self.resolver.params(params or {}))
+        cls = resolve_processor(entity.collector)
+        kwargs = resolve_ref_values(dict(params or {}))
+        if entity.data_version is not None:
+            if self.datastore is None:
+                raise ValueError(
+                    f"Collector {entity.name!r} reads dataset "
+                    f"{kwargs[cls.data_param]!r}, but this registry has no DataStore"
+                )
+            kwargs[cls.data_param] = self.datastore.get(kwargs[cls.data_param],
+                                                       entity.data_version)
+        obj = cls(entity.name, resolve_instance(entity.connector), **kwargs)
         obj.path = Path(entity.path) if entity.path is not None else None
         return obj
 
@@ -67,7 +102,8 @@ class Collectors:
     # registration
     # ------------------------------------------------------------------
 
-    def set_collector(self, name, collector, connector, path=None, params=None, exist='skip'):
+    def set_collector(self, name, collector, connector, path=None, params=None,
+                      data_version=None, exist='skip'):
         """Build and register a Collector from its parts.
 
         Args:
@@ -84,12 +120,16 @@ class Collectors:
             params (dict): Remaining constructor parameters (everything after
                 ``name``/``connector``). ``{"__callable__": "mod.fn"}`` resolves
                 to the referenced object (not called); ``{"__ref__": "mod.Cls",
-                "__params__": {...}}`` is instantiated; ``"@ext:name"`` resolves
-                against the registry's ``Resolver.ext_data``. Live objects are
+                "__params__": {...}}`` is instantiated. The class's
+                ``data_param``, if any, holds a dataset name. Live objects are
                 rejected — same rule ``PipelineBuilder.set_grp``/``set_node``
                 enforce for a node's params, checked the same way.
+            data_version (int, optional): Version of the ``data_param``
+                dataset; ``None`` pins the latest at registration. Must stay
+                ``None`` for a Collector that reads no dataset.
             exist (str): ``'skip'`` (default) returns the existing collector;
-                ``'error'`` raises; ``'replace'`` drops and rebuilds it.
+                ``'error'`` raises; ``'replace'`` drops it — results and
+                history included — and rebuilds it.
 
         Returns:
             Collector: The registered collector.
@@ -109,6 +149,8 @@ class Collectors:
                 raise RuntimeError(f"Collector '{name}' already registered")
             if exist != 'replace':
                 raise ValueError(f"Unknown exist mode: {exist!r}")
+        data_version = self._pin_data(collector, params, data_version)
+        if name in self.collectors:
             self.remove_collector(name)
 
         if path is None:
@@ -118,7 +160,7 @@ class Collectors:
                 )
             path = self.path / name
 
-        entity = CollectorEntity.of(name, collector, connector, path)
+        entity = CollectorEntity.of(name, collector, connector, path, data_version)
         obj = self._build(entity, params)
         self.collectors[name] = obj
         if self._store is not None:
@@ -129,9 +171,16 @@ class Collectors:
         return self.collectors.get(name)
 
     def remove_collector(self, name):
+        """Drop *name* — its definition, its ``hist`` rows and its ``path``
+        directory, which is the Collector's own storage."""
+        obj = self.collectors.pop(name, None)
         if self._store is not None:
             self._store.remove(name)
-        return self.collectors.pop(name, None)
+        if self.hist is not None:
+            self.hist.remove_hist(collector_name=name)
+        if obj is not None and obj.path is not None and obj.path.exists():
+            shutil.rmtree(obj.path)
+        return obj
 
     def names(self):
         return list(self.collectors)

@@ -18,6 +18,10 @@ inf = t.to_inferencer(
 nothing else — not the Trainer, not the Experimenter, not even a Pipeline, since
 only each node's `edges` is needed to wire them up at serve time.
 
+It still says where it came from: `inferencer.trainer_spec` holds the Trainer's
+name, the Pipeline version, the dataset name and version it was trained on, and the
+splitter — strings and plain values only, so the pickle carries no project with it.
+
 ## Saving and Loading
 
 The entire `Inferencer` — node specs, every split's processors, and the output filter — is serialized into a single file.

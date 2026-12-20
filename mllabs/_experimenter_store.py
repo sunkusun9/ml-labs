@@ -8,8 +8,8 @@ Experimenters exist is a different one, answered by
 
 Three kinds of state live here:
 
-- the meta row (data_key, title, and ``pipeline_version``, which is
-  provenance for the Pipeline copy — see below)
+- the meta row (the bound dataset's name and pinned version, title, and
+  ``pipeline_version``, which is provenance for the Pipeline copy — see below)
 - the splitters, as a pickle blob rather than columns: they are arbitrary
   sklearn objects and not ref-serializable
 - the Pipeline, written beside the db as ``pipeline.pkl`` rather than into it,
@@ -24,14 +24,15 @@ from ._common import load_pipeline, save_pipeline
 _SCHEMA_SQL = """
     CREATE TABLE IF NOT EXISTS experimenter (
         name             TEXT PRIMARY KEY,
-        data_key         TEXT,
+        data_name        TEXT,
+        data_version     INTEGER,
         title            TEXT,
         pipeline_version INTEGER,
         splitters        BLOB
     );
 """
 
-_COLUMNS = ('name', 'data_key', 'title', 'pipeline_version')
+_COLUMNS = ('name', 'data_name', 'data_version', 'title', 'pipeline_version')
 
 #: Basename of the Experimenter's own db, without the ``.db`` suffix.
 DB_NAME = '__exp'

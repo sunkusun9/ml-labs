@@ -2,28 +2,23 @@
 
 The components (PipelineBuilder, Experimenter, Trainer, Collectors, TrialStore)
 each take a path and know nothing about each other. A Project hands out those
-paths from one root, holds what is project-wide — the dataset, the pipeline,
+paths from one root, holds what is project-wide — the datasets, the pipeline,
 the Trial store — and keeps what it manages so the same name gives back the
 same object.
 
 Components still work standalone — a Project is a convenience over them, not a
-requirement. The dataset is the one thing they cannot restore alone, which is
-why it lives here.
+requirement.
 """
-import pickle
 import shutil
 from pathlib import Path
 
 from ._cache import DataCache
+from ._data_store import DataStore
 from ._data_wrapper import wrap
-from ._ext_data import ExtDataProvider
-from ._resolver import Resolver
 from ._trial import Trial
 from ._trial_store import TrialStore
 from ._project_store import ProjectStore
 from ._common import error_payload
-
-DATA_FILE = 'data.pkl'
 
 
 class Project:
@@ -34,12 +29,7 @@ class Project:
         {path}/
           project.db          ProjectStore — what this project manages
           trials.db           TrialStore (definitions + execution history)
-          data.pkl            the dataset everything here is built against
-          ext_data/           named external data (ExtDataProvider) — {name}.pkl each.
-                               aug_data lives here too now — register it under a
-                               name and pass '@ext:name' as aug_data= to
-                               add_experimenter/add_trainer; Project has no
-                               aug_data storage of its own
+          data/               DataStore — named, versioned datasets
           pipeline/           pipeline.db — the working copy, which is the
                                builder itself and never a version — plus
                                v{n}.pkl and v{n}_builder.pkl per published one
@@ -48,118 +38,86 @@ class Project:
           trainers/{name}/    Trainer (same, own NodeStore)
           inferencers/{name}/ saved Inferencers
 
-    Project holds what is project-wide — the dataset, the pipelines, the
+    Project holds what is project-wide — the datasets, the pipelines, the
     TrialStore, the shared cache — and keeps the components it hands out, so
     asking for the same name twice gives the same object rather than a second
     one over the same directory. Everything about an individual Experimenter or
-    Trainer — its splitters, the Pipeline it adopted, its node artifacts and
-    history, its Collectors — still belongs to its own directory, so it can be
-    reopened without a Project at all.
-
-    The dataset is the exception that makes the rest work: it is the one thing
-    they cannot restore from their own directories, so without it here every
-    question about the project needs the caller to bring a dataframe.
+    Trainer — its splitters, the Pipeline it adopted, the dataset name and
+    version it is bound to, its node artifacts and history, its Collectors —
+    still belongs to its own directory, so it can be reopened with nothing but
+    the :class:`~mllabs.DataStore` holding its data.
 
     There is no ``save()``. Each component writes through as it changes, and a
     second place to persist from would be a second source of truth.
 
     Args:
         path (str | Path): Project root. Created if missing.
-        data: Dataset for this project. Stored under ``data.pkl`` and handed to
-            every Experimenter/Trainer that does not override it.
         cache_maxsize (int): Stage-output cache size in bytes, shared by every
             Experimenter/Trainer in the project. Default 4 GB.
     """
 
-    def __init__(self, path, data=None, cache_maxsize=4 * 1024 ** 3):
+    def __init__(self, path, cache_maxsize=4 * 1024 ** 3):
         self.path = Path(path)
         self.cache_maxsize = cache_maxsize
         self.cache = DataCache(maxsize=cache_maxsize)
         self.path.mkdir(parents=True, exist_ok=True)
         self.trials = TrialStore(self.path)
         self.store = ProjectStore(self.path)
-        self.ext_data = ExtDataProvider(self.path / 'ext_data')
-        self.resolver = Resolver(ext_data=self.ext_data)
-        self._data = None
+        self.datasets = DataStore(self.path / 'data')
         self._pipeline = None
         self._experimenters = {}
         self._trainers = {}
         self._seed_base_version()
-        if data is not None:
-            self.set_data(data)
 
     # ------------------------------------------------------------------
     # data
     # ------------------------------------------------------------------
 
-    @property
-    def data(self):
-        """The project dataset, read from disk on first use (``None`` if unset)."""
-        if self._data is None:
-            self._data = self._read_data(DATA_FILE)
-        return self._data
+    def data_bindings(self):
+        """``{(kind, name): (dataset, version)}`` for every managed run and
+        every Collector of a managed Experimenter that reads a dataset.
 
-    def set_data(self, data):
-        """Replace this project's dataset, and reset whatever that invalidates.
-
-        Every Experimenter/Trainer this project manages reads the project's
-        own data (see :meth:`add_experimenter`/:meth:`add_trainer` — there is
-        no per-one override any more), so a changed dataset is a change they
-        have to answer to, the same way an adopted Pipeline version is:
-        compared against the data each one's own adopted Pipeline was built
-        against (:meth:`Pipeline.stale_nodes_for_data`), and whatever a
-        node's DataSource-origin edges would now resolve to differently is
-        reset right here, before the new data is written — the same
-        commit-point pattern as :meth:`Experimenter.set_pipeline` /
-        :meth:`Trainer.set_pipeline`, just triggered by the data changing
-        instead of the Pipeline.
-
-        Nothing to compare against on the very first call (or any call before
-        data was ever set): an unset dataset is not a prior definition to have
-        diverged from, so nothing is stale.
-
-        Every Experimenter/Trainer already held in memory is dropped from
-        this Project's registry afterwards, so the next access reopens it
-        against the new data — splits included — instead of going on with a
-        now-stale in-memory copy.
-
-        Args:
-            data: The new dataset.
+        *kind* is ``'experimenter'``, ``'trainer'`` or ``'collector'``; a
+        collector's *name* is ``(experimenter, collector)``. Read from meta and
+        definition rows, so nothing is opened and no data is loaded.
         """
-        old = self.data
-        if old is not None:
-            old_w, new_w = wrap(old), wrap(data)
-            for exp in self.experimenters.values():
-                stale = exp.pipeline.stale_nodes_for_data(old_w, new_w)
-                if stale:
-                    exp.reset_nodes(stale)
-            for trainer in self.trainers.values():
-                stale = trainer.pipeline.stale_nodes_for_data(old_w, new_w)
-                if stale:
-                    trainer.reset_nodes(stale)
-        self._data = data
-        self._write_data(DATA_FILE, data)
-        self._experimenters = {}
-        self._trainers = {}
+        from ._experimenter_store import ExperimenterStore
+        from ._trainer_store import TrainerStore
+        from .collector import Collectors
+        out = {}
+        for kind, names, path_of, store_cls in (
+                ('experimenter', self.list_experimenters(), self.exp_path, ExperimenterStore),
+                ('trainer', self.list_trainers(), self.trainer_path, TrainerStore)):
+            for name in names:
+                meta = store_cls(path_of(name)).fetch()
+                if meta is not None:
+                    out[(kind, name)] = (meta['data_name'], meta['data_version'])
+        for exp_name in self.list_experimenters():
+            bindings = Collectors.stored_data_bindings(self.exp_path(exp_name) / 'collectors')
+            for c_name, bound in bindings.items():
+                out[('collector', (exp_name, c_name))] = bound
+        return out
 
-    def _read_data(self, fname):
-        p = self.path / fname
-        if not p.exists():
-            return None
-        with open(p, 'rb') as f:
-            return pickle.load(f)
+    def remove_data_version(self, name, version):
+        """Delete one version of dataset *name*.
 
-    def _write_data(self, fname, data):
-        with open(self.path / fname, 'wb') as f:
-            pickle.dump(data, f)
+        Refused for the latest (see :meth:`DataStore.remove_version`) and for
+        any version an Experimenter/Trainer this project manages is bound to
+        — removing it would leave that run unable to reopen.
 
-    def _resolve_data(self):
-        if self.data is None:
+        Raises:
+            ValueError: If the version is the latest, or is bound.
+            KeyError: If there is no such version.
+        """
+        users = [f'{kind} {run!r}'
+                 for (kind, run), bound in self.data_bindings().items()
+                 if bound == (name, version)]
+        if users:
             raise ValueError(
-                'This project has no data. Set it once with '
-                'Project(path, data=...) / project.set_data(...).'
+                f"Version {version} of dataset {name!r} is bound by "
+                f"{', '.join(users)}"
             )
-        return self.data
+        self.datasets.remove_version(name, version)
 
     # ------------------------------------------------------------------
     # paths
@@ -205,13 +163,12 @@ class Project:
     def experimenters(self):
         """This project's Experimenters, by name.
 
-        The objects, opened on demand — which needs the project's data, that
-        being the one thing an Experimenter cannot read back from its own
-        directory. :meth:`list_experimenters` answers the cheaper question of
-        which names this project manages.
+        The objects, opened on demand — each reads its own pinned dataset
+        version from :attr:`datasets`. :meth:`list_experimenters` answers the
+        cheaper question of which names this project manages.
 
         Only names not already held are opened, so one added through
-        :meth:`add_experimenter` comes back as the very object that call
+        :meth:`set_experimenter` comes back as the very object that call
         returned. Two live Experimenters over one directory would each hold
         their own Collectors and node caches, and a change through one would be
         invisible to the other.
@@ -230,72 +187,113 @@ class Project:
                 held[name] = open_one(name)
         return held
 
-    def add_experimenter(self, name, pipeline_version=None,
-                         aug_data=None, **kwargs):
-        """Add a new Experimenter named *name*, under ``{project}/exp/{name}``.
+    def set_experimenter(self, name, data, data_version=None, pipeline_version=None,
+                         exist='error', **kwargs):
+        """Get-or-create the Experimenter named *name*, under ``{project}/exp/{name}``.
 
-        An addition, so a taken name raises rather than being written over.
         Constructing an Experimenter splits the data afresh and resets its
-        provenance, which over an existing one is damage rather than a reopen;
-        reach for that one through :attr:`experimenters`.
+        provenance, which over an existing one is damage rather than a
+        reopen — so that only happens when *exist* asks for it.
 
         Its name is its identity: it is both the directory and the key used in
         :class:`~mllabs.TrialStore` history.
 
-        Always trains against this project's own data — there is no
-        per-Experimenter override any more. That is what lets :meth:`set_data`
-        answer "what does changing the data invalidate" for every Experimenter
-        this project manages, rather than only some of them.
-
         Args:
             name (str): Experimenter name.
+            data (str): Dataset name in :attr:`datasets` it runs on — fixed
+                for its life.
+            data_version (int, optional): Version to pin. Omitted, the latest.
             pipeline_version (int, optional): Version for it to adopt.
                 Omitted, it adopts the published one — version 0, the empty
                 Pipeline, until something has been built. Adopting an
                 unpublished edit is a separate act: build it first.
-            aug_data: External data appended at DataSource level to inner
-                train splits — a live dataset, or an ``'@ext:name'`` string
-                resolved against ``self.ext_data`` (register it there first).
-                No project-level default any more: omitted, there is none.
+            exist (str): What to do if *name* is already taken (managed by
+                this project, or the directory is otherwise occupied).
+                ``'error'`` (default) raises, matching the old add-only
+                behavior. ``'skip'`` returns the existing Experimenter
+                unexamined — same as :attr:`experimenters`\\ ``[name]``, just
+                inline. ``'replace'`` drops it (:meth:`remove_experimenter`,
+                or the bare directory if this project never indexed it) and
+                builds fresh, unconditionally — there is no ``'diff'`` mode,
+                because splits/provenance are too costly to recompute just to
+                find out nothing changed.
             **kwargs: Passed to :class:`~mllabs.Experimenter` (``sp``, ``sp_v``,
-                ``splitter_params``, ``title``, ``data_key``, ...).
+                ``splitter_params``, ``title``, ...).
 
         Raises:
-            ValueError: If this project already manages *name*, or something
-                else already occupies its directory.
+            ValueError: If *exist* is ``'error'`` (the default) and this
+                project already manages *name*, or something else already
+                occupies its directory; or if *exist* is ``'skip'`` and the
+                directory is occupied but not managed by this project
+                (there is no "existing" object to hand back); or if *exist*
+                is none of ``'error'``/``'skip'``/``'replace'``.
         """
         from ._experimenter import Experimenter
         from ._experimenter_store import ExperimenterStore
-        self._require_free('Experimenter', name, self.list_experimenters(),
-                           'exp', ExperimenterStore.stored_at, 'experimenters')
+        managed = self.list_experimenters()
+        path = self.path / 'exp' / name
+        if name in managed or ExperimenterStore.stored_at(path):
+            if exist == 'error':
+                self._require_free('Experimenter', name, managed, 'exp',
+                                   ExperimenterStore.stored_at, 'experimenters')
+            elif exist == 'skip':
+                if name in managed:
+                    return self.experimenters[name]
+                raise ValueError(
+                    f"Experimenter {name!r} is not in this project, but {path} "
+                    f"already holds one. Remove it first, or use exist='replace'."
+                )
+            elif exist == 'replace':
+                if name in managed:
+                    self.remove_experimenter(name)
+                else:
+                    shutil.rmtree(path)
+            else:
+                raise ValueError(f'Unknown exist mode: {exist!r}')
         exp = Experimenter(
-            self.exp_path(name), name, self._resolve_data(),
-            aug_data=aug_data,
-            cache=self.cache, trial_store=self.trials, resolver=self.resolver, **kwargs,
+            self.exp_path(name), name, self.datasets, data, data_version=data_version,
+            cache=self.cache, trial_store=self.trials, **kwargs,
         )
         exp.set_pipeline(self.load_pipeline(pipeline_version))
         self.store.register_experimenter(name)
         self._experimenters[name] = exp
         return exp
 
-    def add_trainer(self, name, pipeline_version=None, aug_data=None, **kwargs):
-        """Add a new Trainer named *name*, under ``{project}/trainers/{name}``.
+    def set_trainer(self, name, data, data_version=None, pipeline_version=None,
+                    exist='error', **kwargs):
+        """Get-or-create the Trainer named *name*, under ``{project}/trainers/{name}``.
 
-        Same shape as :meth:`add_experimenter`, and the same rules: a taken
-        name raises, and it always trains against this project's own data —
-        no per-Trainer override. *pipeline_version* defaults the same way
-        too — the latest published version. Any published version is
+        Same shape as :meth:`set_experimenter`, and the same rules for
+        *data*/*data_version* and *exist* — *pipeline_version* defaults the
+        same way too — the latest published version. Any published version is
         adoptable, and this never hands over a draft, which is the one thing
         ``set_pipeline`` refuses.
         """
         from ._trainer import Trainer
         from ._trainer_store import TrainerStore
-        self._require_free('Trainer', name, self.list_trainers(),
-                           'trainers', TrainerStore.stored_at, 'trainers')
+        managed = self.list_trainers()
+        path = self.path / 'trainers' / name
+        if name in managed or TrainerStore.stored_at(path):
+            if exist == 'error':
+                self._require_free('Trainer', name, managed, 'trainers',
+                                   TrainerStore.stored_at, 'trainers')
+            elif exist == 'skip':
+                if name in managed:
+                    return self.trainers[name]
+                raise ValueError(
+                    f"Trainer {name!r} is not in this project, but {path} "
+                    f"already holds one. Remove it first, or use exist='replace'."
+                )
+            elif exist == 'replace':
+                if name in managed:
+                    self.remove_trainer(name)
+                else:
+                    shutil.rmtree(path)
+            else:
+                raise ValueError(f'Unknown exist mode: {exist!r}')
         trainer = Trainer(
-            self.trainer_path(name), name, self._resolve_data(),
-            aug_data=aug_data,
-            cache=self.cache, resolver=self.resolver, **kwargs,
+            self.trainer_path(name), name, self.datasets, data, data_version=data_version,
+            cache=self.cache, **kwargs,
         )
         trainer.set_pipeline(self.load_pipeline(pipeline_version))
         self.store.register_trainer(name)
@@ -364,22 +362,17 @@ class Project:
             shutil.rmtree(path)
 
     def _open_experimenter(self, name):
-        # aug_data is never persisted (Experimenter/Trainer docstrings), and
-        # Project keeps no project-level default any more — a reopened
-        # Experimenter simply has none unless the caller goes around this
-        # property and calls Experimenter.load_experimenter(..., aug_data=)
-        # directly.
         from ._experimenter import Experimenter
         return Experimenter.load_experimenter(
-            self.exp_path(name), self._resolve_data(),
-            cache=self.cache, trial_store=self.trials, resolver=self.resolver,
+            self.exp_path(name), self.datasets,
+            cache=self.cache, trial_store=self.trials,
         )
 
     def _open_trainer(self, name):
         from ._trainer import Trainer
         return Trainer.load_trainer(
-            self.trainer_path(name), self._resolve_data(),
-            cache=self.cache, resolver=self.resolver,
+            self.trainer_path(name), self.datasets,
+            cache=self.cache,
         )
 
     def set_trial(self, trial):
@@ -554,6 +547,7 @@ class Project:
              'outer_idx': r['outer_idx'],
              'inner_idx': r['inner_idx'],
              'pipeline_version': r['pipeline_version'],
+             'data_version': r['data_version'],
              **error_payload(r['info'])}
             for r in self.trials.get_hist(experimenter=experimenter, status='error')
         ]
@@ -589,7 +583,7 @@ class Project:
         return pending
 
     def set_collector(self, experimenter, name, collector, connector, path=None,
-                      params=None, exist='skip'):
+                      params=None, data_version=None, exist='skip'):
         """Register a Collector on *experimenter*'s own registry.
 
         A thin proxy, not ownership — Project holds no Collector registry of
@@ -602,7 +596,7 @@ class Project:
 
         Args:
             experimenter (str): Name of the Experimenter to register it on.
-            name, collector, connector, path, params, exist: Passed straight
+            name, collector, connector, path, params, data_version, exist: Passed straight
                 to ``Collectors.set_collector`` — see there for what each
                 means and what gets validated.
 
@@ -614,7 +608,127 @@ class Project:
                 *experimenter*.
         """
         return self.experimenters[experimenter].collectors.set_collector(
-            name, collector, connector, path=path, params=params, exist=exist)
+            name, collector, connector, path=path, params=params,
+            data_version=data_version, exist=exist)
+
+    def get_collector(self, experimenter, name):
+        """Read back a Collector already registered on *experimenter*.
+
+        Same proxy relationship as :meth:`set_collector` — Project holds no
+        Collector registry of its own, this just saves the two-hop reach
+        through ``project.experimenters[experimenter].collectors`` for the
+        common case of fetching one by name.
+
+        Args:
+            experimenter (str): Name of the Experimenter whose registry to
+                read.
+            name (str): Collector name.
+
+        Returns:
+            Collector | None: The collector, or ``None`` if no such name is
+            registered there.
+
+        Raises:
+            KeyError: If this project manages no Experimenter named
+                *experimenter*.
+        """
+        return self.experimenters[experimenter].collectors.get_collector(name)
+
+    def get_collect_hist(self, experimenter, collector_name=None, node_name=None,
+                         status=None, pipeline_version=None, data_version=None):
+        """Collection history rows for *experimenter*, whichever filters are given.
+
+        Same proxy relationship as :meth:`get_collector` — saves the reach
+        through ``project.experimenters[experimenter].collectors.hist`` for
+        the common case of reading one Experimenter's ``CollectHist``.
+        Unlike :meth:`collect_errors`, this does not fan out across every
+        Experimenter or add one back in: it hands back exactly what
+        ``CollectHist.get_hist`` would, for the one named.
+
+        Args:
+            experimenter (str): Name of the Experimenter whose collect
+                history to read.
+            collector_name, node_name, status, pipeline_version, data_version: Passed
+                straight to ``CollectHist.get_hist`` — see there for what
+                each filters on.
+
+        Returns:
+            list[dict]: Matching rows, in ``CollectHist.get_hist``'s order.
+
+        Raises:
+            KeyError: If this project manages no Experimenter named
+                *experimenter*.
+        """
+        return self.experimenters[experimenter].collectors.hist.get_hist(
+            collector_name=collector_name, node_name=node_name,
+            status=status, pipeline_version=pipeline_version, data_version=data_version)
+
+    def build(self, experimenter, nodes=None, rebuild=False, n_jobs=1,
+             gpu_id_list=None, logger=None, os_log=True):
+        """Build Stage nodes on *experimenter*. A thin proxy to
+        ``Experimenter.build`` — see there for what each argument means.
+
+        Saves the reach through ``project.experimenters[experimenter]`` for
+        the common case of driving one Experimenter's build from the
+        project, the same way :meth:`set_collector` does for its registry.
+
+        Args:
+            os_log (bool): Wrap the call in ``Experimenter.os_log()`` so
+                native library chatter (TensorFlow, LightGBM, CatBoost,
+                cuDNN/XLA — anything writing straight to fd 1/2) is captured
+                to ``{exp_path}/__worker_logs/`` instead of interleaving with
+                the console. Default ``True`` — a driver call like this one
+                is exactly where that noise shows up uninvited; pass
+                ``False`` to skip it, or reach ``Experimenter.os_log()``
+                directly for a custom ``log_path`` or to span several calls
+                under one capture.
+
+        Raises:
+            KeyError: If this project manages no Experimenter named
+                *experimenter*.
+            RuntimeError: If *experimenter* already has OS log capture open
+                (e.g. this call is nested inside the caller's own
+                ``with e.os_log():``) — the same guard ``open_os_log`` always
+                enforces, just surfaced through the proxy.
+        """
+        e = self.experimenters[experimenter]
+        if os_log:
+            with e.os_log():
+                return e.build(nodes=nodes, rebuild=rebuild, n_jobs=n_jobs,
+                               gpu_id_list=gpu_id_list, logger=logger)
+        return e.build(nodes=nodes, rebuild=rebuild, n_jobs=n_jobs,
+                       gpu_id_list=gpu_id_list, logger=logger)
+
+    def exp(self, experimenter, trials, collectors=None, n_jobs=1,
+           gpu_id_list=None, logger=None, os_log=True):
+        """Run *trials* on *experimenter*. A thin proxy to
+        ``Experimenter.exp`` — see there for what each argument means.
+
+        Saves the reach through ``project.experimenters[experimenter]`` for
+        the common case of driving one Experimenter's run from the project,
+        the same way :meth:`set_collector` does for its registry.
+
+        Args:
+            os_log (bool): Same as :meth:`build`'s — wraps the call in
+                ``Experimenter.os_log()`` so native chatter from a Trial's
+                processor goes to a log file instead of the console. Default
+                ``True``.
+
+        Raises:
+            KeyError: If this project manages no Experimenter named
+                *experimenter*, or if a name in *trials* is not registered
+                in :attr:`trials`.
+            RuntimeError: If *experimenter* has no ``trial_store`` (only
+                possible for one opened outside this project's registry), or
+                if it already has OS log capture open — see :meth:`build`.
+        """
+        e = self.experimenters[experimenter]
+        if os_log:
+            with e.os_log():
+                return e.exp(trials, collectors=collectors, n_jobs=n_jobs,
+                            gpu_id_list=gpu_id_list, logger=logger)
+        return e.exp(trials, collectors=collectors, n_jobs=n_jobs,
+                     gpu_id_list=gpu_id_list, logger=logger)
 
     def collect_errors(self, experimenter=None, collectors=None):
         """Collection failures across the project, one dict each.
@@ -663,7 +777,7 @@ class Project:
         return {name: self.experimenters[name].uncollected_trials(collectors)
                 for name in self._experimenter_names(experimenter)}
 
-    def stale_nodes(self, pipeline=None, experimenter=None, trainer=None, data=None):
+    def stale_nodes(self, pipeline=None, experimenter=None, trainer=None):
         """What adopting a definition would cost, before adopting — both sides.
 
         Delegates to ``Experimenter.stale_nodes`` and ``Trainer.stale_nodes``,
@@ -684,7 +798,7 @@ class Project:
 
         Defaults to the working copy as a :meth:`PipelineBuilder.draft`, which
         is a snapshot and not a publication. Asking what an edit would cost must
-        not be what commits the edit: ``add_experimenter`` / ``add_trainer``
+        not be what commits the edit: ``set_experimenter`` / ``set_trainer``
         adopt the latest version by default, so a mere preview would change what
         the next call adopts.
 
@@ -699,13 +813,6 @@ class Project:
                 published definition each Experimenter is.
             experimenter (str, optional): Ask only this Experimenter.
             trainer (str, optional): Ask only this Trainer.
-            data (optional): Candidate dataset, previewed the same way
-                :meth:`set_data` would apply it — against each
-                Experimenter's/Trainer's own adopted Pipeline
-                (:meth:`Pipeline.stale_nodes_for_data`, compared to its
-                current ``.data``) and unioned with whatever *pipeline*
-                already stales. ``None`` (the default) previews no data
-                change, matching the behavior before this argument existed.
 
         Naming either narrows to exactly what was named: with neither given
         every Experimenter and Trainer answers, with one given the other side
@@ -723,18 +830,10 @@ class Project:
                      else ([] if named else self.list_experimenters()))
         trainer_names = ([trainer] if trainer is not None
                          else ([] if named else self.list_trainers()))
-        new_data = wrap(data) if data is not None else None
-
-        def _stale(run):
-            stale = set(run.stale_nodes(pipeline))
-            if new_data is not None:
-                stale |= run.pipeline.stale_nodes_for_data(wrap(run.data), new_data)
-            return sorted(stale)
-
         return {
-            'experimenters': {name: _stale(self.experimenters[name])
+            'experimenters': {name: self.experimenters[name].stale_nodes(pipeline)
                               for name in exp_names},
-            'trainers': {name: _stale(self.trainers[name])
+            'trainers': {name: self.trainers[name].stale_nodes(pipeline)
                          for name in trainer_names},
         }
 
@@ -775,6 +874,39 @@ class Project:
         self.trials.remove_hist(trial_name=name)
         for exp in self.experimenters.values():
             exp.remove_trial_result(name)
+
+    def remove_error_trials(self, experimenter=None):
+        """Find every Trial with an errored fold and remove it entirely.
+
+        Finds names the same way :meth:`error_trials` does — an errored fold
+        under *experimenter*, or anywhere if unset — then drops each one
+        through :meth:`remove_trial`, which always reaches every Experimenter
+        that ran it, not just the one *experimenter* narrowed the search to.
+        Only the search is scoped, not the removal: :meth:`remove_trial`
+        already refuses a subset (leaving one Experimenter out would leave
+        results behind for a Trial the project no longer defines), and this
+        does not reopen that decision.
+
+        A Trial with an errored fold under one Experimenter but a successful
+        one under another is removed all the same — this asks "did this ever
+        error anywhere in scope", not "did this only ever error".
+
+        Args:
+            experimenter (str, optional): Only search this Experimenter's
+                history for errors. ``None`` searches every one's.
+
+        Returns:
+            list[str]: Names removed, alphabetical (the order
+            ``TrialStore.get_hist`` returns them in). Empty when nothing
+            errored.
+        """
+        names = dict.fromkeys(
+            r['trial_name']
+            for r in self.trials.get_hist(experimenter=experimenter, status='error')
+        )
+        for name in names:
+            self.remove_trial(name)
+        return list(names)
 
     # ------------------------------------------------------------------
     # pipeline versions
@@ -875,6 +1007,28 @@ class Project:
             trainer.set_pipeline(pipeline)
         return report
 
+    def update_data(self, experimenters=True, trainers=False, dry_run=False):
+        selected = {
+            'experimenters': self.experimenters if experimenters else {},
+            'trainers': self.trainers if trainers else {},
+        }
+        report = {kind: {} for kind in selected}
+        moves = []
+        for kind, runs in selected.items():
+            for name, run in runs.items():
+                latest = self.datasets.latest(run.data_name)
+                if latest == run.data_version:
+                    continue
+                run.pipeline.check_data_compatibility(
+                    wrap(self.datasets.get(run.data_name, latest)))
+                report[kind][name] = {'from': run.data_version, 'to': latest,
+                                      **run.data_stale(latest)}
+                moves.append((run, latest))
+        if not dry_run:
+            for run, latest in moves:
+                run.rebind_data(latest)
+        return report
+
     def _seed_base_version(self):
         """Publish the empty Pipeline as version 0, once, at creation.
 
@@ -907,8 +1061,8 @@ class Project:
     def remove_pipeline_version(self, version):
         """Delete a published version. Not the latest one.
 
-        The latest is what :meth:`load_pipeline` and ``add_experimenter`` /
-        ``add_trainer`` resolve to when given no number, so removing it would
+        The latest is what :meth:`load_pipeline` and ``set_experimenter`` /
+        ``set_trainer`` resolve to when given no number, so removing it would
         move that pointer silently. Any older one goes freely: nothing that ran
         against it breaks, since every Experimenter and Trainer holds its own
         Pipeline copy. What is lost is what their provenance points at.

@@ -9,9 +9,8 @@ from sklearn.model_selection import ShuffleSplit, KFold
 from mllabs._experimenter import Experimenter
 from mllabs._trainer import Trainer
 from mllabs._pipeline import PipelineBuilder
-from mllabs import Trial, TrialStore, Predictor
+from mllabs import Trial, TrialStore, Predictor, DataStore
 from mllabs._cache import DataCache
-from mllabs._data_wrapper import wrap
 from mllabs._logger import ProgressSessionLogger
 
 
@@ -33,6 +32,12 @@ class RecordingLogger(ProgressSessionLogger):
 
 def _const_metric(y, p):
     return 0.5
+
+
+def _ds(tmp_path, data):
+    ds = DataStore(tmp_path / 'ds')
+    ds.set('train', data)
+    return ds
 
 
 @pytest.fixture
@@ -60,7 +65,7 @@ def pipeline(tmp_path):
 def exp(tmp_path, sample_data, pipeline, trial_store):
     e = Experimenter(
         name='e1',
-        data=sample_data,
+        datastore=_ds(tmp_path, sample_data), data='train',
         path=tmp_path / 'exp',
         sp=ShuffleSplit(n_splits=2, test_size=0.2, random_state=42),
         trial_store=trial_store,
@@ -408,7 +413,7 @@ class TestErrorKeyShape:
         """Two outer folds x two inner folds — the layout the collapse lost."""
         e = Experimenter(
             name='e_inner',
-            data=sample_data,
+            datastore=_ds(tmp_path, sample_data), data='train',
             path=tmp_path / 'exp_inner',
             sp=ShuffleSplit(n_splits=2, test_size=0.2, random_state=42),
             sp_v=KFold(n_splits=2),
@@ -460,7 +465,8 @@ class TestTrainerMulti:
     def test_train_node_and_predictor_with_n_jobs(self, pipeline, sample_data, tmp_path):
         _setup_full(pipeline)
         t = Trainer(
-            name='t1', data=wrap(sample_data), path=tmp_path / 'trainer',
+            name='t1', datastore=_ds(tmp_path, sample_data), data='train',
+            path=tmp_path / 'trainer',
             splitter=KFold(n_splits=2, shuffle=True, random_state=42),
             splitter_params={}, cache=DataCache(),
         )

@@ -160,18 +160,20 @@ class TrialHistTracker(ExecuteTracker):
             which is what a registry with no path (memory-only) leaves.
     """
 
-    def __init__(self, tracker, store, experimenter, pipeline_version, collect_hist=None):
+    def __init__(self, tracker, store, experimenter, pipeline_version, collect_hist=None,
+                 data_version=None):
         super().__init__(tracker.total, len(tracker.workers))
         self._tracker = tracker
         self._store = store
         self._experimenter = experimenter
         self._pipeline_version = pipeline_version
+        self._data_version = data_version
         self._collect_hist = collect_hist
 
     def _record(self, node_name, outer_idx, inner_idx, status, info=None):
         self._store.record(
             node_name, self._experimenter, outer_idx, inner_idx,
-            pipeline_version=self._pipeline_version,
+            pipeline_version=self._pipeline_version, data_version=self._data_version,
             status=status, info=_info_without_status(info),
         )
 
@@ -204,6 +206,7 @@ class TrialHistTracker(ExecuteTracker):
                 self._collect_hist.record(
                     outcome['collector'], node_name, outer_idx, inner_idx,
                     pipeline_version=self._pipeline_version,
+                    data_version=self._data_version,
                     status=outcome['status'], elapsed=outcome.get('elapsed'),
                     info=outcome.get('info'),
                 )
@@ -236,16 +239,17 @@ class NodeInfoTracker(ExecuteTracker):
         pipeline_version (int, optional): Its ``pipeline_version``.
     """
 
-    def __init__(self, tracker, store, pipeline_version=None):
+    def __init__(self, tracker, store, pipeline_version=None, data_version=None):
         super().__init__(tracker.total, len(tracker.workers))
         self._tracker = tracker
         self._store = store
         self._pipeline_version = pipeline_version
+        self._data_version = data_version
 
     def _record(self, node_name, outer_idx, inner_idx, status, info=None):
         self._store.record(
             node_name, outer_idx, inner_idx,
-            pipeline_version=self._pipeline_version,
+            pipeline_version=self._pipeline_version, data_version=self._data_version,
             status=status, info=_info_without_status(info),
         )
 

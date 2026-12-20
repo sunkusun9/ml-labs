@@ -11,7 +11,8 @@ _SCHEMA_SQL = """
         collector TEXT NOT NULL,
         connector TEXT,
         params    TEXT,
-        path      TEXT
+        path      TEXT,
+        data_version INTEGER
     );
 """
 
@@ -53,16 +54,17 @@ def _validate_connector(connector, where):
 
 
 class CollectorEntity:
-    __slots__ = ('name', 'collector', 'connector', 'path')
+    __slots__ = ('name', 'collector', 'connector', 'path', 'data_version')
 
-    def __init__(self, name, collector, connector=None, path=None):
+    def __init__(self, name, collector, connector=None, path=None, data_version=None):
         self.name = name
         self.collector = collector
         self.connector = connector
         self.path = path
+        self.data_version = data_version
 
     @classmethod
-    def of(cls, name, collector, connector, path):
+    def of(cls, name, collector, connector, path, data_version=None):
         """*collector*/*connector* are already validated spec values by the
         time this is called (see ``Collectors.set_collector``) — this just
         assembles them, no conversion left to do."""
@@ -71,6 +73,7 @@ class CollectorEntity:
             collector=collector,
             connector=connector,
             path=str(path) if path is not None else None,
+            data_version=data_version,
         )
 
     def __eq__(self, other):
@@ -79,7 +82,8 @@ class CollectorEntity:
 
     def __repr__(self):
         return (f"<CollectorEntity {self.name!r} collector={self.collector!r} "
-                f"connector={self.connector!r} path={self.path!r}>")
+                f"connector={self.connector!r} path={self.path!r} "
+                f"data_version={self.data_version!r}>")
 
 
 class CollectorStore:
@@ -87,17 +91,13 @@ class CollectorStore:
 
     Reads and writes ``CollectorEntity``/params, nothing more. Turning those
     back into a live Collector instance is ``Collectors``' job (see
-    ``_registry.py``'s ``_build``, using an injected ``Resolver``) — this
-    class never imports or instantiates anything itself.
+    ``_registry.py``'s ``_build``) — this class never imports or instantiates
+    anything itself.
 
     ``params`` is a ``TEXT`` column (``serialize_to_json``/``deserialize_from_json``),
     same shape as ``connector`` and the same mechanism ``PipelineBuilder``
-    uses for node/group params — not the separate pickle file it used to be.
-    That was only ever needed because a live object (``ProcessCollector``'s
-    ``ext_data``, say) could slip through unvalidated; ``Collectors.set_collector``
-    now rejects one with ``_validate_params`` the same way ``PipelineBuilder``
-    does, and an ``'@ext:name'`` string (see ``Resolver``) is how that data
-    gets in instead.
+    uses for node/group params. A dataset a Collector reads is named in its
+    params (plain string) and pinned by ``data_version`` here.
     """
 
     def __init__(self, path, name='collectors'):
@@ -110,10 +110,11 @@ class CollectorStore:
     def register(self, entity, params=None):
         with sqlite3.connect(str(self.db_path)) as conn:
             conn.execute(
-                "INSERT OR REPLACE INTO collectors (name, collector, connector, params, path) "
-                "VALUES (?, ?, ?, ?, ?)",
+                "INSERT OR REPLACE INTO collectors "
+                "(name, collector, connector, params, path, data_version) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
                 (entity.name, entity.collector, json.dumps(entity.connector),
-                 serialize_to_json(params or {}), entity.path),
+                 serialize_to_json(params or {}), entity.path, entity.data_version),
             )
 
     def remove(self, name):
@@ -156,6 +157,7 @@ class CollectorStore:
             collector=row['collector'],
             connector=json.loads(row['connector']) if row['connector'] else None,
             path=row['path'],
+            data_version=row['data_version'],
         )
 
     def __repr__(self):

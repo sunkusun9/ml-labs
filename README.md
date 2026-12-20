@@ -60,15 +60,15 @@ init ──→ built
 from mllabs import Project, Trial, Connector
 
 project = Project('exp')
+project.datasets.set('train', df)
 
-p = project.pipeline_builder('main')
+p = project.pipeline
 p.set_datasource({'age': 'numerical', 'income': 'numerical', 'target': 'binary'},
                  targets=['target'])
 p.set_node('scale', processor='sklearn.preprocessing.StandardScaler',
            method='fit_transform', edges={'X': '{age, income}'})
 
-e = project.experimenter('cv', df, pipeline_name='main',
-                         pipeline_version=project.build_pipeline(p).version)
+e = project.set_experimenter('cv', 'train', pipeline_version=p.build().version)
 e.build()
 
 collectors = e.collectors

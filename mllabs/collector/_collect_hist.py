@@ -1,7 +1,8 @@
 import json
 import sqlite3
-from datetime import datetime, timezone
 from pathlib import Path
+
+from .._common import utc_now
 
 _SCHEMA_SQL = """
     CREATE TABLE IF NOT EXISTS collect_hist (
@@ -10,6 +11,7 @@ _SCHEMA_SQL = """
         outer_idx        INTEGER NOT NULL,
         inner_idx        INTEGER NOT NULL,
         pipeline_version INTEGER,
+        data_version     INTEGER,
         status           TEXT,
         collect_date     TEXT,
         elapsed          REAL,
@@ -19,10 +21,6 @@ _SCHEMA_SQL = """
 """
 
 _KEY_COLUMNS = ('collector_name', 'node_name', 'outer_idx', 'inner_idx')
-
-
-def utc_now():
-    return datetime.now(timezone.utc).isoformat(timespec='seconds')
 
 
 class CollectHist:
@@ -48,15 +46,15 @@ class CollectHist:
 
     def record(self, collector_name, node_name, outer_idx, inner_idx,
                pipeline_version=None, status=None, collect_date=None,
-               elapsed=None, info=None):
+               elapsed=None, info=None, data_version=None):
         with sqlite3.connect(str(self.db_path)) as conn:
             conn.execute(
                 "INSERT OR REPLACE INTO collect_hist "
                 "(collector_name, node_name, outer_idx, inner_idx, "
-                "pipeline_version, status, collect_date, elapsed, info) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "pipeline_version, data_version, status, collect_date, elapsed, info) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (collector_name, node_name, outer_idx, inner_idx,
-                 pipeline_version, status, collect_date or utc_now(), elapsed,
+                 pipeline_version, data_version, status, collect_date or utc_now(), elapsed,
                  json.dumps(info) if info is not None else None),
             )
 
@@ -65,12 +63,13 @@ class CollectHist:
             self.record(**row)
 
     def get_hist(self, collector_name=None, node_name=None,
-                 status=None, pipeline_version=None):
+                 status=None, pipeline_version=None, data_version=None):
         where, params = [], []
         for column, value in (('collector_name', collector_name),
                               ('node_name', node_name),
                               ('status', status),
-                              ('pipeline_version', pipeline_version)):
+                              ('pipeline_version', pipeline_version),
+                              ('data_version', data_version)):
             if value is not None:
                 where.append(f"{column} = ?")
                 params.append(value)

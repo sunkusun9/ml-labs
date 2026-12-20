@@ -25,7 +25,7 @@ class TransformProcessor():
     def __init__(self, name, transformer, adapter = None, params = {}):
         """*transformer* and *params* arrive already resolved — a live class
         and plain-data-or-live-object params — the caller's job now
-        (``_executor._process`` via ``Resolver``, e.g.), not this
+        (``_executor._process``, e.g.), not this
         constructor's. *adapter* is the one exception: ``resolve_node_adapter``
         stays here because its ``adapter=None`` default-lookup is genuine
         work (picks an adapter from *transformer*'s class name), not a
