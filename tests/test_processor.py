@@ -1124,3 +1124,20 @@ class TestCrossFitTransformer:
         oof = cft.fit_transform(X, y)
         assert cft.estimator_.sample_weight_ is None
         assert (oof.iloc[:, 0] == -1.0).all()
+
+
+@pytest.mark.xfail(strict=True, reason="#154 section 7.2: categories re-inferred per transform")
+class TestCategoryCodesStable:
+    """A value must get the same category code at transform as at fit —
+    models that read pandas/polars categoricals by code otherwise see a
+    different category for the same value."""
+
+    def test_cat_converter_pandas(self):
+        from mllabs.processor import CatConverter
+        train = pd.DataFrame({'c': ['a', 'b', 'c']})
+        test = pd.DataFrame({'c': ['c', 'c']})
+        cc = CatConverter().fit(train)
+        fit_cats = list(cc.transform(train)['c'].cat.categories)
+        out = cc.transform(test)['c']
+        assert list(out.cat.categories) == fit_cats
+        assert list(out.cat.codes) == [2, 2]

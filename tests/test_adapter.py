@@ -206,3 +206,53 @@ class TestNNAdapterEvalWeight:
         valid_data = {'X': pd.DataFrame({'a': [4, 5, 6]}), 'y': pd.Series([1, 0, 1])}
         fit_params = adapter.get_fit_params(train_data, valid_data, params={})
         assert 'eval_sample_weight' not in fit_params
+
+
+def _diverging_split(seed=0, n=400):
+    """Train is learnable; valid's target is independent noise, so valid loss
+    is best within the first few rounds while train loss keeps falling."""
+    rng = np.random.default_rng(seed)
+    X = pd.DataFrame(rng.normal(size=(n, 5)), columns=list('abcde'))
+    y = pd.Series(X['a'] * 3 + X['b'] + rng.normal(scale=0.1, size=n))
+    Xv = pd.DataFrame(rng.normal(size=(n, 5)), columns=list('abcde'))
+    yv = pd.Series(rng.normal(size=n))
+    return {'X': X, 'y': y}, {'X': Xv, 'y': yv}
+
+
+class TestEarlyStoppingWatchesValid:
+    """With the default eval_mode='both', eval_set is [train, valid]. Early
+    stopping must judge on valid — judged on train it never stops and the
+    best iteration is simply the last one."""
+
+    N_ROUNDS = 300
+
+    def test_xgboost(self):
+        pytest.importorskip('xgboost', reason='xgboost not installed')
+        from xgboost import XGBRegressor
+        from mllabs.adapter._xgboost import XGBoostAdapter
+        train, valid = _diverging_split()
+        fit_params = XGBoostAdapter(eval_mode='both', verbose=0).get_fit_params(train, valid, params={})
+        model = XGBRegressor(n_estimators=self.N_ROUNDS, early_stopping_rounds=10)
+        model.fit(**fit_params)
+        assert model.best_iteration < self.N_ROUNDS // 2
+
+    def test_lightgbm(self):
+        lgb = pytest.importorskip('lightgbm', reason='lightgbm not installed')
+        from mllabs.adapter._lightgbm import LightGBMAdapter
+        train, valid = _diverging_split()
+        fit_params = LightGBMAdapter(eval_mode='both', verbose=0).get_fit_params(train, valid, params={})
+        fit_params['callbacks'] = list(fit_params.get('callbacks') or []) + [
+            lgb.early_stopping(10, verbose=False)]
+        model = lgb.LGBMRegressor(n_estimators=self.N_ROUNDS, verbose=-1)
+        model.fit(**fit_params)
+        assert model.best_iteration_ < self.N_ROUNDS // 2
+
+    def test_catboost(self):
+        pytest.importorskip('catboost', reason='catboost not installed')
+        from catboost import CatBoostRegressor
+        from mllabs.adapter._catboost import CatBoostAdapter
+        train, valid = _diverging_split()
+        fit_params = CatBoostAdapter(eval_mode='both', verbose=0).get_fit_params(train, valid, params={})
+        model = CatBoostRegressor(iterations=self.N_ROUNDS, early_stopping_rounds=10, verbose=False)
+        model.fit(**fit_params)
+        assert model.get_best_iteration() < self.N_ROUNDS // 2
