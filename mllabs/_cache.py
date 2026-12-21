@@ -1,16 +1,23 @@
 import sys
 from cachetools import LRUCache
 
+from ._data_wrapper import DataWrapper
+
 
 def _get_data_size(data):
     if data is None:
         return 0
+    if isinstance(data, DataWrapper):
+        return _get_data_size(data.data)
     if isinstance(data, (list, tuple)):
         return sum(_get_data_size(item) for item in data)
-    if hasattr(data, 'nbytes'):
-        return data.nbytes
     if hasattr(data, 'memory_usage'):
-        return data.memory_usage(deep=True).sum()
+        usage = data.memory_usage(deep=True)
+        return int(usage.sum() if hasattr(usage, 'sum') else usage)
+    if hasattr(data, 'estimated_size'):
+        return int(data.estimated_size())
+    if hasattr(data, 'nbytes'):
+        return int(data.nbytes)
     return sys.getsizeof(data)
 
 

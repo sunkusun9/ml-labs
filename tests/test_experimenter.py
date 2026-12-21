@@ -163,6 +163,29 @@ class TestDataCache:
         c.clear()
         assert c.get_data('scope1', 'a', 'train') is None
 
+    def test_wrapped_data_counts_its_native_size(self):
+        from mllabs._data_wrapper import wrap
+        df = pd.DataFrame({'a': np.zeros(10_000), 'b': ['x' * 20] * 10_000})
+        c = DataCache(maxsize=1024**3)
+        c.put_data('scope1', 'a', 'train', wrap(df))
+        assert c.cache_dic.currsize == int(df.memory_usage(deep=True).sum())
+
+    def test_wrapped_data_is_evicted_over_budget(self):
+        from mllabs._data_wrapper import wrap
+        df = pd.DataFrame({'a': np.zeros(10_000)})
+        size = int(df.memory_usage(deep=True).sum())
+        c = DataCache(maxsize=int(size * 1.5))
+        c.put_data('scope1', 'a', 'train', wrap(df))
+        c.put_data('scope1', 'b', 'train', wrap(df.copy()))
+        assert c.get_data('scope1', 'a', 'train') is None
+        assert c.get_data('scope1', 'b', 'train') is not None
+
+    def test_series_size(self):
+        s = pd.Series(np.zeros(1000))
+        c = DataCache(maxsize=1024**3)
+        c.put_data('scope1', 'a', 'train', s)
+        assert c.cache_dic.currsize == int(s.memory_usage(deep=True))
+
 
 class TestExperimenterInit:
     def test_path_created(self, exp):

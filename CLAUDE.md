@@ -357,7 +357,7 @@ trial_seq(id)  -- 오토인크리먼트뿐, next_name()의 전역 카운터
   - splitter 객체(`sp, sp_v, splitter_params`)는 ref-직렬화 불가라 컬럼이 아니라 **BLOB**(pickle)
 
 ### DataCache (`_cache.py`)
-- `cachetools.LRUCache` 기반, 용량(bytes) 단위 관리. `Project`가 소유(`project.cache`)해서 모든 Experimenter/Trainer가 공유
+- `cachetools.LRUCache` 기반, 용량(bytes) 단위 관리. 크기는 `_get_data_size`가 **`DataWrapper`면 `.data`를 벗겨서** 잰다(pandas/cudf `memory_usage(deep=True)`, polars `estimated_size()`, numpy `nbytes`) — 캐시에 들어가는 건 대부분 wrapper라 벗기지 않으면 전부 `sys.getsizeof` ≈ 48바이트로 잡혀 예산이 안 찬다. `Project`가 소유(`project.cache`)해서 모든 Experimenter/Trainer가 공유
 - 키는 **`(scope, node, typ)`** — `typ`은 `'train'`/`'valid'`/`'test'` **셋 다**. 노드 출력 중 예산 밖에 있는 건 없다
 - `scope`는 그 fold를 만든 `TrainDataFlow`가 **자기 생성자에서 만드는 랜덤 id**(`self.scope = uuid.uuid4().hex`). 경로 문자열을 쓰지 않는 이유: Experimenter/Trainer를 Project 없이 독립 생성하고 `cache=`를 외부 주입받을 수 있으므로, 서로 다른 물리 디렉토리가 우연히 같은 상대경로 문자열이 되어 충돌할 수 있음
   - **`TrainDataFlow` 인스턴스 하나 = 정확히 그 Experimenter/Trainer의 그 fold 하나**(fold마다 새로 만들고 공유 안 함)라, 인스턴스 자신의 랜덤 id만으로 이미 어디의 어느 fold인지가 유일하게 식별됨 — `outer_idx`/`inner_idx`를 키에 또 넣지 않는 이유
@@ -405,7 +405,7 @@ columns(name, version, col, pos, dtype, since)                  PK(name, version
   - 여기 올라오는 건 Pipeline 노드뿐이다 — Trial은 애초에 아무것도 안 남기고 Trainer의 Predictor는 자기 store에 있어서, 둘 다 이 store에 아티팩트를 두지 않는다(학습된 모델이 메모리로 딸려 들어오지 않음). 다른 데서 들고 온 걸 쓰려면 `node_objs`에 직접 넣으면 된다(`Trainer.process`) — store보다 먼저 조회된다
   - `get_data(source_data, edges)` → `{key: data}`
 - **TrainDataFlow** (DataFlow 상속): 노드 빌드 기능 추가. `store`를 그대로 받아 `super().__init__(store, outer_idx=, inner_idx=)`로 넘김 — fold별로 자기 NodeStore를 새로 만들지 않음
-  - `data_source`: DataWrapperProvider (train/valid/**test** 제공 — `test_idx` 보유)
+  - `data_source`: DataWrapperProvider (train/valid/**test** 제공 — `test_idx` 보유). 셋 다 복사본이 아니라 **`RowSlice`**(`_data_wrapper.py`)를 낸다 — `get_columns`/`select_by_dtype`는 전체 데이터에서 답하고(컬럼·dtype이 같으므로), 행 복사는 `select_columns`에서 컬럼을 좁힌 **뒤에만** 한다. 세그먼트가 500개 중 3개 컬럼을 읽으면 3개만 복사
   - `outer_idx`/`inner_idx`는 NodeStore 키(아티팩트 경로, history row) 전용 — DataCache 키에는 안 들어감(`self.scope`가 대신함). **Trainer도 자연스러운 `(split_idx, 0)`을 그대로 쓴다**
   - `get_train(edges)`, `get_valid(edges)`, `get_test(edges)` — flow 하나로 job의 모든 입력을 만들 수 있어야 `Job`이 자족적이 됨
   - **`_resolve_typ`: 셋 다 `DataCache`를 거치지만 복구 방법이 다르다**

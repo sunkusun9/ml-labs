@@ -653,3 +653,42 @@ class TestDiffFromNumpy:
     def test_object_array(self):
         old = np.array([['a', 1], ['b', 2]], dtype=object)
         assert _nothing(wrap(old.copy()).diff_from(old))
+
+
+class TestRowSlice:
+
+    def _check(self, native, cols, idx):
+        from mllabs._data_wrapper import RowSlice
+        w = wrap(native)
+        view = RowSlice(w, idx)
+        assert view.get_columns() == w.get_columns()
+        got = unwrap(view.select_columns(cols))
+        want = unwrap(w.iloc(idx).select_columns(cols))
+        return got, want
+
+    def test_pandas(self, pdf):
+        got, want = self._check(pdf, ['c', 'a'], np.array([2, 0]))
+        pd.testing.assert_frame_equal(got, want)
+
+    def test_numpy(self, narr):
+        got, want = self._check(narr, [2, 0], np.array([2, 0]))
+        np.testing.assert_array_equal(got, want)
+
+    @skip_polars
+    def test_polars(self, pldf):
+        got, want = self._check(pldf, ['c', 'a'], np.array([2, 0]))
+        assert got.equals(want)
+
+    def test_select_by_dtype_from_whole_data(self):
+        from mllabs._data_wrapper import RowSlice
+        df = pd.DataFrame({'n': [1.0, 2.0, 3.0], 's': ['x', 'y', 'z']})
+        view = RowSlice(wrap(df), np.array([0]))
+        assert view.select_by_dtype('numeric') == wrap(df).select_by_dtype('numeric')
+
+    def test_provider_reads_only_selected_columns(self, pdf):
+        from mllabs._data_wrapper import DataWrapperProvider
+        p = DataWrapperProvider(wrap(pdf), np.array([0, 1]), valid_idx=np.array([2]),
+                                test_idx=np.array([1]))
+        assert list(unwrap(p.get_train().select_columns(['b'])).columns) == ['b']
+        assert unwrap(p.get_valid().select_columns(['a']))['a'].tolist() == [3]
+        assert unwrap(p.get_test().select_columns(['c']))['c'].tolist() == [8]

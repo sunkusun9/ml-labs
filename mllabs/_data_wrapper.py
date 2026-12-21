@@ -898,6 +898,32 @@ def unwrap(wrapper):
 from ._flow import DataSourceProvider
 
 
+class RowSlice:
+    """Rows *idx* of *data*, not yet copied.
+
+    Answers what edge resolution asks of a source (``get_columns``,
+    ``select_by_dtype``) from the whole dataset, whose columns and dtypes are
+    the same, and copies rows only in ``select_columns`` — after the columns
+    are narrowed, so a segment reading three of five hundred columns copies
+    three.
+    """
+
+    __slots__ = ('_data', '_idx')
+
+    def __init__(self, data, idx):
+        self._data = data
+        self._idx = idx
+
+    def get_columns(self):
+        return self._data.get_columns()
+
+    def select_by_dtype(self, kind):
+        return self._data.select_by_dtype(kind)
+
+    def select_columns(self, columns):
+        return self._data.select_columns(columns).iloc(self._idx)
+
+
 class DataWrapperProvider(DataSourceProvider):
     """DataSourceProvider backed by a DataWrapper and fold indices.
 
@@ -911,17 +937,17 @@ class DataWrapperProvider(DataSourceProvider):
         self.test_idx = test_idx
 
     def get_train(self):
-        return self._data.iloc(self.train_idx)
+        return RowSlice(self._data, self.train_idx)
 
     def get_valid(self):
         if self.valid_idx is None:
             return None
-        return self._data.iloc(self.valid_idx)
+        return RowSlice(self._data, self.valid_idx)
 
     def get_test(self):
         if self.test_idx is None:
             return None
-        return self._data.iloc(self.test_idx)
+        return RowSlice(self._data, self.test_idx)
 
     def __getstate__(self):
         return {'train_idx': self.train_idx, 'valid_idx': self.valid_idx,
