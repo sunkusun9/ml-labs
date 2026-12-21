@@ -569,7 +569,7 @@ predictors(name PK, desc, processor, method, adapter, params, edges, tag,
 
 - **ProbToLabel** (`_metric.py`): predict_proba → label 변환 후 metric 적용
   - `__init__(metric_func, var, thresholds=None)` — `metric_func`를 래핑하는 callable class
-  - `var`: DSL 문자열 (예: `'{target}'`) — `on_attach`에서 `experimenter.get_test_data({'_y': var})`로 resolve
+  - `var`: DSL 문자열 (예: `'{target}'`) — `on_attach`에서 fold (0,0)의 `get_train_data`/`get_valid_data`/`get_test_data`를 **합쳐서** resolve. 셋을 합치면 전체 행이라 한 test split에 안 들어간 드문 클래스도 빠지지 않는다(test만 보면 클래스가 모자라 argmax가 엉뚱한 라벨로 매핑된다)
   - `thresholds`: None=argmax, float=binary threshold, list=multiclass per-class threshold
   - `on_attach`에서 experimenter로부터 label classes 추출 (정렬 순서 = predict_proba 열 순서)
   - binary: 2D proba `(n, 2)` 자동 처리 (col 1 추출), 1D sigmoid도 지원
@@ -848,6 +848,7 @@ published라서 `versions` 테이블에 status 컬럼도 없다(행의 존재가
   - `CrossFitTransformer`: sklearn-compatible stacking meta-feature 생성기
     - `__init__(estimator, cv=5, method='predict_proba', stratified=True)`
     - `fit_transform`: CV로 OOF 예측 생성 + 전체 데이터로 full estimator fit
+    - `fit`/`fit_transform`은 `sample_weight=None`을 명시적으로 받는다 — full model엔 그대로, CV 모델엔 `train_idx`로 잘라 넘긴다. `sample_weight` edge가 있는 노드에서 어댑터가 넘기는 값이고, `**fit_params`로 받아 버리면 weight 없이 학습된다
     - `transform`: full estimator로 예측 (fit_transform 이후)
     - 출력 컬럼명: `{estimator_class_lower}_{class}` (predict_proba) / `{estimator_class_lower}_pred` (predict)
     - 노드로 사용 시 Experimenter는 OOF, Trainer/Inferencer는 full model 경로로 동작

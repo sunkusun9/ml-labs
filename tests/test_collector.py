@@ -347,6 +347,25 @@ class TestProbToLabel:
         y_prob = np.array([[0.9, 0.1], [0.2, 0.8]])
         assert list(ptl._convert(y_prob)) == [0, 1]
 
+    def test_classes_cover_every_row_not_one_test_fold(self):
+        from mllabs._data_wrapper import wrap
+
+        class _Exp:
+            def get_train_data(self, edges, o_idx=0, i_idx=0):
+                return {'_y': wrap(pd.Series([0, 1, 2, 1], name='target'))}
+
+            def get_valid_data(self, edges, o_idx=0, i_idx=0):
+                return {}
+
+            def get_test_data(self, edges, o_idx=0, i_idx=0):
+                return {'_y': wrap(pd.Series([0, 1], name='target'))}
+
+        ptl = ProbToLabel(dummy_metric, '{target}')
+        ptl.on_attach(_Exp())
+        assert list(ptl._classes) == [0, 1, 2]
+        y_prob = np.array([[0.1, 0.2, 0.7]])
+        assert list(ptl._convert(y_prob)) == [2]
+
     def test_call_uses_metric_func(self, built_exp):
         calls = {}
 

@@ -17,9 +17,15 @@ class ProbToLabel:
 
     def on_attach(self, experimenter):
         edges = {'_y': self.var}
-        data_dict = experimenter.get_test_data(edges, o_idx=0, i_idx=0)
-        y_arr = data_dict['_y'].to_array().ravel()
-        # np.unique returns sorted order — matches predict_proba column order
+        parts = (
+            experimenter.get_train_data(edges, o_idx=0, i_idx=0),
+            experimenter.get_valid_data(edges, o_idx=0, i_idx=0),
+            experimenter.get_test_data(edges, o_idx=0, i_idx=0),
+        )
+        y_arr = np.concatenate([d['_y'].to_array().ravel() for d in parts if '_y' in d])
+        # Every row of fold (0, 0) — train, valid and test together are the
+        # whole dataset — so a class too rare to land in one test split is
+        # still here. np.unique is sorted, matching predict_proba's columns.
         self._classes = np.unique(y_arr)
 
     def _convert(self, y_prob):

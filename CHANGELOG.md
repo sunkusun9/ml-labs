@@ -110,6 +110,14 @@ the library (#150).
   need not reproduce. They now cascade to every descendant, as
   `Trainer.reset_nodes` already did; `rebuild` rebuilds them too and
   `reset_nodes` returns what it reset (#154)
+- `CrossFitTransformer` silently ignored `sample_weight`: `fit_transform`
+  swallowed it in `**fit_params`, so a node with a `sample_weight` edge
+  trained both its out-of-fold and full models unweighted. `fit` and
+  `fit_transform` now take `sample_weight`, slicing it per CV fold (#154)
+- `ProbToLabel` read its class list from the first outer fold's test split
+  only, so a class absent from that split shifted every label after it —
+  metrics were computed against the wrong labels without an error. Classes
+  now come from every row of the fold (#154)
 - `DataCache` sized every entry as a few bytes: what it holds is a
   `DataWrapper`, which it measured with `sys.getsizeof`. The byte budget
   never filled and nothing was evicted. Entries are now sized by their

@@ -1068,3 +1068,59 @@ class TestTypeConverter:
         tc = TypeConverter(to='bool').fit(df)
         with pytest.raises(ValueError):
             tc.transform(df)
+
+
+class _WeightRecorder:
+    """Regressor that remembers the sample_weight it was fitted with."""
+
+    def __init__(self):
+        pass
+
+    def get_params(self, deep=True):
+        return {}
+
+    def set_params(self, **params):
+        return self
+
+    def fit(self, X, y, sample_weight=None):
+        self.sample_weight_ = None if sample_weight is None else np.asarray(sample_weight)
+        return self
+
+    def predict(self, X):
+        w = self.sample_weight_
+        return np.full(len(X), -1.0 if w is None else float(w.sum()))
+
+
+class TestCrossFitTransformer:
+
+    @pytest.fixture
+    def xy(self):
+        X = pd.DataFrame({'a': np.arange(10, dtype=float)})
+        y = pd.Series(np.arange(10, dtype=float))
+        return X, y
+
+    def test_sample_weight_reaches_full_and_oof_models(self, xy):
+        from mllabs.processor import CrossFitTransformer
+        X, y = xy
+        w = np.arange(1, 11, dtype=float)
+        cft = CrossFitTransformer(_WeightRecorder(), cv=5, method='predict', stratified=False)
+        oof = cft.fit_transform(X, y, sample_weight=w)
+        np.testing.assert_array_equal(cft.estimator_.sample_weight_, w)
+        for train_idx, val_idx in cft._make_cv(y).split(X, y):
+            np.testing.assert_allclose(oof.iloc[val_idx, 0], w[train_idx].sum())
+
+    def test_fit_accepts_sample_weight(self, xy):
+        from mllabs.processor import CrossFitTransformer
+        X, y = xy
+        w = np.ones(10)
+        cft = CrossFitTransformer(_WeightRecorder(), cv=5, method='predict',
+                                  stratified=False).fit(X, y, sample_weight=w)
+        np.testing.assert_array_equal(cft.estimator_.sample_weight_, w)
+
+    def test_without_sample_weight(self, xy):
+        from mllabs.processor import CrossFitTransformer
+        X, y = xy
+        cft = CrossFitTransformer(_WeightRecorder(), cv=5, method='predict', stratified=False)
+        oof = cft.fit_transform(X, y)
+        assert cft.estimator_.sample_weight_ is None
+        assert (oof.iloc[:, 0] == -1.0).all()
