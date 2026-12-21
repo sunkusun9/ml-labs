@@ -341,6 +341,7 @@ trial_seq(id)  -- 오토인크리먼트뿐, next_name()의 전역 카운터
   - `n_jobs`는 실제 작업 수로 상한 처리 (`min(n_jobs, len(jobs))`) — 유휴 워커/progress bar 방지
   - `get_node_info()`: 노드 요약 Markdown
 - **pipeline 불필요** (디스크 상태만으로 동작): `get_status(node_name)`, `reset_nodes(nodes)`, `error_nodes(nodes=None)`, `get_objs(node_name, outer_idx=0, inner_idx=0)`
+  - **`reset_nodes`는 하위 노드까지 지운다**(Trainer와 같다) — 하위 노드는 조상 출력으로 fit됐고, 다시 빌드한 조상이 같은 출력을 낸다는 보장이 없다(seed 없는 shuffle, cross-fit, NN). 지운 노드 목록(위상 순)을 반환하고 캐시도 그 전부를 비운다. `build(rebuild=True)`는 그 목록까지 같이 다시 빌드한다. 하위 노드를 찾는 데 채택한 Pipeline을 쓰지만, 미채택이면 빈 Pipeline이라 지정한 노드만 지운다
   - **넷 다 Pipeline 노드 전용.** Trial은 디스크에 아무것도 안 남기므로 `get_status`는 몇 번을 돌렸든 `None`, `reset_nodes`는 지울 게 없고, `get_objs`는 `FileNotFoundError`. Trial 쪽 대응물은 `trial_store.get_status(name, exp.name)` / `Project.error_trials(experimenter=)` / `remove_trial_result(name)` / (모델 대신) Collector가 모은 결과
   - **에러 보고가 갈리는 기준은 이력의 주인이다** — 노드 이력은 Experimenter의 `node_hist`, Trial 이력은 프로젝트의 `experiment_hist`. 예전엔 한 메소드가 둘을 합쳐 내놨는데 노드인지 Trial인지 구분이 안 됐다
   - **셋 다 문자열이 아니라 dict 리스트를 낸다**(`error_nodes`/`error_trials`/`collect_errors`) — 사람이 볼 땐 호출부가 `pd.DataFrame(...)`으로 감싸고, 코드가 먹을 땐 파싱이 없다. 그래서 `show_` 접두사도 없다. 에러 페이로드를 파내는 건 `_common.error_payload`가 공유(노드·Trial은 `info['error']` 아래, 수집은 최상위 + `phase`라 병합)
@@ -561,7 +562,7 @@ predictors(name PK, desc, processor, method, adapter, params, edges, tag,
 
 - **MetricCollector** (`_metric.py`): 메트릭 수집
   - `output_var`(DSL 문자열 또는 None), `metric_func`, `include_train`
-  - target: `context['input']['y']`, 예측값: `eval_expr(parse(output_var), output_valid, processor=context['processor'])`로 컬럼 선택
+  - target: `context['input'][2]['y']`(test), 예측값: `eval_expr(parse(output_var), output_test, processor=context['processor'])`로 컬럼 선택. `include_train`이면 train/valid도
   - `_on_attach`: `metric_func`에 `on_attach`가 있으면 자동 전파
   - 저장: `push()` 오버라이드로 inner fold 결과 발생 시 즉시 `metrics.db` INSERT
   - 쿼리: `get_metric(node)`, `get_metrics(nodes)`, `get_metrics_agg(nodes, inner_fold, outer_fold, include_std)`
@@ -601,6 +602,7 @@ predictors(name PK, desc, processor, method, adapter, params, edges, tag,
 - **ProcessCollector** (`_process.py`): 외부(테스트) 데이터에 대한 예측 수집
   - `__init__(name, connector, ext_data, output_var=None, method='mean')` — `data_param = 'ext_data'`라 등록 params엔 데이터셋 이름을 쓰고(`params={'ext_data': 'test'}`), 생성자는 레지스트리가 `DataStore`에서 꺼낸 데이터를 받는다
   - `collect`: `context['output_ext']`에서 결과 추출 → `output_var`로 컬럼 필터
+  - **`ext_key`**: 인스턴스마다 새로 만드는 랜덤 id. 외부 데이터의 노드 출력은 `TrainDataFlow.get_ext(edges, ext_key, data)`로 fold 자신의 split과 같은 캐시 경로를 타고 typ `('ext', ext_key)`로 캐싱된다 — Trial × fold마다 조상 체인을 다시 안 돌린다. 이름이 아니라 인스턴스 id인 이유: `exist='replace'`로 다른 데이터 버전에 재등록하면 같은 이름이 다른 데이터를 가리키는데, 재등록은 새 인스턴스라 옛 항목에 닿을 수 없다
   - inner fold 결과는 `method`(mean/mode/simple)로 outer fold별 집계, 파일 저장: `{path}/{node}/{idx}.pkl`
   - 쿼리: `get_output(nodes=None, agg='mean')` — nodes 필터(None/list/regex) + outer fold 집계 후 column-wise concat 반환
   - `_ext_data`는 pickle에서 빠진다(워커로 보낼 때) — 워커엔 부모가 준비한 `output_ext` 입력이 job 메시지로 간다
@@ -868,6 +870,8 @@ published라서 `versions` 테이블에 status 컬럼도 없다(행의 존재가
 - **완료 표시는 `done` 집합**(`(outer_idx, inner_idx, name)`) — 단일/멀티 양쪽 다. `flow.node_objs` 등록 여부로는 안 되는데, flow는 leaf를 아예 안 담고 lazy 로드 때문에 담긴 이유도 여러 가지가 되기 때문
 - **`collectors`는 별개**로 Collector 얘기만 한다: `None`이면 `ext_data` 준비와 매칭을 통째로 스킵(노드엔 Collector가 안 붙음), 리스트면 실행(`[]`는 매치될 게 없는 리스트일 뿐)
 - **반환값은 job 종류와 무관하게 항상 `{(outer_idx, inner_idx, name): error_info}`** — 실패한 job이 ready-루프에서 영원히 재시도되지 않으려면 키가 fold까지 포함한 job 신원이어야 하고, 반환도 그 신원 그대로여야 한다(축약하면 같은 outer fold의 다른 inner fold 실패가 사라지고, 호출부의 `len(jobs) - len(errors)` 집계도 틀어짐). 호출부는 이름만 필요할 때 `{n for _, _, n in errors}`로 뽑는다
+
+**test split은 필요할 때만 만든다** — `_job_data`(노드/Predictor)는 test를 항상 `{}`로 둔다(Collector가 안 붙어서 읽을 곳이 없음). `_job_inputs`(Trial)는 매칭된 Collector 중 `need_output_test`가 있을 때만 `get_test`를 부른다. 안 쓰는 test를 계산하고 멀티워커에선 pickle해 보내던 것을 막는다 — 그래서 커스텀 Collector가 `context['input'][2]`를 읽으려면 `need_output_test`를 켜야 한다
 
 **호출부별 조합**: `build()` = `node_store` + `chained=True` / `exp()` = `trial_store`(저장 없음) + collectors / `train()` 노드 = `node_store` + `chained=True` / `train()` Predictor = `predictor_store` + `collectors=[]`
 

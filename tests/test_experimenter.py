@@ -219,6 +219,99 @@ class TestAncestorResolution:
         assert mock.CountingPassThrough.calls == 1
 
 
+class TestResetCascade:
+
+    @pytest.fixture
+    def built(self, pipeline, exp):
+        pipeline.set_grp('cnt', processor='mock.CountingPassThrough', method='transform',
+                         edges={'X': '{f1, f2}'})
+        pipeline.set_node('A', grp='cnt')
+        pipeline.set_grp('pt', processor='mock.PassThrough', method='transform',
+                         edges={'X': 'A:(*)'})
+        pipeline.set_node('B', grp='pt')
+        _publish(pipeline, exp)
+        exp.build()
+        return exp
+
+    def test_reset_takes_descendants(self, built):
+        assert built.reset_nodes(['A']) == ['A', 'B']
+        assert built.get_status('A') is None
+        assert built.get_status('B') is None
+
+    def test_reset_clears_descendant_cache(self, built):
+        flow = _flow(built)
+        flow.get_train({'X': 'B:(*)'})
+        assert built.cache.get_data(flow.scope, 'B', 'train') is not None
+        built.reset_nodes(['A'])
+        assert built.cache.get_data(flow.scope, 'B', 'train') is None
+
+    def test_rebuild_rebuilds_descendants(self, built):
+        built.build(nodes=['A'], rebuild=True)
+        assert built.get_status('A') == 'built'
+        assert built.get_status('B') == 'built'
+
+
+class TestTestSplitOnDemand:
+
+    @pytest.fixture
+    def staged(self, pipeline, exp):
+        _setup_stage(pipeline, exp)
+        exp.cache.clear()
+        exp.build()
+        return exp
+
+    def test_node_build_does_not_compute_test(self, staged):
+        for fold in staged.outer_folds:
+            for f in fold.train_data_flows:
+                assert staged.cache.get_data(f.scope, 'scaler', 'test') is None
+
+    def test_trial_without_test_collector_skips_test(self, staged):
+        trial = _dt(edges={'X': 'scaler:(*)', 'y': '{target}'})
+        staged.exp(_folds(trial, staged), collectors=[])
+        assert _trial_built(staged.trial_store, 'dt', staged)
+        flow = _flow(staged)
+        assert staged.cache.get_data(flow.scope, 'scaler', 'test') is None
+
+    def test_metric_collector_still_gets_test(self, staged):
+        staged.collectors.set_collector(
+            'acc', 'mllabs.MetricCollector', 'mllabs._connector.Connector',
+            params={'output_var': None,
+                    'metric_func': {'__callable__': 'sklearn.metrics.accuracy_score'}})
+        trial = _dt(edges={'X': 'scaler:(*)', 'y': '{target}'})
+        staged.exp(_folds(trial, staged), collectors=['acc'])
+        assert staged.collectors.get_collector('acc').get_metric('dt') is not None
+        flow = _flow(staged)
+        assert staged.cache.get_data(flow.scope, 'scaler', 'test') is not None
+
+
+class TestExtDataCached:
+
+    def test_ext_outputs_cached_per_collector(self, project, pipeline, exp, sample_data):
+        _setup_stage(pipeline, exp)
+        exp.build()
+        project.datasets.set('ext', sample_data.iloc[:10])
+        pc = exp.collectors.set_collector(
+            'proc', 'mllabs.ProcessCollector', 'mllabs._connector.Connector',
+            params={'ext_data': 'ext'})
+        trial = _dt(edges={'X': 'scaler:(*)', 'y': '{target}'})
+        exp.exp(_folds(trial, exp), collectors=['proc'])
+        flow = _flow(exp)
+        cached = exp.cache.get_data(flow.scope, 'scaler', ('ext', pc.ext_key))
+        assert cached is not None
+        assert cached.get_shape()[0] == 10
+        assert pc.get_output('dt') is not None
+
+    def test_replaced_collector_gets_new_key(self, project, exp, sample_data):
+        project.datasets.set('ext', sample_data.iloc[:10])
+        first = exp.collectors.set_collector(
+            'proc', 'mllabs.ProcessCollector', 'mllabs._connector.Connector',
+            params={'ext_data': 'ext'})
+        second = exp.collectors.set_collector(
+            'proc', 'mllabs.ProcessCollector', 'mllabs._connector.Connector',
+            params={'ext_data': 'ext'}, exist='replace')
+        assert first.ext_key != second.ext_key
+
+
 class TestDataCache:
     def test_put_get(self):
         c = DataCache(maxsize=1024**3)

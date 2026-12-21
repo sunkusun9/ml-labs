@@ -105,6 +105,11 @@ the library (#150).
   (`result.pkl`, the out-of-fold values it was fitted on). It now reads the
   fit-time outputs, so downstream Trials see the numbers this node was
   fitted on. Pipelines with that shape produce different train inputs (#154)
+- `Experimenter.reset_nodes` and `build(rebuild=True)` left downstream nodes
+  built — fitted on the old ancestor's outputs, which a rebuilt ancestor
+  need not reproduce. They now cascade to every descendant, as
+  `Trainer.reset_nodes` already did; `rebuild` rebuilds them too and
+  `reset_nodes` returns what it reset (#154)
 - `DataCache` sized every entry as a few bytes: what it holds is a
   `DataWrapper`, which it measured with `sys.getsizeof`. The byte budget
   never filled and nothing was evicted. Entries are now sized by their
@@ -120,6 +125,13 @@ the library (#150).
   within a split (#154)
 - DataSource segments copy only the columns they select, not every column
   of the fold's rows (#154)
+- The test split is prepared only when a matched Collector needs test
+  output — never for node or Predictor jobs — instead of for every job and,
+  with `n_jobs > 1`, pickled to a worker for nothing. A custom Collector that
+  reads `context['input'][2]` must declare `need_output_test` (#154)
+- `ProcessCollector` external data goes through the fold cache like the
+  fold's own splits, so the preprocessing chain runs once per fold rather
+  than once per Trial × fold (#154)
 
 ### Breaking, no migration
 

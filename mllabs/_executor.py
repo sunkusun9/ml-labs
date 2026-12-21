@@ -389,13 +389,14 @@ def _job_data(job):
     """``(train, valid, test)`` for *job*, raising like any prep failure.
 
     No ``ext_data``/collectors here — Collectors run against Trials, never
-    nodes (see ``Experimenter.build``).
+    nodes (see ``Experimenter.build``). Without a Collector nothing reads the
+    test split, so it is left empty rather than computed and, under
+    multi-worker execution, shipped to a worker for nothing.
     """
     edges = job.spec.edges
     train_data = job.flow.get_train(edges)
     valid_data = job.flow.get_valid(edges)
-    test_data = job.flow.get_test(edges)
-    return train_data, valid_data, test_data
+    return train_data, valid_data, {}
 
 
 def _execute_single(jobs, store, gpu_id_list=None, collectors=None, tracker=None,
@@ -767,15 +768,22 @@ def _execute_multi(jobs, n_jobs, store, gpu_id_list=None, collectors=None, track
 # ---------------------------------------------------------------------------
 
 def _job_inputs(job, collectors):
-    """``(train, valid, test, ext)`` for *job*, raising like any prep failure."""
+    """``(train, valid, test, ext)`` for *job*, raising like any prep failure.
+
+    The test split is computed only if a matched Collector asks for test
+    output; ext data is resolved through the flow's cache under the
+    Collector's own ``ext_key``.
+    """
     edges = job.spec.edges
     train_data = job.flow.get_train(edges)
     valid_data = job.flow.get_valid(edges)
-    test_data = job.flow.get_test(edges)
+    matched = [(c, c.get_properties()) for c in collectors if c.connector.match(job.spec)]
+    need_test = any(prop.get('need_output_test', False) for _, prop in matched)
+    test_data = job.flow.get_test(edges) if need_test else {}
     ext_data = {}
-    for c in collectors:
-        if c.connector.match(job.spec) and c.get_properties().get('need_process_data', False):
-            ext_data[c.name] = job.flow.get_data(c.get_ext_data(), edges)
+    for c, prop in matched:
+        if prop.get('need_process_data', False):
+            ext_data[c.name] = job.flow.get_ext(edges, c.ext_key, c.get_ext_data())
     return train_data, valid_data, test_data, ext_data
 
 

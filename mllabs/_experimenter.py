@@ -528,22 +528,38 @@ class Experimenter():
         )
 
     def reset_nodes(self, nodes):
-        """Reset Pipeline nodes to ``init`` state.
+        """Reset Pipeline nodes, and every node downstream of them, to ``init``.
 
         Removes node objects and clears cache entries for the affected nodes.
+        Downstream nodes go too: each was fitted on its ancestors' outputs, and
+        a rebuilt ancestor need not reproduce them (an unseeded shuffle, a
+        cross-fit, a neural net), so keeping them would leave models fitted on
+        inputs that no longer exist. :meth:`Trainer.reset_nodes` cascades the
+        same way.
 
         Pipeline nodes only — the artifacts a build produced. A Trial has
         none to remove; :meth:`remove_trial_result` is its counterpart.
 
         Args:
             nodes (list[str]): Node names to reset.
+
+        Returns:
+            list[str]: Every node reset, in topological order where the
+            adopted Pipeline knows it.
         """
+        affected = set(nodes)
         for name in nodes:
+            affected |= self.pipeline.descendants(name)
+        order = [n for n in self.pipeline.topo_order() if n in affected]
+        reset = order + sorted(affected - set(order))
+
+        for name in reset:
             for store in self._all_stores():
                 store.reset_node(name)
 
         if self.cache is not None:
-            self.cache.clear_nodes(nodes)
+            self.cache.clear_nodes(reset)
+        return reset
 
     def remove_trial_result(self, name):
         """Drop what this Experimenter has of Trial *name* — its results and its history.
@@ -701,15 +717,16 @@ class Experimenter():
         ]
 
     def build(self, nodes=None, rebuild=False, n_jobs=1, gpu_id_list=None, logger=None):
-        """Build Stage nodes.
+        """Build Pipeline nodes.
 
         Staleness is settled when a Pipeline is adopted (:meth:`set_pipeline`),
         so anything still on disk when this runs is current — it only builds
         what is missing.
 
         Args:
-            nodes: Node query — ``None`` (all stages), ``list``, or regex ``str``.
-            rebuild (bool): If ``True``, rebuild already-built nodes.
+            nodes: Node query — ``None`` (all nodes), ``list``, or regex ``str``.
+            rebuild (bool): If ``True``, rebuild already-built nodes, together
+                with every node downstream of them (:meth:`reset_nodes`).
             n_jobs (int): Number of parallel workers. Default 1 (sequential).
             gpu_id_list (list, optional): GPU IDs to use for GPU-enabled nodes.
             logger: Logger instance. Default: shared ``DefaultLogger.get_instance()``.
@@ -722,7 +739,8 @@ class Experimenter():
         node_names = set(pipeline.get_node_names(nodes))
         target_nodes = [i for i in pipeline.topo_order() if i in node_names]
         if rebuild:
-            self.reset_nodes(target_nodes)
+            node_names |= set(self.reset_nodes(target_nodes))
+            target_nodes = [i for i in pipeline.topo_order() if i in node_names]
 
         jobs = self._make_node_jobs(pipeline, target_nodes, gpu_id_list)
         if not jobs:

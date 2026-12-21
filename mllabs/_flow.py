@@ -237,6 +237,15 @@ class TrainDataFlow(DataFlow):
         """
         return self._get_data_typ(edges, 'test')
 
+    def get_ext(self, edges, key, data):
+        """{key: data} for external *data* (a ProcessCollector's dataset).
+
+        Cached like the fold's own splits, under ``('ext', key)``. *key* must
+        name this exact data — a Collector mints a fresh one per instance, so
+        re-registering it on another dataset version cannot hit old entries.
+        """
+        return self._get_data_typ(edges, ('ext', key), source=data)
+
     def _source(self, typ):
         if typ == 'train':
             return self.data_source.get_train()
@@ -244,9 +253,11 @@ class TrainDataFlow(DataFlow):
             return self.data_source.get_valid()
         return self.data_source.get_test()
 
-    def _get_data_typ(self, edges, typ, memo=None):
+    def _get_data_typ(self, edges, typ, memo=None, source=None):
         if memo is None:
             memo = {}
+        if source is None:
+            source = self._source(typ)
         result = {}
         for key, dsl_string in edges.items():
             parts = []
@@ -255,7 +266,7 @@ class TrainDataFlow(DataFlow):
                 # touching the store, but the column selectors still need the
                 # processor, and an unbuilt node still has to fail here.
                 obj = None if node_name is None else self._processor(node_name)
-                data = self._resolve_typ(node_name, typ, memo)
+                data = self._resolve_typ(node_name, typ, memo, source)
                 if data is None:
                     continue
                 cols = eval_expr(expr, data, processor=obj)
@@ -265,7 +276,7 @@ class TrainDataFlow(DataFlow):
                 result[key] = type(parts[0]).concat(parts, axis=1) if len(parts) > 1 else parts[0]
         return result
 
-    def _resolve_typ(self, node_name, typ, memo):
+    def _resolve_typ(self, node_name, typ, memo, source):
         """This fold's *typ* output for *node_name*, via the cache.
 
         All three outputs go through the one cache, and a node's input is
@@ -292,7 +303,7 @@ class TrainDataFlow(DataFlow):
         cross-fit exists to prevent.
         """
         if node_name is None:
-            return self._source(typ)
+            return source
         if node_name in memo:
             return memo[node_name]
         data_out = None
@@ -301,10 +312,10 @@ class TrainDataFlow(DataFlow):
         if data_out is None:
             if typ == 'train':
                 data_out = self.store.get_result(node_name, self.outer_idx, self.inner_idx)
-            if data_out is None and self._source(typ) is not None:
+            if data_out is None and source is not None:
                 obj = self._processor(node_name)
                 data_out = obj.process(
-                    self._get_data_typ(self._node_edges[node_name], typ, memo))
+                    self._get_data_typ(self._node_edges[node_name], typ, memo, source))
             if data_out is not None and self.cache is not None:
                 self.cache.put_data(self.scope, node_name, typ, data_out)
         memo[node_name] = data_out

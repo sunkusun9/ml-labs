@@ -1,6 +1,7 @@
 import pickle
 import re
 import shutil
+import uuid
 
 import numpy as np
 
@@ -21,6 +22,7 @@ class ProcessCollector(Collector):
         self.method = method
         self._ext_data = wrap(ext_data)
         self._data_cls = type(self._ext_data)
+        self.ext_key = uuid.uuid4().hex
         self._input_cache = {}  # {(node, outer_idx): [inner0_input, ...]} transient
 
     def __getstate__(self):
