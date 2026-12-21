@@ -408,10 +408,11 @@ columns(name, version, col, pos, dtype, since)                  PK(name, version
   - `data_source`: DataWrapperProvider (train/valid/**test** 제공 — `test_idx` 보유). 셋 다 복사본이 아니라 **`RowSlice`**(`_data_wrapper.py`)를 낸다 — `get_columns`/`select_by_dtype`는 전체 데이터에서 답하고(컬럼·dtype이 같으므로), 행 복사는 `select_columns`에서 컬럼을 좁힌 **뒤에만** 한다. 세그먼트가 500개 중 3개 컬럼을 읽으면 3개만 복사
   - `outer_idx`/`inner_idx`는 NodeStore 키(아티팩트 경로, history row) 전용 — DataCache 키에는 안 들어감(`self.scope`가 대신함). **Trainer도 자연스러운 `(split_idx, 0)`을 그대로 쓴다**
   - `get_train(edges)`, `get_valid(edges)`, `get_test(edges)` — flow 하나로 job의 모든 입력을 만들 수 있어야 `Job`이 자족적이 됨
-  - **`_resolve_typ`: 셋 다 `DataCache`를 거치지만 복구 방법이 다르다**
+  - **`_resolve_typ(node, typ, memo)`: 셋 다 `DataCache`를 거치고, 노드의 입력도 같은 경로(`_get_data_typ(node_edges, typ, memo)`)로 만든다** — 그래서 조상도 캐시에서 꺼내지 다시 계산하지 않는다. `memo`는 호출 하나 동안의 `{node: output}`이라 캐시가 없거나 밀려났어도 한 호출 안에서 같은 노드(여러 key, 다이아몬드)를 한 번만 푼다. `DataFlow.get_data`/`InferenceDataFlow.get_data`도 같은 memo를 받고, `Trainer.process`/`Inferencer.process`는 split마다 memo 하나를 Predictor들이 공유한다
+  - **복구 방법은 typ마다 다르다**
     - valid/test는 **재계산**(`obj.process`)
     - train은 **`result.pkl` 재읽기**. 재계산하면 안 된다 — train 출력은 `fit_process`가 낸 값이고, cross-fitting 노드에선 같은 행에 대해 `process`가 내는 값과 다르다(`CrossFitTransformer`는 fit 때 OOF, 이후엔 full model). 재계산은 downstream이 보는 숫자를 말없이 바꾼다
-    - 단, `method`가 순수 `fit`인 노드는 fit 시점 출력이 없어 `result.pkl`이 `None`이고, 그때는 `process`가 곧 train 출력의 정의다 — 재계산이 대체재가 아니라 정답인 유일한 경우
+    - 단, `method`가 순수 `fit`인 노드는 fit 시점 출력이 없어 `result.pkl`이 `None`이고, 그때는 `process`가 곧 train 출력의 정의다 — 재계산이 대체재가 아니라 정답인 유일한 경우. **그 입력은 조상들의 train 출력(= fit 시점 출력, `result.pkl`)이다** — 그 노드가 fit할 때 본 것이 그것이고, cross-fit 조상을 train에 다시 `process`하면 cross-fit이 막으려던 leakage가 그대로 새어 들어온다
   - **게시(`set_objs`)는 없다** — 빌드는 아티팩트를 쓰고 끝, 다음에 읽는 쪽이 디스크에서 가져간다. 그래서 `node_objs`의 모든 항목은 버려도 안전하다
 
 ### Trainer (`_trainer.py`)

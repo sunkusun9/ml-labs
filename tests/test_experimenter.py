@@ -137,6 +137,88 @@ def _trial_errored(trial_store, trial_name, exp):
     return any(s == 'error' for s in trial_store.get_status(trial_name, exp.name).values())
 
 
+class TestFitOnlyBelowCrossFit:
+    """A plain-fit node B under a cross-fit node A: B was fitted on A's
+    fit-time train output, so B's train output must be computed from that
+    same output (result.pkl), never from A re-processing train."""
+
+    @pytest.fixture
+    def built(self, pipeline, exp):
+        pipeline.set_grp('cf', processor='mock.CrossFitMarker', method='fit_transform',
+                         edges={'X': '{f1}'})
+        pipeline.set_node('A', grp='cf')
+        pipeline.set_grp('pt', processor='mock.PassThrough', method='transform',
+                         edges={'X': 'A:(*)'})
+        pipeline.set_node('B', grp='pt')
+        _publish(pipeline, exp)
+        exp.build()
+        return exp
+
+    def _train_f1(self, exp, flow):
+        return exp.data.iloc(flow.data_source.train_idx).to_native()['f1'].to_numpy()
+
+    def test_train_output_uses_fit_time_ancestor(self, built):
+        flow = _flow(built)
+        out = flow.get_train({'X': 'B:(*)'})['X'].to_native()
+        np.testing.assert_allclose(out.iloc[:, 0].to_numpy(), self._train_f1(built, flow) + 100)
+
+    def test_without_cache(self, built):
+        built.cache = None
+        for fold in built.outer_folds:
+            for f in fold.train_data_flows:
+                f.cache = None
+        flow = _flow(built)
+        out = flow.get_train({'X': 'B:(*)'})['X'].to_native()
+        np.testing.assert_allclose(out.iloc[:, 0].to_numpy(), self._train_f1(built, flow) + 100)
+
+    def test_test_output_uses_process(self, built):
+        flow = _flow(built)
+        out = flow.get_test({'X': 'B:(*)'})['X'].to_native()
+        test_f1 = built.data.iloc(flow.data_source.test_idx).to_native()['f1'].to_numpy()
+        np.testing.assert_allclose(out.iloc[:, 0].to_numpy(), test_f1)
+
+
+class TestAncestorResolution:
+    """valid/test outputs reuse cached ancestors, and one call resolves a
+    node once even without a cache."""
+
+    @pytest.fixture
+    def built(self, pipeline, exp):
+        import mock
+        pipeline.set_grp('cnt', processor='mock.CountingPassThrough', method='transform',
+                         edges={'X': '{f1, f2}'})
+        pipeline.set_node('A', grp='cnt')
+        pipeline.set_grp('pt', processor='mock.PassThrough', method='transform',
+                         edges={'X': 'A:(*)'})
+        pipeline.set_node('B', grp='pt')
+        _publish(pipeline, exp)
+        exp.build()
+        mock.CountingPassThrough.calls = 0
+        return exp
+
+    def test_test_outputs_are_cached(self, built):
+        flow = _flow(built)
+        flow.get_test({'X': 'B:(*)'})
+        assert built.cache.get_data(flow.scope, 'A', 'test') is not None
+        assert built.cache.get_data(flow.scope, 'B', 'test') is not None
+
+    def test_cached_ancestor_not_recomputed(self, built):
+        import mock
+        flow = _flow(built)
+        built.cache.clear()
+        flow.get_test({'X': 'A:(*)'})
+        assert mock.CountingPassThrough.calls == 1
+        flow.get_test({'X': 'B:(*)'})
+        assert mock.CountingPassThrough.calls == 1
+
+    def test_memo_without_cache(self, built):
+        import mock
+        flow = _flow(built)
+        flow.cache = None
+        flow.get_test({'X': 'B:(*) + A:({A__f1})', 'y': 'A:({A__f2})'})
+        assert mock.CountingPassThrough.calls == 1
+
+
 class TestDataCache:
     def test_put_get(self):
         c = DataCache(maxsize=1024**3)

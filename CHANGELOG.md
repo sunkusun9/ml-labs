@@ -99,6 +99,27 @@ the library (#150).
   auto-split (#150)
 - `ListTrials` merged an entry's `edges` as a plain dict override, ignoring
   `+`/`-` continuation (#150)
+- Leakage through a plain-`fit` node below a cross-fitting one: its train
+  output was computed from its ancestors *re-processing* train (e.g. a
+  `CrossFitTransformer`'s full model) instead of their fit-time outputs
+  (`result.pkl`, the out-of-fold values it was fitted on). It now reads the
+  fit-time outputs, so downstream Trials see the numbers this node was
+  fitted on. Pipelines with that shape produce different train inputs (#154)
+- `DataCache` sized every entry as a few bytes: what it holds is a
+  `DataWrapper`, which it measured with `sys.getsizeof`. The byte budget
+  never filled and nothing was evicted. Entries are now sized by their
+  native data (#154)
+
+### Performance
+
+- valid/test outputs reuse cached ancestor outputs instead of recomputing
+  the whole chain, and test outputs are cached too — every Trial × fold used
+  to re-run the preprocessing chain for its test inputs. A node read more
+  than once in one call is resolved once even without a cache, and
+  `Trainer.process`/`Inferencer.process` share ancestors across Predictors
+  within a split (#154)
+- DataSource segments copy only the columns they select, not every column
+  of the fold's rows (#154)
 
 ### Breaking, no migration
 

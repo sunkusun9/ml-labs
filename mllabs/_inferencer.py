@@ -76,8 +76,9 @@ class Inferencer:
         for split_idx in range(self.n_splits):
             flow = self._make_flow(split_idx)
             head_outputs = []
+            memo = {}
             for name in target_heads:
-                output = flow._resolve(data, name)
+                output = flow._resolve(data, name, memo)
                 if output is None:
                     continue
                 if self.v is not None:

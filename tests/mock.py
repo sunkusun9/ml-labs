@@ -163,3 +163,42 @@ class EchoCollector(Collector):
 
     def collect(self, context):
         return None
+
+
+class CrossFitMarker:
+    """Fit-time output differs from process output, like a cross-fit node:
+    fit_transform returns X + 100 (stands in for out-of-fold values),
+    transform returns X unchanged (the full model)."""
+    __name__ = 'CrossFitMarker'
+    def __init__(self, **kwargs):
+        pass
+    def fit(self, X, y=None):
+        return self
+    def fit_transform(self, X, y=None):
+        return X + 100
+    def transform(self, X):
+        return X
+
+
+class PassThrough:
+    """Plain-fit identity transform."""
+    __name__ = 'PassThrough'
+    def __init__(self, **kwargs):
+        pass
+    def fit(self, X, y=None):
+        return self
+    def transform(self, X):
+        return X
+
+
+class CountingPassThrough:
+    """Identity transform that counts transform calls on the class."""
+    __name__ = 'CountingPassThrough'
+    calls = 0
+    def __init__(self, **kwargs):
+        pass
+    def fit(self, X, y=None):
+        return self
+    def transform(self, X):
+        type(self).calls += 1
+        return X

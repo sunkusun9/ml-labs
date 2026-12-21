@@ -7,7 +7,7 @@ from pathlib import Path
 
 from sklearn.model_selection import ShuffleSplit
 
-from ._data_wrapper import wrap, unwrap, DataWrapperProvider, RowSlice
+from ._data_wrapper import wrap, unwrap, DataWrapperProvider
 from ._flow import TrainDataFlow
 from ._store import NodeStore
 from ._experimenter_store import ExperimenterStore
@@ -102,8 +102,7 @@ class OuterFold:
         return self.train_data_flows[inner_idx].get_data(data, edges)
 
     def get_test_data(self, edges, inner_idx=0):
-        test_source = RowSlice(self.data, self.test_idx)
-        return self.get_data(test_source, edges, inner_idx)
+        return self.train_data_flows[inner_idx].get_test(edges)
 
 
 

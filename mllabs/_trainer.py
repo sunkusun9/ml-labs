@@ -902,6 +902,7 @@ class Trainer:
         for fold in self.train_folds:
             flow = fold.train_data_flows[0]
             outputs = []
+            memo = {}
             for name in self.predictor_names():
                 if name not in flow.node_objs:
                     # A Predictor's model is in a store of its own, so the
@@ -915,7 +916,7 @@ class Trainer:
                 # this flow's history carries a Predictor's — the definition
                 # is the source of truth for them.
                 flow._node_edges[name] = predictor_edges[name]
-                output = flow._resolve(data, name)
+                output = flow._resolve(data, name, memo)
                 if output is None:
                     continue
                 if v is not None:
