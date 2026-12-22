@@ -87,22 +87,12 @@ def _is_string_col(X, col):
     return False
 
 
-def _is_ordinal(vals):
-    try:
-        iv = sorted(int(v) for v in vals)
-    except (TypeError, ValueError):
-        return False
-    return bool(iv) and iv[0] == 0 and iv == list(range(len(iv)))
-
-
 def _analyze_cols(X, col_list):
     col_info = {}
     for col in col_list:
         vals = _unique_vals(X, col)
         cardinality = len(vals)
-        if _is_integer_col(X, col) and _is_ordinal(vals):
-            col_info[col] = {'type': 'ordinal_int', 'vocab': None, 'cardinality': cardinality}
-        elif _is_integer_col(X, col):
+        if _is_integer_col(X, col):
             col_info[col] = {'type': 'int', 'vocab': sorted(int(v) for v in vals), 'cardinality': cardinality}
         elif _is_string_col(X, col):
             col_info[col] = {'type': 'string', 'vocab': sorted(str(v) for v in vals), 'cardinality': cardinality}
@@ -126,11 +116,7 @@ def _build_embedding_models_from_info(col_info, cat_specs):
         dim = (embedding_dims or {}).get(name) or _auto_emb_dim(cardinality)
         t = info['type']
 
-        if t == 'ordinal_int':
-            model = tf.keras.Sequential([
-                tf.keras.layers.Embedding(cardinality, dim, name=f'emb_{col}'),
-            ], name=f'seq_{col}')
-        elif t == 'int':
+        if t == 'int':
             model = tf.keras.Sequential([
                 tf.keras.layers.IntegerLookup(vocabulary=info['vocab'], mask_token=None, name=f'lookup_{col}'),
                 tf.keras.layers.Embedding(cardinality + 1, dim, name=f'emb_{col}'),

@@ -108,7 +108,7 @@ class _NNBase(BaseEstimator):
         self.embedding_dims_ = self._resolve_embedding_dims()
         for col in self.cat_cols_:
             t   = self.col_info_[col]['type']
-            ext = 'int' if t in ('ordinal_int', 'int') else 'str'
+            ext = 'int' if t == 'int' else 'str'
             dim = self.embedding_dims_[col]
             self.var_specs_.append((col, [col], ('Embedding', dim, ext)))
         if self.cont_cols_:

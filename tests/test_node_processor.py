@@ -168,3 +168,25 @@ class TestPredictProcessorPolarsY:
                                 params={'n_clusters': 2, 'n_init': 1, 'random_state': 0})
         proc.fit(polars_data)
         assert proc.output_vars == ['km__target']
+
+
+@pytest.mark.xfail(strict=True, reason="#154 section 9.3: integer y column names break '_'.join")
+class TestPredictProcessorIntYName:
+    def _fit_process(self, X, y):
+        from sklearn.cluster import KMeans
+        from mllabs._node_processor import PredictProcessor
+        proc = PredictProcessor('km', KMeans, method='fit_predict',
+                                params={'n_clusters': 2, 'n_init': 1, 'random_state': 0})
+        proc.fit_process({'X': X, 'y': y})
+        return proc
+
+    def test_unnamed_pandas_series_y(self):
+        X = PandasWrapper(pd.DataFrame({'a': [0.0, 0.1, 5.0, 5.1]}))
+        y = PandasWrapper(pd.Series([0, 0, 1, 1]))
+        assert self._fit_process(X, y).output_vars == ['km__0']
+
+    def test_numpy_y(self):
+        from mllabs._data_wrapper import NumpyWrapper
+        X = NumpyWrapper(np.array([[0.0], [0.1], [5.0], [5.1]]))
+        y = NumpyWrapper(np.array([0, 0, 1, 1]))
+        assert self._fit_process(X, y).output_vars == ['km__0']

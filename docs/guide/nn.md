@@ -43,15 +43,14 @@ clf = NNClassifier(
 
 ### Categorical columns
 
-Columns passed as `cat_cols` (or auto-detected) are encoded via embedding layers. Three input types are supported:
+Columns passed as `cat_cols` (or auto-detected) are encoded via embedding layers:
 
 | Column type | Encoding |
 |-------------|----------|
-| Ordinal integer (0, 1, 2, …, N-1) | Direct `Embedding` lookup |
-| Arbitrary integer | `IntegerLookup` → `Embedding` |
+| Integer | `IntegerLookup` → `Embedding` |
 | String / object | `StringLookup` → `Embedding` |
 
-Vocabulary is fitted from training data. Unknown values at inference time are handled by the lookup layer's OOV token.
+Vocabulary is fitted from training data. Unknown and missing values at inference time are handled by the lookup layer's OOV token. pandas categoricals are read by value, not by category code.
 
 ### Embedding dimensions
 

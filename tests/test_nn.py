@@ -164,11 +164,12 @@ class TestEmbeddingEncoder:
         assert col_info['color']['cardinality'] == 3
         assert col_info['grade']['cardinality'] == 4
 
-    def test_analyze_ordinal_int(self):
+    def test_analyze_contiguous_int_uses_lookup(self):
         from mllabs.nn._input import _analyze_cols
         df = pd.DataFrame({'x': [0, 1, 2, 3, 0, 1]})
         col_info = _analyze_cols(df, ['x'])
-        assert col_info['x']['type'] == 'ordinal_int'
+        assert col_info['x']['type'] == 'int'
+        assert col_info['x']['vocab'] == [0, 1, 2, 3]
         assert col_info['x']['cardinality'] == 4
 
     def test_analyze_non_ordinal_int(self):
@@ -200,7 +201,7 @@ class TestEmbeddingEncoder:
         col_info = _analyze_cols(pd_df, ['color', 'grade'])
         for col, dim in [('color', 4), ('grade', 3)]:
             t = col_info[col]['type']
-            dtype = 'int32' if t in ('ordinal_int', 'int') else 'string'
+            dtype = 'int32' if t == 'int' else 'string'
             inp = tf.keras.Input(shape=(), dtype=dtype, name=col)
             out = models[col](inp)
             assert out.shape[-1] == dim
@@ -921,3 +922,43 @@ class TestCategoricalExtractionMatchesVocab:
         from mllabs.nn._input import _extract
         X = pd.DataFrame({'c': pd.Categorical([None, None], categories=pd.Index([], dtype='int64'))})
         assert _extract(X, ['c'], np.int32)[:, 0].tolist() == [-1, -1]
+
+
+@requires_tf
+class TestContiguousIntOOV:
+    """0..K-1 integer categories go through IntegerLookup like any other
+    integer vocab, so unseen and missing values land on the OOV slot instead
+    of being clipped onto an existing category."""
+
+    def _lookup(self, train_values):
+        from mllabs.nn._input import _analyze_cols, _build_embedding_models_from_info
+        X = pd.DataFrame({'c': train_values})
+        col_info = _analyze_cols(X, ['c'])
+        models = _build_embedding_models_from_info(col_info, [('c', ['c'], ('Embedding', 2, 'int'))])
+        return models['c'].layers[0]
+
+    def test_unseen_and_missing_map_to_oov(self):
+        lookup = self._lookup(np.array([0, 1, 2, 3]))
+        idx = lookup(tf.constant([0, 1, 2, 3, 7, -1], dtype=tf.int32)).numpy().tolist()
+        assert idx == [1, 2, 3, 4, 0, 0]
+
+    def test_categorical_missing_fit_and_predict(self):
+        from mllabs.nn import NNClassifier
+        train = pd.DataFrame({'c': pd.Categorical([0, 1, 2, None] * 4),
+                              'x': np.arange(16, dtype=np.float32)})
+        clf = NNClassifier(hidden={'units': ()}, epochs=1, batch_size=8,
+                           validation_fraction=0.0, early_stopping=0)
+        clf.fit(train, np.array([0, 1] * 8))
+        assert clf.col_info_['c']['type'] == 'int'
+        test = pd.DataFrame({'c': pd.Categorical([0, 5, None]), 'x': np.zeros(3, dtype=np.float32)})
+        assert np.isfinite(clf.predict_proba(test)).all()
+
+
+@pytest.mark.xfail(strict=True, reason="#154 section 9.2: int categories cast to int32 wrap")
+class TestIntCategoryBeyondInt32:
+    def test_int_vocab_beyond_int32(self):
+        from mllabs.nn._input import _analyze_cols, _extract
+        X = pd.DataFrame({'c': np.array([1, 2**33], dtype=np.int64)})
+        info = _analyze_cols(X, ['c'])['c']
+        out = _extract(X, ['c'], np.int32)[:, 0]
+        assert set(out.tolist()) <= set(info['vocab'])

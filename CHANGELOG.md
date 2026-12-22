@@ -125,6 +125,11 @@ the library (#150).
   line up on the fit frame but shifted on any frame with a different category
   set. Values are now fed; missing stays out-of-vocabulary. String
   categoricals and polars were unaffected (#154)
+- `NNClassifier`/`NNRegressor` fed integer categories that were exactly
+  `0..K-1` at fit straight into `Embedding(K)`, with no out-of-vocabulary
+  slot: an unseen value or a missing one was silently clipped onto an
+  existing category (a `7` read as the `3`). Such columns now go through
+  `IntegerLookup` like any other integer vocabulary (#154)
 - `DataCache` sized every entry as a few bytes: what it holds is a
   `DataWrapper`, which it measured with `sys.getsizeof`. The byte budget
   never filled and nothing was evicted. Entries are now sized by their
@@ -167,6 +172,10 @@ the library (#150).
 Experimenter/Trainer meta, `collectors`, and all three history tables gain
 columns. A project directory created before this release will not open
 against it.
+
+A pickled `NNClassifier`/`NNRegressor` with a `0..K-1` integer categorical
+column was built without a lookup layer; its weights no longer fit the
+rebuilt architecture, so it will not load.
 
 ## [0.10.0] - 2026-08-17
 

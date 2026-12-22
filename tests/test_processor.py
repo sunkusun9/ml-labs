@@ -1232,3 +1232,85 @@ class TestCategoryCodesStable:
         out = filt.transform(comb.transform(test))['a__b']
         assert list(out.cat.categories) == ['x__p', 'y__q']
         assert list(out.cat.codes) == [1, -1]
+
+
+class TestCategoricalProcessorEdgeCases:
+    @requires_polars
+    def test_freq_polars_categorical_input(self):
+        df = pl.DataFrame({'c': ['a', 'a', 'b']}).with_columns(pl.col('c').cast(pl.Categorical))
+        fe = FrequencyEncoder(normalize=False).fit(df)
+        assert fe.transform(df)['c_freq'].to_list() == [2.0, 2.0, 1.0]
+
+    @requires_polars
+    def test_freq_polars_enum_input(self):
+        df = pl.DataFrame({'c': ['a', 'a', 'b']}).with_columns(pl.col('c').cast(pl.Enum(['a', 'b'])))
+        fe = FrequencyEncoder(normalize=False).fit(df)
+        assert fe.transform(df)['c_freq'].to_list() == [2.0, 2.0, 1.0]
+
+    @requires_polars
+    def test_freq_polars_all_null_fit(self):
+        df = pl.DataFrame({'c': pl.Series([None, None], dtype=pl.Utf8)})
+        fe = FrequencyEncoder().fit(df)
+        assert fe.transform(pl.DataFrame({'c': ['a', None]}))['c_freq'].to_list() == [0.0, 0.0]
+
+    @requires_polars
+    def test_freq_polars_int_dtype_mismatch(self):
+        fe = FrequencyEncoder(normalize=False).fit(pl.DataFrame({'c': pl.Series([1, 1, 2], dtype=pl.Int64)}))
+        out = fe.transform(pl.DataFrame({'c': pl.Series([1, 2], dtype=pl.Int32)}))
+        assert out['c_freq'].to_list() == [2.0, 1.0]
+
+    def test_freq_pandas_categorical_input(self):
+        df = pd.DataFrame({'c': pd.Categorical(['a', 'a', 'b', 'c'])})
+        fe = FrequencyEncoder(normalize=False).fit(df)
+        out = fe.transform(pd.DataFrame({'c': pd.Categorical(['a', 'b', 'z'])}))['c_freq']
+        assert out.dtype.kind == 'f'
+        assert out.tolist() == [2.0, 1.0, 0.0]
+
+    @requires_polars
+    def test_oov_polars_empty_categories(self):
+        df = pl.DataFrame({'c': ['a', 'b']})
+        filt = CatOOVFilter(min_frequency=5).fit(df)
+        assert filt.categories_['c'] == []
+        assert filt.transform(df)['c'].to_list() == [None, None]
+
+    @requires_polars
+    def test_oov_polars_empty_categories_with_missing_value(self):
+        df = pl.DataFrame({'c': ['a', 'b']})
+        filt = CatOOVFilter(min_frequency=5, missing_value='OOV').fit(df)
+        assert filt.transform(df)['c'].to_list() == ['OOV', 'OOV']
+
+    def test_oov_pandas_empty_categories(self):
+        df = pd.DataFrame({'c': ['a', 'b']})
+        filt = CatOOVFilter(min_frequency=5).fit(df)
+        assert filt.transform(df)['c'].isna().all()
+
+    @requires_polars
+    def test_oov_polars_categorical_input(self):
+        df = pl.DataFrame({'c': ['a', 'a', 'b']}).with_columns(pl.col('c').cast(pl.Categorical))
+        filt = CatOOVFilter(min_frequency=1, missing_value='OOV').fit(df)
+        assert filt.transform(df)['c'].to_list() == ['a', 'a', 'OOV']
+
+    def test_oov_pandas_string_dtype_input(self):
+        df = pd.DataFrame({'c': pd.array(['a', 'a', None, ''], dtype='string')})
+        filt = CatOOVFilter(missing_value='OOV').fit(df)
+        assert filt.transform(df)['c'].tolist() == ['a', 'a', 'OOV', 'OOV']
+
+    def test_oov_pandas_bool_column(self):
+        df = pd.DataFrame({'c': [True, True, False]})
+        filt = CatOOVFilter().fit(df)
+        assert filt.transform(df)['c'].tolist() == ['True', 'True', 'False']
+
+    def test_oov_numpy_str_dtype(self):
+        arr = np.array([['a'], ['a'], ['b']])
+        filt = CatOOVFilter(columns=[0], min_frequency=1, missing_value='OOV').fit(arr)
+        assert filt.transform(arr)[:, 0].tolist() == ['a', 'a', 'OOV']
+
+
+@requires_polars
+@pytest.mark.xfail(strict=True, reason="#154 section 9.4: polars counts NaN as a value")
+class TestFrequencyEncoderNaN:
+    def test_polars_nan_matches_pandas(self):
+        values = [1.0, 1.0, float('nan')]
+        pd_out = FrequencyEncoder(normalize=False).fit(pd.DataFrame({'c': values})).transform(pd.DataFrame({'c': values}))['c_freq'].tolist()
+        pl_out = FrequencyEncoder(normalize=False).fit(pl.DataFrame({'c': values})).transform(pl.DataFrame({'c': values}))['c_freq'].to_list()
+        assert pl_out == pd_out
