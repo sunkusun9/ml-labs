@@ -162,7 +162,7 @@ def _y_name(y_columns):
         return 'prediction'
     if isinstance(y_columns, (str, bytes)) or not isinstance(y_columns, Iterable):
         return y_columns
-    return '_'.join(y_columns)
+    return '_'.join(map(str, y_columns))
 
 
 class PredictProcessor():

@@ -1307,10 +1307,28 @@ class TestCategoricalProcessorEdgeCases:
 
 
 @requires_polars
-@pytest.mark.xfail(strict=True, reason="#154 section 9.4: polars counts NaN as a value")
 class TestFrequencyEncoderNaN:
     def test_polars_nan_matches_pandas(self):
         values = [1.0, 1.0, float('nan')]
         pd_out = FrequencyEncoder(normalize=False).fit(pd.DataFrame({'c': values})).transform(pd.DataFrame({'c': values}))['c_freq'].tolist()
         pl_out = FrequencyEncoder(normalize=False).fit(pl.DataFrame({'c': values})).transform(pl.DataFrame({'c': values}))['c_freq'].to_list()
         assert pl_out == pd_out
+
+    def test_polars_nan_left_out_of_the_proportion(self):
+        values = [1.0, 1.0, 2.0, float('nan')]
+        pd_out = FrequencyEncoder().fit(pd.DataFrame({'c': values})).transform(pd.DataFrame({'c': values}))['c_freq'].tolist()
+        pl_out = FrequencyEncoder().fit(pl.DataFrame({'c': values})).transform(pl.DataFrame({'c': values}))['c_freq'].to_list()
+        assert pl_out == pytest.approx(pd_out)
+
+    def test_numpy_nan_matches_pandas(self):
+        values = [1.0, 1.0, 2.0, float('nan')]
+        pd_out = FrequencyEncoder().fit(pd.DataFrame({'c': values})).transform(pd.DataFrame({'c': values}))['c_freq'].tolist()
+        arr = np.array(values).reshape(-1, 1)
+        np_out = FrequencyEncoder().fit(arr).transform(arr)[:, 0].tolist()
+        assert np_out == pytest.approx(pd_out)
+
+    def test_polars_nan_and_null_together(self):
+        df = pl.DataFrame({'c': [1.0, None, float('nan'), 1.0]})
+        enc = FrequencyEncoder(normalize=False).fit(df)
+        assert enc.freq_['c'] == {1.0: 2}
+        assert enc.transform(df)['c_freq'].to_list() == [2.0, 0.0, 0.0, 2.0]

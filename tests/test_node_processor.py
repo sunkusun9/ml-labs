@@ -170,7 +170,6 @@ class TestPredictProcessorPolarsY:
         assert proc.output_vars == ['km__target']
 
 
-@pytest.mark.xfail(strict=True, reason="#154 section 9.3: integer y column names break '_'.join")
 class TestPredictProcessorIntYName:
     def _fit_process(self, X, y):
         from sklearn.cluster import KMeans

@@ -172,6 +172,16 @@ the library (#150).
   counted them at fit (shrinking every normalized frequency) and returned
   null for them at transform. Nulls are now excluded at fit and encoded as
   `0`, as with pandas (#154)
+- `FrequencyEncoder` counted float NaN as a value on polars and numpy input;
+  pandas leaves it out. NaN is now excluded at fit like null and encodes as
+  `0` (#154)
+- `mllabs.nn` cast integer categories to `int32` for the model input, so a
+  value beyond the int32 range (a hashed ID, say) wrapped onto another value
+  or the OOV slot without a word. They are fed as `int64`, which
+  `IntegerLookup` uses anyway (#154)
+- `PredictProcessor` raised `TypeError` building the output name when `y`'s
+  column names are integers — an unnamed pandas Series or a numpy array
+  (#154)
 - A Trial failing on one inner fold left Collectors that aggregate over inner
   folds (`StackingCollector`, `ModelAttrCollector`, `ProcessCollector`)
   unable to ever complete that outer fold: the failure discarded the node's
