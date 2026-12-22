@@ -1198,18 +1198,37 @@ class TestCrossFitTransformer:
         assert (oof.iloc[:, 0] == -1.0).all()
 
 
-@pytest.mark.xfail(strict=True, reason="#154 section 7.2: categories re-inferred per transform")
 class TestCategoryCodesStable:
-    """A value must get the same category code at transform as at fit —
-    models that read pandas/polars categoricals by code otherwise see a
-    different category for the same value."""
+    """CatConverter / CatPairCombiner infer categories per transform; a
+    following CatOOVFilter pins them so a value keeps its fit-time code."""
 
-    def test_cat_converter_pandas(self):
+    def test_cat_converter_then_oov_filter_pandas(self):
         from mllabs.processor import CatConverter
         train = pd.DataFrame({'c': ['a', 'b', 'c']})
-        test = pd.DataFrame({'c': ['c', 'c']})
+        test = pd.DataFrame({'c': ['c', 'c', 'z']})
         cc = CatConverter().fit(train)
-        fit_cats = list(cc.transform(train)['c'].cat.categories)
-        out = cc.transform(test)['c']
-        assert list(out.cat.categories) == fit_cats
-        assert list(out.cat.codes) == [2, 2]
+        filt = CatOOVFilter().fit(cc.transform(train))
+        fit_out = filt.transform(cc.transform(train))['c']
+        out = filt.transform(cc.transform(test))['c']
+        assert list(out.cat.categories) == list(fit_out.cat.categories)
+        assert list(out.cat.codes) == [2, 2, -1]
+
+    @requires_polars
+    def test_cat_converter_then_oov_filter_polars(self):
+        from mllabs.processor import CatConverter
+        train = pl.DataFrame({'c': ['a', 'b', 'c']})
+        test = pl.DataFrame({'c': ['c', 'c', 'z']})
+        cc = CatConverter().fit(train)
+        filt = CatOOVFilter().fit(cc.transform(train))
+        out = filt.transform(cc.transform(test))['c']
+        assert out.dtype == pl.Enum(['a', 'b', 'c'])
+        assert out.to_physical().to_list() == [2, 2, None]
+
+    def test_pair_combiner_then_oov_filter_pandas(self):
+        train = pd.DataFrame({'a': ['x', 'y'], 'b': ['p', 'q']})
+        test = pd.DataFrame({'a': ['y', 'x'], 'b': ['q', 'q']})
+        comb = CatPairCombiner(pairs=[('a', 'b')]).fit(train)
+        filt = CatOOVFilter().fit(comb.transform(train))
+        out = filt.transform(comb.transform(test))['a__b']
+        assert list(out.cat.categories) == ['x__p', 'y__q']
+        assert list(out.cat.codes) == [1, -1]
