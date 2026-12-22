@@ -536,6 +536,7 @@ predictors(name PK, desc, processor, method, adapter, params, edges, tag,
   - `status`: `'collected'`(결과 반환) / `'empty'`(예외 없이 `None`) / `'error'`. **`empty`를 따로 가르는 게 핵심** — 실패와 "수집할 게 없음"이 둘 다 `None`이면 구분이 안 된다(보통 `output_var` 설정 실수)
   - `info`(에러 시 JSON): `{phase, type, message, traceback}`. `phase`는 `'output'`(공용 `obj.process` 준비) / `'ext'`(ProcessCollector의 `output_ext`) / `'collect'` / `'push'`
   - `elapsed`는 **`collect()` 호출 시간만** — 단일/멀티 워커에서 같은 의미가 되도록(멀티에선 push가 부모에서 돎)
+  - `record_all(rows)`가 커넥션 하나 + `executemany`로 쓴다(`record`는 한 행짜리 위임). `TrialHistTracker`가 fold 하나의 outcome을 한 번에 넘긴다
   - `record`/`record_all`/`get_hist(collector_name=, node_name=, status=, pipeline_version=, data_version=)`/`get_status(collector_name, node_name=)`/`get_info`/`get_errors(collector_name=)`/`remove_hist(collector_name=, node_name=)`
   - `get_status`/`get_info`의 키는 `(node_name, outer_idx, inner_idx)`
   - **게이트가 아니라 로그** — `experiment_hist`와 달리 이걸 보고 뭘 스킵하지 않는다. 다만 "`'built'`로 스킵된 fold엔 수집 기록이 없다"가 조회로 드러나서, 이미 다 돌린 실험에 collector를 새로 붙여 `exp()`를 다시 불렀을 때 아무것도 수집 안 되는 상황이 무증상으로 지나가지 않는다
@@ -559,14 +560,15 @@ predictors(name PK, desc, processor, method, adapter, params, edges, tag,
   - `has_node(node)`: 수집 결과 보유 여부
   - `reset_nodes(nodes)`: base는 `self._buf`에서 해당 노드 제거 — 서브클래스는 `super().reset_nodes(nodes)` 먼저 호출 후 자신의 disk/cache 정리
   - `save()`/`load()`는 없다 — 정의는 `CollectorStore`가, 데이터는 각 서브클래스가 자기 `path`에 이미 즉시 기록한다
-  - `_get_nodes(nodes, available)`: None/list/str(regex) 패턴 매칭
+  - `_get_nodes(nodes, available)`: None/list/str(regex) 패턴 매칭 — 전 서브클래스 공용
+  - 디렉토리 기반 저장(`{path}/{node}/...`)을 쓰는 서브클래스(Stacking/ModelAttr/Output/Process/SHAP)는 base의 `_get_saved_nodes`/`_has_node_dir`/`_remove_node_dirs`를 공유한다. `MetricCollector`만 db라 자기 것을 쓴다. inner 집계는 모듈 함수 `aggregate(data_cls, method, iterator)`(mean/mode/simple) 하나
   - context: `{node_spec, processor, info, input, outer_idx, inner_idx, output_train, output_valid, output_test, output_ext}` — `node_spec`은 `ProcessorSpec`, `info`는 `_process()`의 info dict
 
 - **MetricCollector** (`_metric.py`): 메트릭 수집
   - `output_var`(DSL 문자열 또는 None), `metric_func`, `include_train`
   - target: `context['input'][2]['y']`(test), 예측값: `eval_expr(parse(output_var), output_test, processor=context['processor'])`로 컬럼 선택. `include_train`이면 train/valid도
   - `_on_attach`: `metric_func`에 `on_attach`가 있으면 자동 전파
-  - 저장: `push()` 오버라이드로 inner fold 결과 발생 시 즉시 `metrics.db` INSERT
+  - 저장: `push()` 오버라이드로 inner fold 결과 발생 시 즉시 `metrics.db` INSERT. 테이블은 db 파일이 없을 때만 만든다(push마다 `mkdir`+`CREATE` 안 함). `get_metrics`는 노드 전체를 쿼리 하나로 읽는다
   - 쿼리: `get_metric(node)`, `get_metrics(nodes)`, `get_metrics_agg(nodes, inner_fold, outer_fold, include_std)`
 
 - **ProbToLabel** (`_metric.py`): predict_proba → label 변환 후 metric 적용
@@ -580,7 +582,8 @@ predictors(name PK, desc, processor, method, adapter, params, edges, tag,
 - **StackingCollector** (`_stacking.py`): 스태킹 데이터 수집
   - `__init__(name, connector, output_var, method='mean')` — experimenter 불필요, `_on_attach` 없음
   - **집계는 읽기 시점으로 미룬다** — `_flush_outer`는 inner 결과를 집계하지 않고 **리스트 그대로** `{node}/{outer_idx}.pkl`에 outer마다 바로 쓴다(전 outer를 메모리에 모았다가 한 번에 쓰면 세션이 끊길 때 끝난 outer까지 잃는다). `get_dataset(experimenter, ...)`가 experimenter에서 `data_cls`/`n_splits`/index/target을 얻어 그때 집계·결합(index/target은 설정이 아니라 데이터셋 크기의 배열이라 인스턴스에 들고 있지 않음)
-  - `_aggregate(data_cls, iterator)`: `method`(mean/mode/simple)에 따라 `data_cls`의 static 메서드 호출
+  - inner 집계는 base의 `aggregate(data_cls, self.method, ...)`
+  - **target**: Connector의 `edges['y']`가 있으면 그것, 없으면 Pipeline DataSource의 `targets`, 둘 다 없으면 `get_dataset(include_target=True)`가 `ValueError`. 예전엔 `y` edge가 없으면 target이 말없이 빠졌다
   - 쿼리: **`get_dataset(experimenter, nodes=None, include_target=True)`** — experimenter가 필수 인자. 저장된 outer가 그 experimenter의 `0..get_n_splits()-1`과 다르면 `ValueError`(일부 outer만 있는 것도 여기서 걸린다). `has_node`는 outer가 하나라도 있으면 참
 
 - **ModelAttrCollector** (`_model_attr.py`): 모델 속성 수집 (feature_importances 등)
@@ -591,8 +594,8 @@ predictors(name PK, desc, processor, method, adapter, params, edges, tag,
 
 - **SHAPCollector** (`_shap.py`): SHAP value 수집 및 분석
   - `explainer_cls`(default=shap.TreeExplainer), `data_filter`(DataFilter 인스턴스)
-  - train/valid 각각 필터 적용 → SHAP 계산 → raw output 저장
-  - 결과: `results[node][(idx, inner_idx)] = {'train', 'valid', 'train_index', 'valid_index', 'columns'}`
+  - train에만 필터 적용 → SHAP 계산 → raw output 저장. valid는 계산하지 않는다 — 분석 메소드가 전부 `'train'`만 읽어서 explainer 호출 하나가 통째로 버려졌다
+  - 결과: `results[node][(idx, inner_idx)] = {'train', 'train_index', 'columns'}`
   - 분석: `get_feature_importance(node, idx)` → inner fold별 `pd.Series` 리스트
   - 분석: `get_feature_importance_agg(node, agg_inner='mean', agg_outer='mean')` → agg_inner=None이면 MultiIndex, agg_outer=None이면 DataFrame, 둘 다 설정이면 Series
   - SHAP 3D array(multiclass) 지원: `(n_samples, n_features, n_classes)` → class축 평균 후 처리

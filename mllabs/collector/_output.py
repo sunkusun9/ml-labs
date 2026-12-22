@@ -1,14 +1,10 @@
 import pickle
-import re
-import shutil
 
 from ._base import Collector
 from .._edge_dsl import parse, eval_expr
 
 
 class OutputCollector(Collector):
-    _SAVE_EXCLUDE = {'_buf': dict}
-
     def __init__(self, name, connector, output_var, include_train=False):
         super().__init__(name, connector)
         self.output_var = output_var
@@ -50,30 +46,11 @@ class OutputCollector(Collector):
             pickle.dump(result, f)
 
     def has_node(self, node):
-        if self.path is None:
-            return False
-        p = self.path / node
-        return p.is_dir() and any(p.glob('*.pkl'))
+        return self._has_node_dir(node)
 
     def reset_nodes(self, nodes):
         super().reset_nodes(nodes)
-        for node in nodes:
-            p = self.path / node
-            if p.exists():
-                shutil.rmtree(p)
-
-    def _get_saved_nodes(self):
-        if self.path is None or not self.path.exists():
-            return []
-        return [p.name for p in self.path.iterdir()
-                if p.is_dir() and any(p.glob('*.pkl'))]
-
-    def _get_nodes(self, nodes, available):
-        if nodes is None:
-            return available
-        if isinstance(nodes, list):
-            return [n for n in nodes if n in set(available)]
-        return [n for n in available if re.search(nodes, n)]
+        self._remove_node_dirs(nodes)
 
     def get_output(self, node, outer_idx, inner_idx):
         p = self.path / node / f'{outer_idx}_{inner_idx}.pkl'

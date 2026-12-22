@@ -191,6 +191,9 @@ the library (#150).
   raise `FileNotFoundError` when listing nodes before anything was
   collected (#154)
 - `ProcessCollector.get_output` dropped the external data's index (#154)
+- `StackingCollector.get_dataset` silently left the target out when the
+  Connector had no `'y'` edge. It now falls back to the DataSource's
+  declared `targets`, and raises when there is neither (#154)
 
 ### Performance
 
@@ -219,6 +222,11 @@ the library (#150).
 - `ProcessCollector` no longer pickles its attached Experimenter — data,
   fold flows and all — into every worker under `n_jobs > 1`; its
   `__getstate__` had dropped the base class's exclusion (#154)
+- `SHAPCollector` no longer computes and stores SHAP values for the valid
+  split, which no analysis method read — one explainer call per fold (#154)
+- `CollectHist` writes a fold's outcomes in one connection instead of one
+  per Collector; `MetricCollector` creates its table once instead of on
+  every push, and `get_metrics` reads all nodes in one query (#154)
 
 ### Breaking, no migration
 

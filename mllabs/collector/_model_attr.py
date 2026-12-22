@@ -1,6 +1,4 @@
 import pickle
-import re
-import shutil
 
 import pandas as pd
 
@@ -51,32 +49,11 @@ class ModelAttrCollector(Collector):
         return result
 
     def has_node(self, node):
-        if self.path is None:
-            return False
-        p = self.path / node
-        return p.is_dir() and any(p.glob('*.pkl'))
+        return self._has_node_dir(node)
 
     def reset_nodes(self, nodes):
         super().reset_nodes(nodes)
-        if self.path is None:
-            return
-        for node in nodes:
-            p = self.path / node
-            if p.exists():
-                shutil.rmtree(p)
-
-    def _get_saved_nodes(self):
-        if self.path is None or not self.path.exists():
-            return []
-        return [p.name for p in self.path.iterdir()
-                if p.is_dir() and any(p.glob('*.pkl'))]
-
-    def _get_nodes(self, nodes, available):
-        if nodes is None:
-            return available
-        if isinstance(nodes, list):
-            return [n for n in nodes if n in set(available)]
-        return [n for n in available if re.search(nodes, n)]
+        self._remove_node_dirs(nodes)
 
     def get_attr(self, node, idx=None):
         result = self._load_results(node)

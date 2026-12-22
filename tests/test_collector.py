@@ -446,6 +446,32 @@ class TestStackingCollector:
         ds_loaded = loaded.get_dataset(built_exp.e)
         pd.testing.assert_frame_equal(ds_orig, ds_loaded)
 
+    def test_get_dataset_without_target_source_raises(self, built_exp):
+        sc = built_exp.e.collectors.set_collector('stk', 'mllabs.StackingCollector', 'mllabs._connector.Connector', params={'output_var': None})
+        _run(built_exp, collectors=[sc.name])
+        with pytest.raises(ValueError, match="no 'y' edge"):
+            sc.get_dataset(built_exp.e)
+
+    def test_get_dataset_target_from_datasource(self, tmp_path, sample_data):
+        project = _project(tmp_path / 'proj_targets', sample_data)
+        _pipeline_version(project)
+        project.pipeline.set_datasource(
+            {'f1': 'numerical', 'f2': 'numerical', 'f3': 'numerical', 'target': 'binary'},
+            targets=['target'])
+        e = project.set_experimenter('exp_t', 'train',
+                                     sp=ShuffleSplit(n_splits=2, test_size=0.2, random_state=42),
+                                     pipeline_version=project.pipeline.build().version)
+        e.build()
+        built = Built(project=project, e=e,
+                      trial=Trial('dt', TREE, EDGES, params={'max_depth': 3, 'random_state': 42}))
+        sc = e.collectors.set_collector('stk', 'mllabs.StackingCollector', 'mllabs._connector.Connector', params={'output_var': None})
+        _run(built, collectors=[sc.name])
+        ds = sc.get_dataset(e)
+        assert 'target' in ds.columns
+        expected = e.data.data['target'].iloc[np.concatenate(
+            [e.outer_folds[i].test_idx for i in range(e.get_n_splits())])]
+        np.testing.assert_array_equal(ds['target'].to_numpy(), expected.to_numpy())
+
     def test_get_dataset_nothing_collected_is_none(self, built_exp):
         sc = built_exp.e.collectors.set_collector('stk', 'mllabs.StackingCollector', 'mllabs._connector.Connector', params={'output_var': None})
         assert sc.get_dataset(built_exp.e) is None
@@ -733,6 +759,10 @@ class TestSHAPCollector:
         sc = self._make_sc(built_exp)
         assert sc.has_node('dt')
 
+    def test_stores_train_shap_only(self, built_exp):
+        sc = self._make_sc(built_exp)
+        assert set(sc._load_result('dt', 0, 0)) == {'train', 'train_index', 'columns'}
+
     def test_get_feature_importance_returns_list(self, built_exp):
         sc = self._make_sc(built_exp)
         result = sc.get_feature_importance('dt', 0)
@@ -951,6 +981,18 @@ class TestCollectHist:
         rows = collectors.hist.get_hist(collector_name='count')
         assert {(r['outer_idx'], r['inner_idx']) for r in rows} == self._folds(built_exp_inner.e)
         assert all(r['node_name'] == 'dt' and r['status'] == 'collected' for r in rows)
+
+    def test_record_all_writes_every_row(self, tmp_path):
+        from mllabs import CollectHist
+        hist = CollectHist(tmp_path)
+        hist.record_all([
+            dict(collector_name='a', node_name='n', outer_idx=0, inner_idx=0, status='collected'),
+            dict(collector_name='b', node_name='n', outer_idx=0, inner_idx=0, status='error',
+                 info={'phase': 'collect'}),
+        ])
+        hist.record('a', 'n', 1, 0, status='empty')
+        assert hist.get_status('a') == {('n', 0, 0): 'collected', ('n', 1, 0): 'empty'}
+        assert hist.get_info('b') == {('n', 0, 0): {'phase': 'collect'}}
 
     def test_row_carries_the_stamp_of_the_run(self, built_exp):
         collectors = built_exp.e.collectors

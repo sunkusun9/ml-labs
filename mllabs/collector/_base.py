@@ -1,3 +1,17 @@
+import re
+import shutil
+
+
+def aggregate(data_cls, method, iterator):
+    if method == 'mean':
+        return data_cls.mean(iterator)
+    if method == 'mode':
+        return data_cls.mode(iterator)
+    if method == 'simple':
+        return data_cls.simple(iterator)
+    raise ValueError(f"Unsupported method: {method}")
+
+
 class Collector:
     _SAVE_EXCLUDE = {'_buf': dict}  # {attr: factory} — load 시 factory()로 초기화
     data_param = None
@@ -40,6 +54,34 @@ class Collector:
 
     def has_node(self, node):
         return False
+
+    def _get_nodes(self, nodes, available):
+        if nodes is None:
+            return available
+        if isinstance(nodes, list):
+            wanted = set(nodes)
+            return [n for n in available if n in wanted]
+        return [n for n in available if re.search(nodes, n)]
+
+    def _get_saved_nodes(self):
+        if self.path is None or not self.path.exists():
+            return []
+        return [p.name for p in self.path.iterdir()
+                if p.is_dir() and any(p.glob('*.pkl'))]
+
+    def _has_node_dir(self, node):
+        if self.path is None:
+            return False
+        p = self.path / node
+        return p.is_dir() and any(p.glob('*.pkl'))
+
+    def _remove_node_dirs(self, nodes):
+        if self.path is None:
+            return
+        for node in nodes:
+            p = self.path / node
+            if p.exists():
+                shutil.rmtree(p)
 
     def abort_node(self, node, outer_idx):
         node_buf = self._buf.get(node)

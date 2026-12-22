@@ -1,11 +1,9 @@
 import pickle
-import re
-import shutil
 import uuid
 
 import numpy as np
 
-from ._base import Collector
+from ._base import Collector, aggregate
 from .._edge_dsl import parse, eval_expr
 from .._data_wrapper import wrap
 
@@ -37,50 +35,23 @@ class ProcessCollector(Collector):
             return None
         return output.select_columns(cols)
 
-    def _aggregate(self, iterator):
-        if self.method == 'mean':
-            return self._data_cls.mean(iterator)
-        elif self.method == 'mode':
-            return self._data_cls.mode(iterator)
-        elif self.method == 'simple':
-            return self._data_cls.simple(iterator)
-        raise ValueError(f"Unsupported method: {self.method}")
-
     def _flush_outer(self, node, outer_idx, inner_list):
         valid_results = [r for r in inner_list if r is not None]
         if not valid_results:
             return
-        aggregated = valid_results[0] if len(valid_results) == 1 else self._aggregate(iter(valid_results))
+        aggregated = (valid_results[0] if len(valid_results) == 1
+                      else aggregate(self._data_cls, self.method, iter(valid_results)))
         node_dir = self.path / node
         node_dir.mkdir(parents=True, exist_ok=True)
         with open(node_dir / f'{outer_idx}.pkl', 'wb') as f:
             pickle.dump({'data': aggregated.to_array(), 'columns': aggregated.get_columns()}, f)
 
     def has_node(self, node):
-        if self.path is None:
-            return False
-        p = self.path / node
-        return p.is_dir() and any(p.glob('*.pkl'))
+        return self._has_node_dir(node)
 
     def reset_nodes(self, nodes):
         super().reset_nodes(nodes)
-        for node in nodes:
-            p = self.path / node
-            if p.exists():
-                shutil.rmtree(p)
-
-    def _get_saved_nodes(self):
-        if self.path is None or not self.path.exists():
-            return []
-        return [p.name for p in self.path.iterdir()
-                if p.is_dir() and any(p.glob('*.pkl'))]
-
-    def _get_nodes(self, nodes, available):
-        if nodes is None:
-            return available
-        if isinstance(nodes, list):
-            return [n for n in nodes if n in set(available)]
-        return [n for n in available if re.search(nodes, n)]
+        self._remove_node_dirs(nodes)
 
     def _load_node(self, node, agg):
         p = self.path / node
@@ -95,13 +66,7 @@ class ProcessCollector(Collector):
         if len(arrays) == 1:
             return self._data_cls.from_output(arrays[0], cols), cols
         wrapped = [self._data_cls.from_output(a, cols) for a in arrays]
-        if agg == 'mean':
-            return self._data_cls.mean(iter(wrapped)), cols
-        elif agg == 'mode':
-            return self._data_cls.mode(iter(wrapped)), cols
-        elif agg == 'simple':
-            return self._data_cls.simple(iter(wrapped)), cols
-        raise ValueError(f"Unsupported agg: {agg}")
+        return aggregate(self._data_cls, agg, iter(wrapped)), cols
 
     def get_output(self, nodes=None, agg='mean'):
         node_names = self._get_nodes(nodes, self._get_saved_nodes())

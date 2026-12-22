@@ -1,6 +1,4 @@
 import pickle
-import re
-import shutil
 
 import numpy as np
 import pandas as pd
@@ -20,20 +18,13 @@ class SHAPCollector(Collector):
         self._cache = {}  # {node: {(outer_idx, inner_idx): result}}
 
     def collect(self, context):
-        train_data, valid_data, test_data = context['input']
-
-        model = context['processor'].obj
-        explainer = self.explainer_cls(model)
-
+        train_data = context['input'][0]
+        explainer = self.explainer_cls(context['processor'].obj)
         if self.data_filter is not None:
             train_data = self.data_filter(train_data)
-            if valid_data is not None:
-                valid_data = self.data_filter(valid_data)
         return {
             'train': explainer.shap_values(unwrap(train_data['X'])),
-            'valid': explainer.shap_values(unwrap(valid_data['X'])) if valid_data is not None and 'X' in valid_data else None,
             'train_index': train_data['X'].get_index(),
-            'valid_index': valid_data['X'].get_index() if valid_data is not None and 'X' in valid_data else None,
             'columns': list(context['processor'].X_),
         }
 
@@ -47,36 +38,18 @@ class SHAPCollector(Collector):
                 pickle.dump(result, f)
 
     def has_node(self, node):
-        if node in self._cache:
-            return True
-        if self.path is None:
-            return False
-        p = self.path / node
-        return p.is_dir() and any(p.glob('*.pkl'))
+        return node in self._cache or self._has_node_dir(node)
 
     def reset_nodes(self, nodes):
         super().reset_nodes(nodes)
         for node in nodes:
             self._cache.pop(node, None)
-            if self.path is not None:
-                p = self.path / node
-                if p.exists():
-                    shutil.rmtree(p)
+        self._remove_node_dirs(nodes)
 
     def _get_saved_nodes(self):
         if self.path is None:
             return list(self._cache.keys())
-        if not self.path.exists():
-            return []
-        return [p.name for p in self.path.iterdir()
-                if p.is_dir() and any(p.glob('*.pkl'))]
-
-    def _get_nodes(self, nodes, available):
-        if nodes is None:
-            return available
-        if isinstance(nodes, list):
-            return [n for n in nodes if n in set(available)]
-        return [n for n in available if re.search(nodes, n)]
+        return super()._get_saved_nodes()
 
     def _shap_to_importance(self, shap_vals, columns):
         if isinstance(shap_vals, list):

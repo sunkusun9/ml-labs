@@ -160,7 +160,7 @@ collectors.set_collector(
 )
 ```
 
-The Connector's `'y'` edge is not only for matching — `get_dataset(include_target=True)` reads it to append the target column.
+The Connector's `'y'` edge is not only for matching — `get_dataset(include_target=True)` reads it to append the target column. Without one, the target is the Pipeline DataSource's declared `targets`; with neither, `get_dataset` raises unless you pass `include_target=False`.
 
 ```python
 ds = collectors.get_collector('stack').get_dataset(e)
@@ -215,7 +215,7 @@ collectors.set_collector(
 )
 ```
 
-`explainer_cls` defaults to `shap.TreeExplainer`. `data_filter` subsamples train and valid before the values are computed.
+`explainer_cls` defaults to `shap.TreeExplainer`. SHAP values are computed on each fold's training rows; `data_filter` subsamples them first.
 
 ```python
 sc = collectors.get_collector('shap')
