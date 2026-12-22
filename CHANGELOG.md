@@ -129,6 +129,13 @@ the library (#150).
   `DataWrapper`, which it measured with `sys.getsizeof`. The byte budget
   never filled and nothing was evicted. Entries are now sized by their
   native data (#154)
+- A `PredictProcessor` with a polars `y` named its `fit_process` output
+  `{node}__t_a_r_g_e_t` (the column name joined character by character);
+  `fit` already named it `{node}__target` (#154)
+- `CatOOVFilter` left polars nulls null instead of mapping them to
+  `missing_value`, unlike pandas and numpy (#154)
+- `FrequencyEncoder(normalize=False)` raised `SchemaError` on polars input
+  (#154)
 
 ### Performance
 
@@ -147,6 +154,9 @@ the library (#150).
 - `ProcessCollector` external data goes through the fold cache like the
   fold's own splits, so the preprocessing chain runs once per fold rather
   than once per Trial × fold (#154)
+- `CatOOVFilter` and `FrequencyEncoder` transform with vectorized pandas
+  and native polars expressions instead of a per-value Python loop /
+  `map_elements` (#154)
 
 ### Breaking, no migration
 

@@ -157,6 +157,14 @@ class TransformProcessor():
             output_vars = [f"{self.name}__{col}" for col in cols]
         return wrapper_class.from_output(result, output_vars, data_index)
 
+def _y_name(y_columns):
+    if not y_columns:
+        return 'prediction'
+    if isinstance(y_columns, (str, bytes)) or not isinstance(y_columns, Iterable):
+        return y_columns
+    return '_'.join(y_columns)
+
+
 class PredictProcessor():
     def __init__(self, name, estimator, method='predict', adapter = None, params = {}):
         """*estimator* and *params* arrive already resolved — see
@@ -190,11 +198,7 @@ class PredictProcessor():
             fit_params = sampler.sample(fit_params)
         self.obj.fit(**fit_params)
 
-        if isinstance(self.y_columns, Iterable) and not isinstance(self.y_columns, (str, bytes)):
-            y_name = '_'.join(self.y_columns) if self.y_columns else 'prediction'
-        else:
-            y_name = self.y_columns if self.y_columns else 'prediction'
-        
+        y_name = _y_name(self.y_columns)
         if self.method == 'predict':
             self.output_vars = [f"{self.name}__{y_name}"]
         elif self.method == 'predict_proba':
@@ -225,8 +229,7 @@ class PredictProcessor():
         else:
             predictions = self.obj.fit_predict(**fit_params)
 
-        y_name = '_'.join(self.y_columns) if self.y_columns else 'prediction'
-        col_name = f"{self.name}__{y_name}"
+        col_name = f"{self.name}__{_y_name(self.y_columns)}"
         column_names = [col_name]
         self.output_vars = column_names
 

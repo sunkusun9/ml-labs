@@ -603,6 +603,52 @@ class TestCatOOVFilter:
         assert result[0, 0] == "a"
         assert result[2, 0] == "OOV"
 
+    def test_numpy_missing_maps_to_missing_value(self):
+        arr = np.array([["a"], ["a"], [None], [np.nan], [""], ["a"]], dtype=object)
+        filt = CatOOVFilter(columns=[0], missing_value="OOV")
+        filt.fit(arr)
+        assert filt.categories_[0] == ["a"]
+        result = filt.transform(arr)
+        assert result[:, 0].tolist() == ["a", "a", "OOV", "OOV", "OOV", "a"]
+
+    def test_pandas_int_column(self):
+        df = pd.DataFrame({"c": [1, 1, 2, 2, 3]})
+        filt = CatOOVFilter(min_frequency=1)
+        filt.fit(df)
+        result = filt.transform(pd.DataFrame({"c": [1, 3, 9]}))
+        values = result["c"].tolist()
+        assert values[0] == "1"
+        assert pd.isna(values[1]) and pd.isna(values[2])
+        assert result["c"].cat.categories.tolist() == ["1", "2"]
+
+    def test_pandas_empty_string_kept_when_not_missing(self):
+        df = pd.DataFrame({"c": ["", "", "a", "a"]})
+        filt = CatOOVFilter(treat_empty_string_as_missing=False)
+        filt.fit(df)
+        assert filt.transform(df)["c"].tolist() == ["", "", "a", "a"]
+
+    @requires_polars
+    def test_polars_none_and_empty(self, oov_polars_df):
+        filt = CatOOVFilter(missing_value="OOV")
+        filt.fit(oov_polars_df)
+        test_df = pl.DataFrame({"cat1": [None, "", "a", "UNSEEN"], "cat2": ["x", "x", "x", "x"]})
+        assert filt.transform(test_df)["cat1"].to_list() == ["OOV", "OOV", "a", "OOV"]
+
+    @requires_polars
+    def test_polars_no_missing_value_gives_null(self, oov_polars_df):
+        filt = CatOOVFilter(min_frequency=1)
+        filt.fit(oov_polars_df)
+        result = filt.transform(oov_polars_df)
+        assert result["cat1"].to_list() == ["a", "a", "b", "b", None]
+
+    @requires_polars
+    def test_polars_int_column(self):
+        df = pl.DataFrame({"c": [1, 1, 2, 2, 3]})
+        filt = CatOOVFilter(min_frequency=1)
+        filt.fit(df)
+        result = filt.transform(pl.DataFrame({"c": [1, 3, None]}))
+        assert result["c"].to_list() == ["1", None, None]
+
     def test_get_feature_names_out(self, oov_pandas_df):
         filt = CatOOVFilter(columns=["cat1"])
         filt.fit(oov_pandas_df)
@@ -734,6 +780,22 @@ class TestFrequencyEncoder:
         unseen = np.array([[99.0]])
         result = fe.transform(unseen)
         assert result[0, 0] == 0.0
+
+    def test_numpy_multiple_columns(self):
+        arr = np.array([[1, 5], [1, 5], [2, 5], [3, 6]])
+        fe = FrequencyEncoder(normalize=False)
+        fe.fit(arr)
+        result = fe.transform(np.array([[1, 6], [9, 5]]))
+        assert result.tolist() == [[2.0, 1.0], [0.0, 3.0]]
+
+    @requires_polars
+    def test_polars_null_and_strings(self):
+        df = pl.DataFrame({'c': ['a', 'a', 'b', None]})
+        fe = FrequencyEncoder(normalize=False)
+        fe.fit(df)
+        result = fe.transform(pl.DataFrame({'c': ['a', 'b', 'z', None]}))
+        assert result['c_freq'].dtype == pl.Float64
+        assert result['c_freq'].to_list() == [2.0, 1.0, 0.0, None]
 
 
 class TestColSelector:
