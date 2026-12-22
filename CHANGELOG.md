@@ -222,6 +222,10 @@ the library (#150).
 - `ProcessCollector` no longer pickles its attached Experimenter — data,
   fold flows and all — into every worker under `n_jobs > 1`; its
   `__getstate__` had dropped the base class's exclusion (#154)
+- A `ProcessCollector`'s external dataset is read when first needed — a
+  matched Trial's inputs, or `get_output` — instead of whenever its
+  Experimenter is opened, which `Project.experimenters` does for every
+  Experimenter on any access (#154)
 - `SHAPCollector` no longer computes and stores SHAP values for the valid
   split, which no analysis method read — one explainer call per fold (#154)
 - `CollectHist` writes a fold's outcomes in one connection instead of one

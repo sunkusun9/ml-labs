@@ -1208,6 +1208,31 @@ class TestProcessCollectorDataBinding:
         reopened = Collectors(built_exp.e.collectors.path, datastore=built_exp.project.datasets)
         assert reopened.get_collector('proc').get_ext_data().get_shape()[0] == 20
 
+    def test_reopening_does_not_read_the_data(self, built_exp, ext_data):
+        """The dataset is read on first use — a matched Trial's inputs or
+        reading the output — not when the registry is built, which happens
+        whenever an Experimenter is opened."""
+        _ext(built_exp, ext_data)
+        built_exp.e.collectors.set_collector(*self.PROC, params={'ext_data': 'ext'})
+        reopened = Collectors(built_exp.e.collectors.path, datastore=built_exp.project.datasets)
+        assert reopened.get_collector('proc')._ext_data is None
+
+    def test_unmatched_collector_never_reads_the_data(self, built_exp, ext_data):
+        _ext(built_exp, ext_data)
+        pc = built_exp.e.collectors.set_collector(
+            'proc', 'mllabs.ProcessCollector',
+            {'__ref__': 'mllabs._connector.Connector', '__params__': {'node_query': ['nothing']}},
+            params={'ext_data': 'ext'})
+        _run(built_exp, collectors=[pc.name])
+        assert pc._ext_data is None
+
+    def test_output_reads_after_reopen(self, built_exp, ext_data):
+        _ext(built_exp, ext_data)
+        pc = built_exp.e.collectors.set_collector(*self.PROC, params={'ext_data': 'ext'})
+        _run(built_exp, collectors=[pc.name])
+        reopened = Collectors(built_exp.e.collectors.path, datastore=built_exp.project.datasets)
+        pd.testing.assert_frame_equal(reopened.get_collector('proc').get_output(), pc.get_output())
+
     def test_unknown_dataset_raises(self, built_exp):
         with pytest.raises(KeyError, match='nope'):
             built_exp.e.collectors.set_collector(*self.PROC, params={'ext_data': 'nope'})

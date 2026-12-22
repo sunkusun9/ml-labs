@@ -515,7 +515,7 @@ predictors(name PK, desc, processor, method, adapter, params, edges, tag,
   - `Collectors(path=None, datastore=None)` — path 있으면 등록 시 `{path}/{name}`이 기본 저장 위치. **생성자가 곧 복원** — 그 path의 `CollectorStore`에서 등록돼 있던 걸 전부 되살림(별도 `load()` 없음). `datastore`는 데이터셋을 읽는 Collector만 쓴다(Experimenter가 자기 것을 넘김)
   - **왜 Experimenter 소유인가**: Collector가 쓰는 건 전부 노드 이름만으로 키잉된다(`MetricCollector` PK `(node, idx, inner_idx, split)`, 파일 기반은 `{path}/{node}...`). 그래서 둘을 가르는 건 **경로뿐**이고, 레지스트리를 공유하면 이름이 겹치는 Trial마다 서로의 결과를 덮어쓴다 — 무증상으로, 그리고 하필 비교가 필요한 바로 그 경우에. `NodeStore`와 같은 배치이고, 덕분에 standalone Experimenter가 collector까지 자족한다
   - `set_collector(name, collector, connector, path=None, params=None, data_version=None, exist='skip')` — 부품에서 조립. `collector`는 `"module.ClassName"`, `connector`는 문자열 ref 또는 `{__ref__}`, `params`엔 `resolve_ref_values` 적용
-  - **데이터셋은 이름으로 참조한다** — Collector 클래스가 `data_param`(base `None`, `ProcessCollector`는 `'ext_data'`)으로 어느 param이 데이터셋 이름인지 선언한다. params엔 이름 문자열만 들어가고, 버전은 등록 시점에 `datastore.resolve_version`으로 확정해 entity의 `data_version`에 박는다(`None`이면 그때의 최신). `_build`가 그 param을 `datastore.get(name, data_version)`으로 바꿔 생성자에 넘긴다 — 등록과 복원이 같은 경로. 버전을 바꾸려면 `exist='replace'`로 재등록
+  - **데이터셋은 이름으로 참조한다** — Collector 클래스가 `data_param`(base `None`, `ProcessCollector`는 `'ext_data'`)으로 어느 param이 데이터셋 이름인지 선언한다. params엔 이름 문자열만 들어가고, 버전은 등록 시점에 `datastore.resolve_version`으로 확정해 entity의 `data_version`에 박는다(`None`이면 그때의 최신). `_build`가 그 param을 **데이터가 아니라 로더**(`functools.partial(datastore.get, name, data_version)`)로 바꿔 생성자에 넘긴다 — 등록과 복원이 같은 경로. 레지스트리는 Experimenter를 열 때마다 만들어지므로, 데이터를 여기서 읽으면 안 쓸 외부 데이터셋까지 열 때마다 올라온다. 읽는 건 Collector가 처음 필요할 때(`ProcessCollector.get_ext_data()` — 매칭된 Trial의 입력 준비, 또는 `get_output`). 그래서 복원 시점엔 파일이 없어도 에러가 안 나고 처음 쓸 때 난다. 버전을 바꾸려면 `exist='replace'`로 재등록
     - `data_param`이 없는 Collector에 `data_version`을 주면 `ValueError`, 데이터셋이 필요한데 `datastore`가 없으면 `ValueError`, 없는 이름은 `KeyError` — 전부 기존 등록을 지우기 **전에** 검사
   - **등록 즉시 영속화** — `set_collector`가 store에 write-through. `Collectors.save()`는 없다. path 없는 레지스트리는 메모리 전용
   - `get_collector`/`names()`/`in`/`len`/`iter`
@@ -611,7 +611,8 @@ predictors(name PK, desc, processor, method, adapter, params, edges, tag,
   - **`ext_key`**: 인스턴스마다 새로 만드는 랜덤 id. 외부 데이터의 노드 출력은 `TrainDataFlow.get_ext(edges, ext_key, data)`로 fold 자신의 split과 같은 캐시 경로를 타고 typ `('ext', ext_key)`로 캐싱된다 — Trial × fold마다 조상 체인을 다시 안 돌린다. 이름이 아니라 인스턴스 id인 이유: `exist='replace'`로 다른 데이터 버전에 재등록하면 같은 이름이 다른 데이터를 가리키는데, 재등록은 새 인스턴스라 옛 항목에 닿을 수 없다
   - inner fold 결과는 `method`(mean/mode/simple)로 outer fold별 집계, 파일 저장: `{path}/{node}/{idx}.pkl`
   - 쿼리: `get_output(nodes=None, agg='mean')` — nodes 필터(None/list/regex) + outer fold 집계 후 column-wise concat 반환
-  - `_ext_data`는 pickle에서 빠진다(워커로 보낼 때) — 워커엔 부모가 준비한 `output_ext` 입력이 job 메시지로 간다
+  - `ext_data`는 데이터 또는 인자 없는 로더 — `get_ext_data()`가 처음 불릴 때 읽어 `_ext_data`에 두고 로더는 버린다. `_data_cls`도 거기서 나오는 property. Connector가 아무 Trial에도 안 맞으면 끝까지 안 읽힌다
+  - `_ext_data`/`_ext_source`는 pickle에서 빠진다(워커로 보낼 때) — 워커엔 부모가 준비한 `output_ext` 입력이 job 메시지로 간다
 
 ## edges 구조 — DSL 문자열 (`_edge_dsl.py`)
 - dict 형태: `{key: dsl_string}` — key는 변수 집합 이름(예: 'X', 'y', 'sample_weight'), 값은 **항상 순수 문자열**

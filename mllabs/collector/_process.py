@@ -14,14 +14,26 @@ class ProcessCollector(Collector):
         super().__init__(name, connector)
         self.output_var = output_var
         self.method = method
-        self._ext_data = wrap(ext_data)
-        self._data_cls = type(self._ext_data)
+        self._ext_source = ext_data
+        self._ext_data = None
         self.ext_key = uuid.uuid4().hex
 
     def __getstate__(self):
         state = super().__getstate__()
         state.pop('_ext_data', None)
+        state.pop('_ext_source', None)
         return state
+
+    def get_ext_data(self):
+        if self._ext_data is None:
+            source = self._ext_source
+            self._ext_data = wrap(source() if callable(source) else source)
+            self._ext_source = None
+        return self._ext_data
+
+    @property
+    def _data_cls(self):
+        return type(self.get_ext_data())
 
     def collect(self, context):
         output = context['output_ext']
@@ -78,11 +90,8 @@ class ProcessCollector(Collector):
         if not arrays:
             return None
         all_data = np.concatenate(arrays, axis=1)
-        return self._data_cls.from_output(all_data, columns, self._ext_data.get_index()).to_native()
+        return self._data_cls.from_output(all_data, columns, self.get_ext_data().get_index()).to_native()
 
-    def get_ext_data(self):
-        return self._ext_data
-    
     def get_properties(self):
         return {
             'need_output_train': False,
