@@ -138,6 +138,13 @@ the library (#150).
   `WorkerLost`. Artifacts are now written to temp files and moved into
   place once both pickled, `obj.pkl` last, and a failed save is that job's
   error (#154)
+- Under `n_jobs > 1`, a job whose inputs failed to pickle for the worker
+  (a `MemoryError` on large data, an unpicklable value) raised out of the
+  dispatch loop and ended the whole run, losing in-flight results. It is
+  now that job's error, and the run goes on (#154)
+- A job that fit without an `X` or `y` edge raised `KeyError` after the fit,
+  reading its train shape outside the error handling; `train_shape` is now
+  `None` (#154)
 - A node build job that could never run — its input node failed, or was
   never built and wasn't part of the build (`build(nodes=['child'])` with
   the parent unbuilt) — vanished: no error, no history row, and counted as a

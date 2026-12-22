@@ -6,6 +6,7 @@ import traceback
 import warnings
 import multiprocessing
 from multiprocessing.connection import wait
+from multiprocessing.reduction import ForkingPickler as _ForkingPickler
 
 _mp_ctx = multiprocessing.get_context('spawn')
 
@@ -218,8 +219,7 @@ def _process(spec, train_data, valid_data, fit_process, monitor, gpu_id_list=Non
             return None, 'error', info
 
     elapsed_time = time.time() - start_time
-    _ref_key = 'X' if 'X' in train_data else 'y'
-    ref_data = train_data[_ref_key]
+    ref_data = train_data.get('X', train_data.get('y'))
     info = {
         'build_id': str(uuid.uuid4()),
         'definition': _definition_of(spec),
@@ -770,13 +770,25 @@ def _execute_multi(jobs, n_jobs, store, gpu_id_list=None, collectors=None, track
             return
 
         _, conn = workers[worker_idx]
+        try:
+            payload = _ForkingPickler.dumps((job.spec, job.outer_idx, job.inner_idx,
+                                             train_data, valid_data, test_data, ext_data))
+        except Exception as e:
+            info = _prep_error_info(job.spec.edges, e)
+            errors[(job.outer_idx, job.inner_idx, job.name)] = info
+            if tracker:
+                tracker.error(worker_idx, job.name, job.outer_idx, job.inner_idx, info)
+            for c in matched:
+                c.abort_node(job.name)
+            return
+        del train_data, valid_data, test_data, ext_data
         busy[conn] = job
         try:
-            conn.send((job.spec, job.outer_idx, job.inner_idx,
-                       train_data, valid_data, test_data, ext_data))
+            conn.send_bytes(payload)
         except (EOFError, OSError):
             _worker_died(worker_idx, conn, 'died before its job could be sent')
             return
+        del payload
         (free_gpu if worker_idx < n_gpu else free_cpu).remove(worker_idx)
         if tracker:
             tracker.start(worker_idx, job.name, job.outer_idx, job.inner_idx)

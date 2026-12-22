@@ -638,6 +638,53 @@ class TestParentHoldsNoFittedNodes:
         assert held == set()
 
 
+class _Unpicklable:
+    def __reduce__(self):
+        raise TypeError("cannot pickle this input")
+
+
+class TestUnsendableInput:
+    """Under ``n_jobs > 1`` a job's inputs are pickled to reach the worker.
+    One that can't be is that job's error; the run goes on."""
+
+    def test_other_jobs_still_built(self, exp, pipeline, monkeypatch):
+        import mllabs._executor as ex
+        from mllabs._executor import _execute_multi
+        _setup_full(pipeline, exp)
+        real = ex._job_data
+
+        def poisoned(job):
+            train, valid, test = real(job)
+            if (job.outer_idx, job.inner_idx) == (0, 0):
+                train = {**train, 'X': _Unpicklable()}
+            return train, valid, test
+
+        monkeypatch.setattr(ex, '_job_data', poisoned)
+        p = exp.pipeline
+        jobs = exp._make_node_jobs(p, p.topo_order(), None)
+        errors = _execute_multi(jobs, 2, exp.node_store, chained=True)
+        assert list(errors) == [(0, 0, 'scaler')]
+        assert 'cannot pickle' in errors[(0, 0, 'scaler')]['error']['message']
+        assert exp.node_store.status('scaler', 0, 0) is None
+        assert all(exp.node_store.status('scaler', j.outer_idx, j.inner_idx) == 'built'
+                   for j in jobs if (j.outer_idx, j.inner_idx) != (0, 0))
+
+
+class TestProcessWithoutXOrY:
+    def test_train_shape_is_none(self, monkeypatch):
+        from mllabs._executor import _process
+        from mllabs._node_processor import TransformProcessor
+        from mllabs._pipeline import ProcessorSpec
+        from mllabs._data_wrapper import wrap
+        monkeypatch.setattr(TransformProcessor, 'fit', lambda self, *a, **k: None)
+        spec = ProcessorSpec('n', 'sklearn.preprocessing.StandardScaler',
+                             {'w': '{a}'}, method='transform')
+        train = {'w': wrap(pd.DataFrame({'a': [1.0, 2.0]}))}
+        obj, result, info = _process(spec, train, {}, False, None)
+        assert obj is not None
+        assert info['train_shape'] is None
+
+
 class TestArtifactWriteFailure:
     """A fitted processor that can't be saved is that job's error: no
     'built' marker left behind, the rest of the build still runs, and a
