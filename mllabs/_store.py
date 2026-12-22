@@ -147,24 +147,42 @@ class NodeStore(ArtifactStore):
     # -------------------------------------------------------------------------
 
     def write_objs(self, node_name, outer_idx, inner_idx, obj, result):
-        node_path = self.node_path(node_name, outer_idx, inner_idx)
-        os.makedirs(node_path, exist_ok=True)
-        with open(node_path / 'obj.pkl', 'wb') as f:
-            pkl.dump(obj, f)
-        with open(node_path / 'result.pkl', 'wb') as f:
-            pkl.dump(result, f)
+        """Write *obj* and *result* so that ``obj.pkl`` — what :meth:`status`
+        reads as ``'built'`` — only ever appears complete.
+
+        Both are pickled to temp files first; only once both succeeded are
+        they moved into place, ``obj.pkl`` last. A failed pickle (or a process
+        killed mid-write) leaves the previous pair, or no node directory at
+        all, never a truncated ``obj.pkl`` that reads as built.
+        """
+        self._write_files(node_name, outer_idx, inner_idx,
+                          [('result.pkl', result), ('obj.pkl', obj)])
 
     def write_obj(self, node_name, outer_idx, inner_idx, obj):
-        node_path = self.node_path(node_name, outer_idx, inner_idx)
-        os.makedirs(node_path, exist_ok=True)
-        with open(node_path / 'obj.pkl', 'wb') as f:
-            pkl.dump(obj, f)
+        self._write_files(node_name, outer_idx, inner_idx, [('obj.pkl', obj)])
 
     def write_result(self, node_name, outer_idx, inner_idx, result):
+        self._write_files(node_name, outer_idx, inner_idx, [('result.pkl', result)])
+
+    def _write_files(self, node_name, outer_idx, inner_idx, items):
         node_path = self.node_path(node_name, outer_idx, inner_idx)
+        created = not node_path.exists()
         os.makedirs(node_path, exist_ok=True)
-        with open(node_path / 'result.pkl', 'wb') as f:
-            pkl.dump(result, f)
+        tmps = []
+        try:
+            for fname, value in items:
+                tmp = node_path / f'{fname}.tmp'
+                tmps.append((tmp, node_path / fname))
+                with open(tmp, 'wb') as f:
+                    pkl.dump(value, f)
+        except BaseException:
+            for tmp, _ in tmps:
+                tmp.unlink(missing_ok=True)
+            if created and not any(node_path.iterdir()):
+                node_path.rmdir()
+            raise
+        for tmp, final in tmps:
+            os.replace(tmp, final)
 
     # -------------------------------------------------------------------------
     # Get / status / reset (instance — resolve their own path)

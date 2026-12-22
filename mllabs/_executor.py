@@ -40,6 +40,31 @@ def _prep_error_info(edges, exc):
     }
 
 
+def _write_artifacts(store, spec, outer_idx, inner_idx, obj, result, info):
+    """Persist a finished job's obj/result, or say why it couldn't.
+
+    Returns ``None`` on success (or when *store* keeps no artifacts), else
+    *info* turned into an error — the fit succeeded, but a fit nobody can
+    load is not a build. Raised from here, a pickling failure would abort a
+    single-process run and kill a worker.
+    """
+    if not store.stores_artifacts:
+        return None
+    try:
+        store.write_objs(spec.name, outer_idx, inner_idx, obj, result)
+    except Exception as e:
+        return {
+            **info,
+            'status': 'error',
+            'error': {
+                'type': type(e).__name__,
+                'message': f"failed to save the fitted artifact: {e}",
+                'traceback': traceback.format_exc(),
+            },
+        }
+    return None
+
+
 def _worker_lost_info(edges, message):
     """A worker died with a job in flight, or none was left to take one.
 
@@ -303,8 +328,11 @@ class ProcessWorker(_mp_ctx.Process):
                     self.conn.send(('error', {**info, 'fold': (outer_idx, inner_idx)}))
                     continue
 
-                if self.store.stores_artifacts:
-                    self.store.write_objs(node_name, outer_idx, inner_idx, obj, result)
+                write_error = _write_artifacts(self.store, spec, outer_idx, inner_idx,
+                                               obj, result, info)
+                if write_error is not None:
+                    self.conn.send(('error', {**write_error, 'fold': (outer_idx, inner_idx)}))
+                    continue
 
                 def _send_collect(collector, node_name, outer_idx, inner_idx, res):
                     self.conn.send(('collect', collector.name, node_name, outer_idx, inner_idx, res))
@@ -482,8 +510,14 @@ def _execute_single(jobs, store, gpu_id_list=None, collectors=None, tracker=None
                     c.abort_node(node_name)
                 continue
 
-            if store.stores_artifacts:
-                store.write_objs(node_name, outer_idx, inner_idx, obj, result)
+            write_error = _write_artifacts(store, job.spec, outer_idx, inner_idx, obj, result, info)
+            if write_error is not None:
+                errors[(outer_idx, inner_idx, node_name)] = write_error
+                if tracker:
+                    tracker.error(0, node_name, outer_idx, inner_idx, write_error)
+                for c in matched:
+                    c.abort_node(node_name)
+                continue
             done.add((outer_idx, inner_idx, node_name))
             if tracker:
                 tracker.done(0, node_name, outer_idx, inner_idx, info)

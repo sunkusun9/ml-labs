@@ -49,6 +49,17 @@ class BadPredictor:
         pass
 
 
+class UnpicklableStage:
+    """Fits fine, but the fitted instance can't be pickled."""
+    def __init__(self, **kwargs):
+        pass
+    def fit(self, X, y=None):
+        self.fn_ = lambda v: v
+        return self
+    def transform(self, X):
+        return X
+
+
 class ErrorProcessor:
     __name__ = 'ErrorProcessor'
     def __init__(self, **kwargs):

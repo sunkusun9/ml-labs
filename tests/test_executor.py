@@ -527,3 +527,117 @@ class TestWorkerDeath:
         leaked = {p.pid for p in multiprocessing.active_children()} - before
         assert not leaked
         assert exp.get_status('scaler') == 'built'
+
+
+def _broken_parent(pipeline, exp):
+    pipeline.set_grp('bad', processor='mock.ErrorProcessor',
+                     method='transform', edges={'X': '{f1}'})
+    pipeline.set_node('bad_node', grp='bad')
+    pipeline.set_grp('child', processor='sklearn.preprocessing.StandardScaler',
+                     method='transform', edges={'X': 'bad_node:(*)'})
+    pipeline.set_node('child_node', grp='child')
+    exp.set_pipeline(pipeline.build())
+
+
+@pytest.mark.xfail(strict=True, reason="#154 section 10.2: blocked downstream jobs vanish from errors")
+class TestBlockedDownstreamReported:
+    @pytest.mark.parametrize('n_jobs', [1, 2])
+    def test_child_of_failed_node_is_reported(self, exp, pipeline, n_jobs):
+        from mllabs._executor import _execute_single, _execute_multi
+        _broken_parent(pipeline, exp)
+        p = exp.pipeline
+        jobs = exp._make_node_jobs(p, p.topo_order(), None)
+        if n_jobs == 1:
+            errors = _execute_single(jobs, exp.node_store, chained=True)
+        else:
+            errors = _execute_multi(jobs, n_jobs, exp.node_store, chained=True)
+        assert {n for _, _, n in errors} == {'bad_node', 'child_node'}
+
+    def test_build_only_child_with_unbuilt_parent_is_reported(self, exp, pipeline):
+        from mllabs._executor import _execute_single
+        _broken_parent(pipeline, exp)
+        jobs = exp._make_node_jobs(exp.pipeline, ['child_node'], None)
+        errors = _execute_single(jobs, exp.node_store, chained=True)
+        assert {n for _, _, n in errors} == {'child_node'}
+
+
+@pytest.mark.xfail(strict=True, reason="#154 section 10.3: parent flows keep every loaded node obj")
+class TestParentHoldsNoFittedNodes:
+    def test_parent_holds_no_fitted_nodes_after_multi_build(self, exp, pipeline):
+        _setup_full(pipeline, exp)
+        pipeline.set_grp('child', processor='sklearn.preprocessing.StandardScaler',
+                         method='transform', edges={'X': 'scaler:(*)'})
+        pipeline.set_node('child_node', grp='child')
+        exp.set_pipeline(pipeline.build())
+        exp.build(n_jobs=2)
+        held = {n for f in exp.outer_folds for fl in f.train_data_flows for n in fl.node_objs}
+        assert held == set()
+
+
+class TestArtifactWriteFailure:
+    """A fitted processor that can't be saved is that job's error: no
+    'built' marker left behind, the rest of the build still runs, and a
+    worker survives it."""
+
+    def _pipeline(self, pipeline, exp):
+        pipeline.set_grp('u', processor='mock.UnpicklableStage',
+                         method='transform', edges={'X': '{f1}'})
+        pipeline.set_node('u_node', grp='u')
+        pipeline.set_grp('ok', processor='sklearn.preprocessing.StandardScaler',
+                         method='transform', edges={'X': '{f2}'})
+        pipeline.set_node('ok_node', grp='ok')
+        exp.set_pipeline(pipeline.build())
+
+    @pytest.mark.parametrize('n_jobs', [1, 2])
+    def test_unpicklable_obj_is_an_error_not_built(self, exp, pipeline, n_jobs):
+        self._pipeline(pipeline, exp)
+        exp.build(n_jobs=n_jobs)
+        assert exp.get_status('u_node') is None
+        assert _stage_errored(exp, 'u_node')
+        assert exp.get_status('ok_node') == 'built'
+
+    @pytest.mark.parametrize('n_jobs', [1, 2])
+    def test_no_partial_files_left(self, exp, pipeline, n_jobs):
+        self._pipeline(pipeline, exp)
+        exp.build(n_jobs=n_jobs)
+        for o in range(exp.get_n_splits()):
+            for i in range(exp.get_n_splits_inner()):
+                assert not exp.node_store.node_path('u_node', o, i).exists()
+
+    def test_error_names_the_save(self, exp, pipeline):
+        self._pipeline(pipeline, exp)
+        exp.build(n_jobs=1)
+        err = exp.error_nodes(['u_node'])[0]
+        assert 'save' in err['message']
+
+    def test_worker_survives_and_keeps_building(self, exp, pipeline):
+        from mllabs._executor import _execute_multi
+        self._pipeline(pipeline, exp)
+        p = exp.pipeline
+        jobs = exp._make_node_jobs(p, p.topo_order(), None)
+        errors = _execute_multi(jobs, 2, exp.node_store, chained=True)
+        assert {n for _, _, n in errors} == {'u_node'}
+        assert all(e['error']['type'] != 'WorkerLost' for e in errors.values())
+
+
+class TestAtomicWrite:
+    def test_failed_write_keeps_previous_artifact(self, tmp_path):
+        from mllabs._store import NodeStore
+        from mock import UnpicklableStage
+        store = NodeStore(tmp_path / 'ns')
+        store.write_objs('n', 0, 0, {'v': 1}, [1])
+        bad = UnpicklableStage().fit(None)
+        with pytest.raises(Exception):
+            store.write_objs('n', 0, 0, bad, [2])
+        assert store.get_objs('n', 0, 0) == ({'v': 1}, [1])
+        assert sorted(p.name for p in store.node_path('n', 0, 0).iterdir()) == ['obj.pkl', 'result.pkl']
+
+    def test_failed_first_write_leaves_nothing(self, tmp_path):
+        from mllabs._store import NodeStore
+        from mock import UnpicklableStage
+        store = NodeStore(tmp_path / 'ns')
+        with pytest.raises(Exception):
+            store.write_objs('n', 0, 0, UnpicklableStage().fit(None), [1])
+        assert store.status('n', 0, 0) is None
+        assert not store.node_path('n', 0, 0).exists()
+        assert store.list_nodes(0, 0) == []

@@ -130,6 +130,14 @@ the library (#150).
   slot: an unseen value or a missing one was silently clipped onto an
   existing category (a `7` read as the `3`). Such columns now go through
   `IntegerLookup` like any other integer vocabulary (#154)
+- A fitted node or Predictor that failed to save (an unpicklable attribute,
+  a full disk, a process killed mid-write) left a partial `obj.pkl`, which
+  reads as `'built'`: the next build skipped it and its readers failed later
+  on load. The failure also escaped the executor — aborting the rest of a
+  single-process build, or killing a worker so the job showed up only as
+  `WorkerLost`. Artifacts are now written to temp files and moved into
+  place once both pickled, `obj.pkl` last, and a failed save is that job's
+  error (#154)
 - `DataCache` sized every entry as a few bytes: what it holds is a
   `DataWrapper`, which it measured with `sys.getsizeof`. The byte budget
   never filled and nothing was evicted. Entries are now sized by their
