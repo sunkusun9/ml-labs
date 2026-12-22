@@ -857,10 +857,10 @@ class Project:
         The definition and the whole of its history go in one statement each;
         the rest is a pass over :attr:`experimenters`, delegating to
         :meth:`Experimenter.remove_trial_result`. That opens the ones not
-        already held, which is what makes the removal reach a Collector
-        answering from an in-memory cache (``ModelAttrCollector``/
-        ``SHAPCollector``) — a registry reopened from disk would not be the
-        instance holding that cache.
+        already held, which is what makes the removal reach a Collector's
+        in-memory state (inner folds buffered toward an unfinished outer, a
+        path-less ``SHAPCollector``'s cache) — a registry reopened from disk
+        would not be the instance holding it.
 
         Args:
             name (str): Trial name. Removing one that was never registered is

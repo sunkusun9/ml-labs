@@ -26,14 +26,10 @@ class ProcessCollector(Collector):
         self._input_cache = {}  # {(node, outer_idx): [inner0_input, ...]} transient
 
     def __getstate__(self):
-        exclude = list(self._SAVE_EXCLUDE.keys()) + ['_ext_data']
-        return {k: v for k, v in self.__dict__.items() if k not in exclude}
+        state = super().__getstate__()
+        state.pop('_ext_data', None)
+        return state
 
-    def __setstate__(self, state):
-        self.__dict__.update(state)
-        for attr, factory in self._SAVE_EXCLUDE.items():
-            setattr(self, attr, factory())
-    
     def collect(self, context):
         output = context['output_ext']
         if output is None:

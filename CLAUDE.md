@@ -267,7 +267,7 @@ PipelineBuilder  — 가변. grps 계층, SQLite(pipeline.db), set_grp/set_node
 - **`remove_trial(name)`**: Trial 하나를 프로젝트에서 완전히 지운다 — 정의(`TrialStore.trials`) + 이력(`experiment_hist`, **모든 experimenter**) + 각 Experimenter가 수집한 데이터와 그 `CollectHist`. Trial은 아티팩트를 안 남기는 대신 흔적이 서로 모르는 store들에 흩어져 있고, **그걸 다 보는 건 Project뿐**이라 여기 있다(단일 store 위의 편의 래퍼가 아니라, 주인 없는 교차 연산에 주인을 준 것)
   - 프로젝트 전역 절반(정의 + 전 experimenter 이력)은 각각 SQL 한 문장이고, Experimenter별 절반은 **`experimenters` 순회** → `Experimenter.remove_trial_result(name)` 위임
   - **대상을 고르는 인자가 없다** — 하나 빼면 프로젝트가 더 이상 정의하지 않는 Trial의 결과가 남고, 그 뒤엔 어느 Experimenter가 아직 들고 있는지 아무도 못 답한다
-  - **레지스트리로 여는 게 요점이다** — 경로로 `Collectors`만 여는 우회는 내가 든 인스턴스가 아니라서, 메모리 캐시로 답하는 Collector(`ModelAttrCollector`/`SHAPCollector`의 `_cache`)를 못 지운다. Experimenter를 여는 비용은 `DataFlow.__init__`이 아무것도 안 읽게 된 뒤로(#139) `__exp.db` + `pipeline.pkl` 읽기와 split 재계산뿐
+  - **레지스트리로 여는 게 요점이다** — 경로로 `Collectors`만 여는 우회는 내가 든 인스턴스가 아니라서, Collector가 메모리에 든 것(미완성 outer의 inner 버퍼, path 없는 `SHAPCollector`의 `_cache`)을 못 지운다. Experimenter를 여는 비용은 `DataFlow.__init__`이 아무것도 안 읽게 된 뒤로(#139) `__exp.db` + `pipeline.pkl` 읽기와 split 재계산뿐
   - 특정 Experimenter만 다시 돌리고 싶은 거라면 이게 아니라 `e.remove_trial_result(name)`
 
 ### ArtifactStore (`_store.py`, 공통 인터페이스)
@@ -336,7 +336,8 @@ trial_seq(id)  -- 오토인크리먼트뿐, next_name()의 전역 카운터
     - 수집 이력은 항상 `self.collectors.hist` — 한 호출의 선택이 아니라 Experimenter에 속하므로 인자가 없다
     - **버전이 다르면 job을 안 만들고 `ValueError`** — `trial.pipeline_version != self.pipeline_version`. 결과가 돌지도 않은 정의 밑에 쌓이고, 수집 데이터는 노드 이름+fold로만 키잉돼 버전이 안 들어가서 한 이름의 두 버전이 서로의 메트릭을 덮어쓴다
       - **단, job이 생길 자리에서만 따진다** — fold 상태를 먼저 보고 남은 게 없으면 버전 대조 없이 넘어간다. 쓸 결과가 없으면 잘못 쌓일 것도 없고, "같은 이름을 다시 넘기면 이어진다"가 완료된 라운드에 대해서도 참이어야 한다(안 그러면 노트북을 위에서부터 다시 돌리는 게 에러가 된다). 일부 fold만 남았으면 그대로 거부 — 거기가 정확히 새 결과가 옛 결과 옆에 붙는 자리다
-    - **`_make_jobs(trials)`가 fold 조합을 만든다** — 이름마다 `(outer_idx, inner_idx)` 전 조합을 돌며 `'built'`인 것만 빼고 `Job(name, spec, outer_idx, inner_idx, flow, need_gpu)` 생성. skip 판정은 `trial_store.get_status(name, self.name)`의 fold별 status로만 하므로, **같은 이름을 다시 넘기면 중단된 실행이 이어진다**(반복이 아니라). 정의 조회·spec·GPU 판정은 fold당이 아니라 이름당 1회
+    - **`_make_jobs(trials)`가 fold 조합을 만든다** — 이름마다 `(outer_idx, inner_idx)` 전 조합을 돌며 `Job(name, spec, outer_idx, inner_idx, flow, need_gpu)` 생성. skip 판정은 `trial_store.get_status(name, self.name)`의 fold별 status로만 하므로, **같은 이름을 다시 넘기면 중단된 실행이 이어진다**(반복이 아니라). 정의 조회·spec·GPU 판정은 fold당이 아니라 이름당 1회
+      - **재실행 단위는 outer fold다** — outer 하나에 `'built'`가 아닌 inner가 하나라도 있으면 그 outer의 inner를 전부 다시 돈다. inner를 모아 집계하는 Collector(Stacking/ModelAttr/Process)는 outer가 찰 때까지 inner를 메모리에 들고 있어서, 끝난 inner가 `'built'`로 스킵되면 그 outer는 영영 안 찬다(실패 후 재실행, 다른 세션에서 이어 돌리기 둘 다). 판정은 이력만 보고 하고 실패 시점엔 아무것도 안 지운다 — 멀티워커에서 늦게 끝난 형제 fold가 `'built'`를 다시 쓰는 경합이 없다. 다시 수집돼도 덮어쓰기라 중복이 없다. 대가는 실패한 outer의 나머지 inner 재실행뿐
     - `TrialHistTracker`가 fold별 done/error를 이력에 기록(등록은 안 함)
   - `n_jobs`는 실제 작업 수로 상한 처리 (`min(n_jobs, len(jobs))`) — 유휴 워커/progress bar 방지
   - `get_node_info()`: 노드 요약 Markdown
@@ -531,7 +532,7 @@ predictors(name PK, desc, processor, method, adapter, params, edges, tag,
                pipeline_version, data_version, status, collect_date, elapsed, info)
   ```
   - **`experimenter` 컬럼이 없는 이유**: 레지스트리가 이미 Experimenter 하나에 스코프돼 있어 어느 것인지는 **db가 어디 있느냐**로 답한다 — `node_hist`에 이름 컬럼이 없는 것과 같다
-  - **키가 fold 단위인 이유**: Collector가 자기 상태를 다루는 단위는 노드(`has_node`/`abort_node`/`reset_nodes`/`_save_node`)지만, 실패는 fold 하나에서 나고 그게 어느 fold였는지가 분석의 시작점. 노드로 접으면 그 정보가 사라짐
+  - **키가 fold 단위인 이유**: Collector가 자기 상태를 다루는 단위는 노드/outer(`has_node`/`abort_node`/`reset_nodes`/`_flush_outer`)지만, 실패는 fold 하나에서 나고 그게 어느 fold였는지가 분석의 시작점. 노드로 접으면 그 정보가 사라짐
   - `status`: `'collected'`(결과 반환) / `'empty'`(예외 없이 `None`) / `'error'`. **`empty`를 따로 가르는 게 핵심** — 실패와 "수집할 게 없음"이 둘 다 `None`이면 구분이 안 된다(보통 `output_var` 설정 실수)
   - `info`(에러 시 JSON): `{phase, type, message, traceback}`. `phase`는 `'output'`(공용 `obj.process` 준비) / `'ext'`(ProcessCollector의 `output_ext`) / `'collect'` / `'push'`
   - `elapsed`는 **`collect()` 호출 시간만** — 단일/멀티 워커에서 같은 의미가 되도록(멀티에선 push가 부모에서 돎)
@@ -549,11 +550,12 @@ predictors(name PK, desc, processor, method, adapter, params, edges, tag,
 
 - **Collector** (`_base.py`): 기본 클래스
   - `__init__(name, connector)`, `path`는 `Collectors.set_collector` 시 설정
-  - 라이프사이클: `collect(context)` → `push(node, outer_idx, inner_idx, result)` → (inner 버퍼가 차면) `_flush_outer(node, outer_idx, inner_list)` → (서브클래스에 따라) `_save_node(node)`
+  - 라이프사이클: `collect(context)` → `push(node, outer_idx, inner_idx, result)` → (inner 버퍼가 차면) `_flush_outer(node, outer_idx, inner_list)` — 집계형(Stacking/ModelAttr/Process)은 여기서 outer 하나를 바로 디스크에 쓴다. 메모리에 남는 건 미완성 outer의 inner뿐이라 세션이 끝나도 잃는 건 그것뿐이고, 그건 `_make_jobs`의 outer 단위 재실행이 다시 채운다
+  - `abort_node(node, outer_idx)`: Trial이 그 fold에서 실패하면 executor가 부른다 — **그 outer의 버퍼만** 버린다. 다른 outer의 미완성 inner는 그대로(그쪽 형제가 `'built'`라 안 버리면 다시 못 채움 — 이 outer는 다음 `exp()`가 통째로 다시 돈다)
   - **에러 처리**: `_executor._safe_collect`가 `ext`/`collect`/`push` 세 구간을 전부 try/except로 감싸 `CollectHist`에 기록하고 실행을 계속한다. 이력은 항상 부모 프로세스가 쓰므로(`TrialHistTracker`) 단일/멀티 두 모드가 같은 경로. Collector 인스턴스에 경고를 쌓는 필드는 없다(워커로 pickle돼 나가면 거기서 버려지므로 성립하지 않음)
   - `push`를 감싸는 건 기록 목적만이 아니다 — 멀티워커에선 부모 메시지 루프가 `c.push()`를 부르므로, 여기서 예외가 나면 워커에 종료 sentinel이 못 가서 좀비 프로세스가 남는다
   - `on_attach(experimenter)`: `exp()`가 호출 — experimenter identity 비교로 중복 재계산 방지; `_on_attach(experimenter)` no-op 훅을 subclass에서 override
-  - `_experimenter`: pickle 제외 (`__getstate__`/`__setstate__` — 워커로 보낼 때 None으로 초기화)
+  - `_experimenter`: pickle 제외 (`__getstate__`/`__setstate__` — 워커로 보낼 때 None으로 초기화). `exp()`가 워커 기동 전에 `on_attach`를 부르므로 빠뜨리면 워커마다 Experimenter 전체가 실려 간다 — 서브클래스가 `__getstate__`를 오버라이드할 땐 `super().__getstate__()` 위에서 더 빼야 한다(`ProcessCollector`가 `_ext_data`를 빼는 방식)
   - `has_node(node)`: 수집 결과 보유 여부
   - `reset_nodes(nodes)`: base는 `self._buf`에서 해당 노드 제거 — 서브클래스는 `super().reset_nodes(nodes)` 먼저 호출 후 자신의 disk/cache 정리
   - `save()`/`load()`는 없다 — 정의는 `CollectorStore`가, 데이터는 각 서브클래스가 자기 `path`에 이미 즉시 기록한다
@@ -577,14 +579,15 @@ predictors(name PK, desc, processor, method, adapter, params, edges, tag,
 
 - **StackingCollector** (`_stacking.py`): 스태킹 데이터 수집
   - `__init__(name, connector, output_var, method='mean')` — experimenter 불필요, `_on_attach` 없음
-  - **집계는 읽기 시점으로 미룬다** — `_flush_outer`는 inner 결과를 집계하지 않고 **리스트 그대로** `_outer_buf`에 쌓고, `_save_node`가 `{node}.pkl`에 `{'folds': [[inner...], ...]}`로 저장. `get_dataset(experimenter, ...)`가 experimenter에서 `data_cls`/`n_splits`/index/target을 얻어 그때 집계·결합(index/target은 설정이 아니라 데이터셋 크기의 배열이라 인스턴스에 들고 있지 않음)
+  - **집계는 읽기 시점으로 미룬다** — `_flush_outer`는 inner 결과를 집계하지 않고 **리스트 그대로** `{node}/{outer_idx}.pkl`에 outer마다 바로 쓴다(전 outer를 메모리에 모았다가 한 번에 쓰면 세션이 끊길 때 끝난 outer까지 잃는다). `get_dataset(experimenter, ...)`가 experimenter에서 `data_cls`/`n_splits`/index/target을 얻어 그때 집계·결합(index/target은 설정이 아니라 데이터셋 크기의 배열이라 인스턴스에 들고 있지 않음)
   - `_aggregate(data_cls, iterator)`: `method`(mean/mode/simple)에 따라 `data_cls`의 static 메서드 호출
-  - 쿼리: **`get_dataset(experimenter, nodes=None, include_target=True)`** — experimenter가 필수 인자. 저장된 fold 수가 그 experimenter의 `get_n_splits()`와 다르면 `ValueError`
+  - 쿼리: **`get_dataset(experimenter, nodes=None, include_target=True)`** — experimenter가 필수 인자. 저장된 outer가 그 experimenter의 `0..get_n_splits()-1`과 다르면 `ValueError`(일부 outer만 있는 것도 여기서 걸린다). `has_node`는 outer가 하나라도 있으면 참
 
 - **ModelAttrCollector** (`_model_attr.py`): 모델 속성 수집 (feature_importances 등)
   - `result_key`, `adapter`(default=None, `get_adapter(connector.processor)`로 자동 설정), `params`
   - `_is_mergeable()`: self.adapter에서 직접 판단
-  - 쿼리: `get_attr(node, idx)`, `get_attrs(nodes)`, `get_attrs_agg(node, agg_inner, agg_outer)`
+  - 저장: `{path}/{node}/{outer_idx}.pkl`(inner 리스트) — outer마다 바로 쓰고 메모리 캐시는 없다. 그래서 일부 outer만 있어도 세션 안팎에서 같은 답을 한다
+  - 쿼리: `get_attr(node, idx)`(저장된 outer 순서의 리스트, `idx`는 그 리스트의 위치), `get_attrs(nodes)`, `get_attrs_agg(node, agg_inner, agg_outer)`
 
 - **SHAPCollector** (`_shap.py`): SHAP value 수집 및 분석
   - `explainer_cls`(default=shap.TreeExplainer), `data_filter`(DataFilter 인스턴스)
@@ -750,7 +753,7 @@ published라서 `versions` 테이블에 status 컬럼도 없다(행의 존재가
        Trainer.train       →  predictor.pipeline_version != self.pipeline_version → ValueError
 ```
 
-- **왜 이력 키가 아니라 정의인가**: `experiment_hist`의 PK에 버전을 넣는 안이 먼저 있었는데, 그러면 수집 데이터와 어긋난다 — `MetricCollector`의 PK는 `(node, idx, inner_idx, split)`, `OutputCollector`는 `{path}/{node}/{outer}_{inner}.pkl`, `StackingCollector`는 `{path}/{node}.pkl`로 **전부 버전을 모른다**. 이력만 버전으로 가르면 이력은 두 실행을 주장하는데 메트릭은 하나만 남고 last-write-wins가 된다. 정의에 넣으면 그 충돌이 **생길 수 없다**
+- **왜 이력 키가 아니라 정의인가**: `experiment_hist`의 PK에 버전을 넣는 안이 먼저 있었는데, 그러면 수집 데이터와 어긋난다 — `MetricCollector`의 PK는 `(node, idx, inner_idx, split)`, `OutputCollector`는 `{path}/{node}/{outer}_{inner}.pkl`, `StackingCollector`는 `{path}/{node}/{outer}.pkl`로 **전부 버전을 모른다**. 이력만 버전으로 가르면 이력은 두 실행을 주장하는데 메트릭은 하나만 남고 last-write-wins가 된다. 정의에 넣으면 그 충돌이 **생길 수 없다**
 - **왜 각자 다른 데서 찍나**: 진실하게 아는 값이 서로 다르다. Project는 registry를 보니 "최신 published"를 알고, Trainer는 registry에 닿을 수 없지만 **자기가 채택한 버전**은 안다. 직접 저작한 Predictor는 곧 눈앞의 정의에 대한 것이라 후자가 맞는 값이다
 - **`from_trial`은 복사한다** — 승격된 Predictor는 자기 후보가 실제로 평가된 버전을 요구한다. 최신으로 학습하려면 그 버전으로 실험을 다시 돌려야 하고, 옛 정의 그대로 배포하려면 Trainer가 그 버전을 채택하면 된다(강등이 없어 전부 채택 가능)
 - **`Trainer.set_pipeline`만 재스탬프한다** — 채택이 명시적 결정이고 캐스케이드가 이미 아티팩트를 지웠으므로. Experimenter엔 대응물이 없다: 거기선 옛 결과를 **보존**하는 게 목적이라 Trial이 옛 버전에 남는 게 맞다
@@ -938,7 +941,7 @@ published라서 `versions` 테이블에 status 컬럼도 없다(행의 존재가
                                     #     CollectorStore는 정의만 갖는다는 경계 유지
       {name}/                       #   Collector가 소유하는 저장 위치 — 데이터만
         metrics.db                  #     MetricCollector (node, idx, inner_idx, split, value)
-        {node}.pkl                  #     StackingCollector — {'folds': [[inner 결과...], ...]}
+        {node}/{outer_idx}.pkl      #     StackingCollector / ModelAttrCollector — [inner 결과...]
         {node}/{idx}_{inner_idx}.pkl  #   OutputCollector
     __worker_logs/worker_{i}.log    # 멀티워커가 캡처한 네이티브 출력 (+ master.log)
     __folds/__node_hist.db          # 이 Experimenter의 NodeStore가 소유

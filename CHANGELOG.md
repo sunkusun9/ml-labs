@@ -78,6 +78,9 @@ the library (#150).
   `'@ext:name'`
 - `Collectors.remove_collector` (and `set_collector(exist='replace')`) also
   delete the collector's storage directory and its `CollectHist` rows
+- `Collector.abort_node(node, outer_idx)` takes the failed fold's outer
+  index and drops only that outer's buffer; a custom Collector overriding it
+  must take the new argument (#154)
 
 ### Removed
 
@@ -165,6 +168,20 @@ the library (#150).
   counted them at fit (shrinking every normalized frequency) and returned
   null for them at transform. Nulls are now excluded at fit and encoded as
   `0`, as with pandas (#154)
+- A Trial failing on one inner fold left Collectors that aggregate over inner
+  folds (`StackingCollector`, `ModelAttrCollector`, `ProcessCollector`)
+  unable to ever complete that outer fold: the failure discarded the node's
+  whole in-memory buffer, other outer folds included, and the inner folds
+  that had finished were `'built'` and never ran again. The same happened
+  to a run interrupted mid-outer and resumed in a new session. `exp()` now
+  re-runs the whole outer fold when any of its inner folds is not `'built'`,
+  and a failure drops only that outer's buffer (#154)
+- `StackingCollector` and `ModelAttrCollector` kept finished outer folds in
+  memory until every outer fold was in, so a restart lost them; a
+  `ModelAttrCollector` answered partial results in-session and nothing after
+  reopening. Both now write each outer fold to disk as it completes (#154)
+- `OutputCollector` wrote a `None` result to disk, so a fold recorded
+  `'empty'` still showed up in `has_node` and `get_outputs` (#154)
 
 ### Performance
 
@@ -190,6 +207,9 @@ the library (#150).
 - `CatOOVFilter` and `FrequencyEncoder` transform with vectorized pandas
   and native polars expressions instead of a per-value Python loop /
   `map_elements` (#154)
+- `ProcessCollector` no longer pickles its attached Experimenter — data,
+  fold flows and all — into every worker under `n_jobs > 1`; its
+  `__getstate__` had dropped the base class's exclusion (#154)
 
 ### Breaking, no migration
 
@@ -200,6 +220,10 @@ against it.
 A pickled `NNClassifier`/`NNRegressor` with a `0..K-1` integer categorical
 column was built without a lookup layer; its weights no longer fit the
 rebuilt architecture, so it will not load.
+
+`StackingCollector` and `ModelAttrCollector` results are stored per outer
+fold (`{node}/{outer}.pkl`); results collected before this release are not
+read.
 
 ## [0.10.0] - 2026-08-17
 

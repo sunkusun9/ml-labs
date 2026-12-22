@@ -908,11 +908,18 @@ class Experimenter():
         ``'built'`` folds are dropped here, so handing the same names back
         after an interrupted pass continues it rather than repeating it.
 
-        A fold is skipped only if ``TrialStore.experiment_hist`` records it as
-        ``'built'``; one recorded ``'error'``, or with no row at all, gets a
-        job. Whether the definition changed since is not checked, and can no
-        longer differ silently: ``Project.set_trial`` refuses to redefine a
-        name that has succeeded before. Rerunning one is
+        The unit of re-run is the outer fold: if any inner fold of an outer is
+        not recorded ``'built'`` in ``TrialStore.experiment_hist`` (``'error'``
+        or no row), every inner fold of that outer gets a job. Collectors that
+        aggregate over inner folds hold them in memory until the outer is
+        complete, so the inner folds that did finish would never be pushed
+        again — re-running them all is what lets the outer complete, in this
+        session or a later one. Decided from history alone, so nothing has to
+        be undone at failure time.
+
+        Whether the definition changed since is not checked, and can no longer
+        differ silently: ``Project.set_trial`` refuses to redefine a name that
+        has succeeded before. Rerunning one is
         :meth:`remove_trial_result` and nothing else.
 
         A Trial defined against another Pipeline version is then refused rather
@@ -957,7 +964,8 @@ class Experimenter():
                     f"project.set_trial(trial) before running it."
                 )
             status = trial_store.get_status(name, self.name)
-            pending = [f for f in folds if status.get(f) != 'built']
+            open_outers = {o for o, i in folds if status.get((o, i)) != 'built'}
+            pending = [f for f in folds if f[0] in open_outers]
             if not pending:
                 continue
             if trial.pipeline_version != self.pipeline_version:

@@ -43,6 +43,8 @@ class OutputCollector(Collector):
         }
 
     def push(self, node, outer_idx, inner_idx, result):
+        if result is None:
+            return
         node_dir = self.path / node
         node_dir.mkdir(parents=True, exist_ok=True)
         with open(node_dir / f'{outer_idx}_{inner_idx}.pkl', 'wb') as f:

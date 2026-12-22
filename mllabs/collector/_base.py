@@ -41,8 +41,10 @@ class Collector:
     def has_node(self, node):
         return False
 
-    def abort_node(self, node):
-        self._buf.pop(node, None)
+    def abort_node(self, node, outer_idx):
+        node_buf = self._buf.get(node)
+        if node_buf is not None:
+            node_buf.pop(outer_idx, None)
 
     def reset_nodes(self, nodes):
         node_set = set(nodes)

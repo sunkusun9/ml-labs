@@ -80,6 +80,25 @@ class FailPredictor:
         pass
 
 
+class FlakyPredictor:
+    """Fails the fit whose class-wide call index is *fail_at*, once — a
+    transient failure in one fold. Reset ``FlakyPredictor.fits`` per test."""
+    __name__ = 'FlakyPredictor'
+    fits = 0
+    def __init__(self, fail_at=None):
+        self.fail_at = fail_at
+    def fit(self, X, y=None):
+        n = type(self).fits
+        type(self).fits += 1
+        if n == self.fail_at:
+            raise RuntimeError("flaky")
+        self.classes_ = np.unique(y)
+        self.feature_importances_ = np.full(X.shape[1], 1 / X.shape[1])
+        return self
+    def predict(self, X):
+        return np.zeros(len(X), dtype=int)
+
+
 class NativeChatterStage:
     """Writes to OS-level fd 1/2 (like a native lib), bypassing Python stdout."""
     __name__ = 'NativeChatterStage'

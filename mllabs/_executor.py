@@ -580,7 +580,7 @@ def _execute_single(jobs, store, gpu_id_list=None, collectors=None, tracker=None
                 if tracker:
                     tracker.error(0, node_name, outer_idx, inner_idx, info)
                 for c in matched:
-                    c.abort_node(node_name)
+                    c.abort_node(node_name, outer_idx)
                 continue
 
             fit_process = job.spec.method in ['fit_transform', 'fit_predict']
@@ -595,7 +595,7 @@ def _execute_single(jobs, store, gpu_id_list=None, collectors=None, tracker=None
                 if tracker:
                     tracker.error(0, node_name, outer_idx, inner_idx, info)
                 for c in matched:
-                    c.abort_node(node_name)
+                    c.abort_node(node_name, outer_idx)
                 continue
 
             write_error = _write_artifacts(store, job.spec, outer_idx, inner_idx, obj, result, info)
@@ -604,7 +604,7 @@ def _execute_single(jobs, store, gpu_id_list=None, collectors=None, tracker=None
                 if tracker:
                     tracker.error(0, node_name, outer_idx, inner_idx, write_error)
                 for c in matched:
-                    c.abort_node(node_name)
+                    c.abort_node(node_name, outer_idx)
                 continue
             done.add((outer_idx, inner_idx, node_name))
             readiness.mark_built(job)
@@ -738,7 +738,7 @@ def _execute_multi(jobs, n_jobs, store, gpu_id_list=None, collectors=None, track
         if collectors is not None:
             for c in collectors:
                 if c.connector.match(job.spec):
-                    c.abort_node(job.name)
+                    c.abort_node(job.name, job.outer_idx)
 
     def _collect_ready():
         nonlocal pending
@@ -766,7 +766,7 @@ def _execute_multi(jobs, n_jobs, store, gpu_id_list=None, collectors=None, track
             if tracker:
                 tracker.error(worker_idx, job.name, job.outer_idx, job.inner_idx, info)
             for c in matched:
-                c.abort_node(job.name)
+                c.abort_node(job.name, job.outer_idx)
             return
 
         _, conn = workers[worker_idx]
@@ -779,7 +779,7 @@ def _execute_multi(jobs, n_jobs, store, gpu_id_list=None, collectors=None, track
             if tracker:
                 tracker.error(worker_idx, job.name, job.outer_idx, job.inner_idx, info)
             for c in matched:
-                c.abort_node(job.name)
+                c.abort_node(job.name, job.outer_idx)
             return
         del train_data, valid_data, test_data, ext_data
         busy[conn] = job
@@ -855,7 +855,7 @@ def _execute_multi(jobs, n_jobs, store, gpu_id_list=None, collectors=None, track
                     if collectors is not None:
                         for c in collectors:
                             if c.connector.match(job.spec):
-                                c.abort_node(node_name)
+                                c.abort_node(node_name, outer_idx)
                     _try_dispatch()
 
                 elif msg_type == 'collect':

@@ -613,6 +613,14 @@ class TestOutputCollector:
         np.testing.assert_array_equal(result_orig['output_valid'],
                                       result_loaded['output_valid'])
 
+    def test_empty_result_is_not_stored(self, built_exp):
+        oc = built_exp.e.collectors.set_collector('out', 'mllabs.OutputCollector', 'mllabs._connector.Connector', params={'output_var': 'no_such_column'})
+        _run(built_exp, collectors=[oc.name])
+        statuses = built_exp.e.collectors.hist.get_status('out')
+        assert set(statuses.values()) == {'empty'}
+        assert not oc.has_node('dt')
+        assert oc.get_outputs('dt') == {}
+
     def test_saved_nodes(self, multi_head_exp):
         oc = multi_head_exp.e.collectors.set_collector('out', 'mllabs.OutputCollector', 'mllabs._connector.Connector', params={'output_var': None})
         _run(multi_head_exp, multi_head_exp.trial1, multi_head_exp.trial2, collectors=[oc.name])
@@ -780,6 +788,79 @@ class TestBaseCollector:
         c = MetricCollector('test', Connector(), output_var=None, metric_func=dummy_metric)
         with pytest.raises((ValueError, TypeError)):
             c._get_nodes(123, ['a', 'b'])
+
+
+class TestOuterFoldIsTheRerunUnit:
+    """A Trial failing on one inner fold re-runs its whole outer fold next
+    time: Collectors aggregating over inner folds hold them in memory until the
+    outer is complete, and the inner folds that did finish are 'built' — never
+    pushed again unless the outer re-runs. Finished outers are on disk, so this
+    holds across a restart too."""
+
+    @pytest.fixture
+    def flaky(self):
+        import mock
+        mock.FlakyPredictor.fits = 0
+        # folds run (0,0) (0,1) (0,2) (1,0) (1,1) (1,2): fit #4 is (1,1),
+        # after (1,0) has pushed into the buffer
+        return Trial('flaky', 'mock.FlakyPredictor', EDGES, params={'fail_at': 4})
+
+    def _stacking(self, e):
+        return e.collectors.set_collector(
+            'stk', 'mllabs.StackingCollector',
+            {'__ref__': 'mllabs._connector.Connector', '__params__': {'edges': {'y': '{target}'}}},
+            params={'output_var': None})
+
+    def _model_attr(self, e):
+        return e.collectors.set_collector(
+            'fi', 'mllabs.ModelAttrCollector', 'mllabs._connector.Connector',
+            params={'result_key': 'feature_importances',
+                    'adapter': {'__ref__': 'mllabs.adapter._sklearn.DecisionTreeAdapter'}})
+
+    def _reopen(self, built):
+        return Project(built.project.path).experimenters[built.e.name]
+
+    def test_failed_fold_reruns_its_outer(self, built_exp_inner, flaky):
+        import mock
+        _run(built_exp_inner, flaky, collectors=[])
+        status = built_exp_inner.e.trial_store.get_status('flaky', built_exp_inner.e.name)
+        assert [f for f, s in status.items() if s == 'error'] == [(1, 1)]
+        assert sorted((j.outer_idx, j.inner_idx) for j in built_exp_inner.e._make_jobs(['flaky'])) \
+            == [(1, 0), (1, 1), (1, 2)]
+        _run(built_exp_inner, flaky, collectors=[])
+        assert mock.FlakyPredictor.fits == 9
+
+    def test_stacking_completes_after_rerunning_the_failed_fold(self, built_exp_inner, flaky):
+        sc = self._stacking(built_exp_inner.e)
+        _run(built_exp_inner, flaky, collectors=[sc.name])
+        with pytest.raises(ValueError, match='outer fold'):
+            sc.get_dataset(built_exp_inner.e)
+
+        _run(built_exp_inner, flaky, collectors=[sc.name])
+        ds = sc.get_dataset(built_exp_inner.e)
+        assert len(ds) == int(len(built_exp_inner.e.data.data) * 0.2) * 2
+
+    def test_stacking_completes_after_a_restart(self, built_exp_inner, flaky):
+        sc = self._stacking(built_exp_inner.e)
+        _run(built_exp_inner, flaky, collectors=[sc.name])
+
+        e = self._reopen(built_exp_inner)
+        e.exp(['flaky'])
+        ds = e.collectors.get_collector('stk').get_dataset(e)
+        assert len(ds) == int(len(e.data.data) * 0.2) * 2
+
+    def test_model_attr_partial_outer_survives_a_restart(self, built_exp_inner, flaky):
+        mac = self._model_attr(built_exp_inner.e)
+        _run(built_exp_inner, flaky, collectors=[mac.name])
+        assert len(mac.get_attr('flaky')) == 1
+        assert 'flaky' in mac.get_attrs()
+
+        e = self._reopen(built_exp_inner)
+        reopened = e.collectors.get_collector('fi')
+        assert reopened.has_node('flaky')
+        assert len(reopened.get_attr('flaky')) == 1
+        e.exp(['flaky'])
+        assert [len(inner) for inner in reopened.get_attr('flaky')] == [3, 3]
 
 
 class TestCollectorErrorHandling:
@@ -1185,6 +1266,15 @@ class TestProcessCollector:
         result_orig = pc.get_output()
         result_loaded = loaded.get_output()
         pd.testing.assert_frame_equal(result_orig, result_loaded)
+
+    def test_pickled_state_drops_experimenter(self, built_exp, ext_data):
+        """exp() attaches before workers spawn; whatever __getstate__ keeps
+        is pickled into every worker under n_jobs > 1."""
+        pc = built_exp.e.collectors.set_collector('proc', 'mllabs.ProcessCollector', 'mllabs._connector.Connector', params={'ext_data': _ext(built_exp, ext_data)})
+        pc.on_attach(built_exp.e)
+        state = pc.__getstate__()
+        assert '_experimenter' not in state
+        assert '_ext_data' not in state
 
     def test_invalid_agg(self, built_exp, ext_data):
         pc = built_exp.e.collectors.set_collector('proc', 'mllabs.ProcessCollector', 'mllabs._connector.Connector', params={'ext_data': _ext(built_exp, ext_data)})

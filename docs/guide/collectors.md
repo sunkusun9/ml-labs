@@ -168,8 +168,10 @@ ds = collectors.get_collector('stack').get_dataset(e)
 
 `get_dataset` takes the Experimenter, because index, target and fold count come from it at read time. What is stored on disk is the raw per-fold results, so aggregation stays a read-time decision rather than something baked in.
 
-!!! warning "Every outer fold must run in one `exp()` call"
-    Results are buffered in memory and written only when all outer folds have arrived. If some folds were already `'built'` and got skipped, the buffer never fills and no file appears. Clear the fold history and run them all.
+Each outer fold is written to disk as soon as all of its inner folds have arrived, so `get_dataset` works once every outer fold is there, whether they ran in one `exp()` call or several. If a Trial fails on one inner fold, the next `exp()` re-runs that whole outer fold, so the inner folds that did finish are collected again.
+
+!!! warning "A Collector attached after the run collects nothing"
+    Folds already `'built'` are skipped, so a `StackingCollector` registered after `exp()` never sees them. Clear the fold history with `e.remove_trial_result(name)` and run them again.
 
 For full out-of-fold coverage the outer splitter has to partition the data — a `KFold`, not a `ShuffleSplit`.
 

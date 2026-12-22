@@ -1,5 +1,6 @@
 import pickle
 import re
+import shutil
 
 import numpy as np
 
@@ -8,13 +9,10 @@ from .._edge_dsl import parse, eval_expr
 
 
 class StackingCollector(Collector):
-    _SAVE_EXCLUDE = {'_buf': dict, '_outer_buf': dict}
-
     def __init__(self, name, connector, output_var, method='mean'):
         super().__init__(name, connector)
         self.output_var = output_var
         self.method = method
-        self._outer_buf = {}  # {node: {outer_idx: [inner results]}}
 
     def _build_index(self, experimenter):
         all_valid_idx = np.concatenate([
@@ -65,35 +63,29 @@ class StackingCollector(Collector):
         valid_results = [r for r in inner_list if r is not None]
         if not valid_results:
             return
-        self._outer_buf.setdefault(node, {})[outer_idx] = valid_results
-        if self._n_outer is not None and len(self._outer_buf[node]) == self._n_outer:
-            self._save_node(node)
-
-    def _save_node(self, node):
-        outer_buf = self._outer_buf.pop(node)
-        folds = [outer_buf[outer_idx] for outer_idx in range(self._n_outer)]
-        self.path.mkdir(parents=True, exist_ok=True)
-        with open(self.path / f'{node}.pkl', 'wb') as f:
-            pickle.dump({'folds': folds}, f)
+        node_dir = self.path / node
+        node_dir.mkdir(parents=True, exist_ok=True)
+        with open(node_dir / f'{outer_idx}.pkl', 'wb') as f:
+            pickle.dump(valid_results, f)
 
     def has_node(self, node):
         if self.path is None:
             return False
-        return (self.path / f'{node}.pkl').exists()
+        p = self.path / node
+        return p.is_dir() and any(p.glob('*.pkl'))
 
     def reset_nodes(self, nodes):
         super().reset_nodes(nodes)
-        node_set = set(nodes)
-        self._outer_buf = {k: v for k, v in self._outer_buf.items() if k not in node_set}
         for node in nodes:
-            p = self.path / f'{node}.pkl'
+            p = self.path / node
             if p.exists():
-                p.unlink()
+                shutil.rmtree(p)
 
     def _get_saved_nodes(self):
         if self.path is None:
             return []
-        return [f.stem for f in self.path.glob('*.pkl')]
+        return [p.name for p in self.path.iterdir()
+                if p.is_dir() and any(p.glob('*.pkl'))]
 
     def _get_nodes(self, nodes, available):
         if nodes is None:
@@ -103,13 +95,17 @@ class StackingCollector(Collector):
         return [n for n in available if re.search(nodes, n)]
 
     def _load_node(self, node, data_cls, n_splits):
-        with open(self.path / f'{node}.pkl', 'rb') as f:
-            folds = pickle.load(f)['folds']
-        if len(folds) != n_splits:
+        outer_files = {int(f.stem): f for f in (self.path / node).glob('*.pkl')}
+        if sorted(outer_files) != list(range(n_splits)):
             raise ValueError(
-                f"Collector '{self.name}': node '{node}' was collected over "
-                f"{len(folds)} outer fold(s), but this experimenter has {n_splits}"
+                f"Collector '{self.name}': node '{node}' has outer fold(s) "
+                f"{sorted(outer_files)} collected, but this experimenter has "
+                f"{n_splits} (0..{n_splits - 1})"
             )
+        folds = []
+        for outer_idx in range(n_splits):
+            with open(outer_files[outer_idx], 'rb') as f:
+                folds.append(pickle.load(f))
         arrays, columns = [], None
         for inner_list in folds:
             agg = self._aggregate(data_cls, iter(inner_list))
