@@ -437,6 +437,34 @@ class Experimenter():
         return sorted(pipeline.diff_from(self.pipeline))
 
     def data_stale(self, version=None):
+        """What :meth:`rebind_data` to *version* would invalidate, without doing it.
+
+        Decided from ``DataStore.since`` alone — neither version is loaded:
+
+        - **splits**: the row identity changed, or a column ``splitter_params``
+          reads did. Then the splits are recomputed and everything goes.
+          Otherwise the existing fold indices carry over unchanged.
+        - **nodes**: a node whose DataSource columns resolve differently or
+          changed between the versions, and everything reading such a node.
+          A DataSource dtype selector (``*@numeric``) cannot be checked this
+          way and counts as stale.
+        - **trials**: Trials with history here that read a stale node or a
+          changed column — or that read a node no longer in the Pipeline, or
+          whose definition is gone, since they cannot be checked.
+
+        What is not listed gives the same result on the new version and is kept.
+
+        Args:
+            version (int, optional): Target version of this Experimenter's
+                dataset. ``None`` means the latest; an older one is allowed.
+
+        Returns:
+            dict: ``{'splits': bool, 'nodes': [...], 'trials': [...]}``, names
+            sorted. All empty when *version* is the current one.
+
+        Raises:
+            KeyError: No such version.
+        """
         version = self.datastore.resolve_version(self.data_name, version)
         if version == self.data_version:
             return {'splits': False, 'nodes': [], 'trials': []}
@@ -462,6 +490,25 @@ class Experimenter():
         return {'splits': splits, 'nodes': sorted(nodes), 'trials': trials}
 
     def rebind_data(self, version=None):
+        """Move this Experimenter to another version of its dataset.
+
+        The dataset name is fixed at creation; only the version moves. What
+        :meth:`data_stale` lists is dropped — node artifacts reset, Trial
+        results and history removed so the next ``build()`` / ``exp()`` redoes
+        them — and the rest is kept. The new data is checked against the
+        Pipeline first, so an incompatible version changes nothing.
+
+        Args:
+            version (int, optional): Target version. ``None`` means the latest.
+
+        Returns:
+            dict: The :meth:`data_stale` report that was acted on.
+
+        Raises:
+            KeyError: No such version.
+            ValueError: The new data does not fit the adopted Pipeline's
+                DataSource.
+        """
         version = self.datastore.resolve_version(self.data_name, version)
         plan = self.data_stale(version)
         if version == self.data_version:
@@ -486,7 +533,7 @@ class Experimenter():
     def _require_trial_store(self):
         if self.trial_store is None:
             raise RuntimeError(
-                "No trial_store. An Experimenter made by Project.experimenter() / "
+                "No trial_store. An Experimenter made by Project.set_experimenter() / "
                 "load_experimenter() gets the project's; a standalone one takes it "
                 "as Experimenter(..., trial_store=...)."
             )

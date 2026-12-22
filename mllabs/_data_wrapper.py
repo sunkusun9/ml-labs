@@ -223,6 +223,21 @@ class DataWrapper(ABC):
         return [cols] if isinstance(cols, str) else list(cols)
 
     def diff_from(self, old):
+        """How this data differs from *old*, compared by value.
+
+        Rows change when the wrapper kind, the row count or the index
+        (pandas/cudf, order included) differ; then every common column counts
+        as changed. Otherwise a common column changes when its dtype or any
+        value differs. NaN/null in the same place counts as equal (except in
+        numpy object arrays, where NaN shows up as a change).
+
+        Args:
+            old: Data or ``DataWrapper`` to compare against.
+
+        Returns:
+            dict: ``rows_changed`` (bool), and ``added`` / ``removed`` /
+            ``changed`` column lists.
+        """
         old = wrap(old)
         cols, old_cols = self._column_list(), old._column_list()
         old_set, col_set = set(old_cols), set(cols)

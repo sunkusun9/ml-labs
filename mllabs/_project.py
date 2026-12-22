@@ -1008,6 +1008,31 @@ class Project:
         return report
 
     def update_data(self, experimenters=True, trainers=False, dry_run=False):
+        """Rebind managed runs to the latest version of their datasets.
+
+        The data counterpart of :meth:`publish_pipeline`. Each run moves to
+        the latest version of its own dataset (``rebind_data``); runs already
+        there are skipped. Every move is checked against its Pipeline before
+        any is made, so one incompatible run leaves all of them where they
+        were.
+
+        Trainers are off by default for the same reason as in
+        :meth:`publish_pipeline`: their Predictors would need retraining, and
+        that is a decision of its own.
+
+        Args:
+            experimenters (bool): Include managed Experimenters.
+            trainers (bool): Include managed Trainers.
+            dry_run (bool): Report only; move nothing.
+
+        Returns:
+            dict: ``{'experimenters': {name: report}, 'trainers': {name: report}}``
+            for the runs that move. Each report is ``from`` / ``to`` versions
+            plus that run's ``data_stale`` result.
+
+        Raises:
+            ValueError: A run's new data does not fit its Pipeline.
+        """
         selected = {
             'experimenters': self.experimenters if experimenters else {},
             'trainers': self.trainers if trainers else {},
