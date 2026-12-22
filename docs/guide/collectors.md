@@ -96,6 +96,8 @@ for row in hist.get_hist(status='error'):
 | `'empty'` | returned `None` without raising |
 | `'error'` | raised; `info` carries `{phase, type, message, traceback}` |
 
+From the project, `project.get_collect_hist(name, ...)` reads the same log for one Experimenter by name, with the same filters.
+
 The `'empty'` case is the point of the split: a mis-set `output_var` and a crash both produced `None` before, and were indistinguishable. `phase` is one of `'output'`, `'ext'`, `'collect'`, `'push'`.
 
 The fold belongs in the key even though a Collector's own unit is the node: a failure happens in one fold, and which one is where the analysis starts.
