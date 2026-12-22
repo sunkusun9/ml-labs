@@ -625,7 +625,7 @@ def monitor_refs(monkeypatch):
     return calls
 
 
-@pytest.mark.xfail(strict=True, reason="#154 section 10.3: parent flows keep every loaded node obj")
+@pytest.mark.xfail(strict=True, reason="#154 section 10.3 (deferred): parent flows keep loaded node objs to spare reloads on cache misses")
 class TestParentHoldsNoFittedNodes:
     def test_parent_holds_no_fitted_nodes_after_multi_build(self, exp, pipeline):
         _setup_full(pipeline, exp)
