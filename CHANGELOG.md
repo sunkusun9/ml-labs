@@ -81,6 +81,9 @@ the library (#150).
 - `Collector.abort_node(node, outer_idx)` takes the failed fold's outer
   index and drops only that outer's buffer; a custom Collector overriding it
   must take the new argument (#154)
+- `StackingCollector.get_dataset(..., method=)` picks the inner-fold
+  aggregation at read time (`None` keeps the constructor's). Inner results
+  were always stored raw for this; there was no way to use it (#154)
 
 ### Removed
 

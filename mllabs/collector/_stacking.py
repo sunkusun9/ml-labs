@@ -72,7 +72,7 @@ class StackingCollector(Collector):
         super().reset_nodes(nodes)
         self._remove_node_dirs(nodes)
 
-    def _load_node(self, node, data_cls, n_splits):
+    def _load_node(self, node, data_cls, n_splits, method):
         outer_files = {int(f.stem): f for f in (self.path / node).glob('*.pkl')}
         if sorted(outer_files) != list(range(n_splits)):
             raise ValueError(
@@ -84,7 +84,7 @@ class StackingCollector(Collector):
         for outer_idx in range(n_splits):
             with open(outer_files[outer_idx], 'rb') as f:
                 inner_list = pickle.load(f)
-            agg = aggregate(data_cls, self.method, iter(inner_list))
+            agg = aggregate(data_cls, method, iter(inner_list))
             if columns is None:
                 columns = agg.get_columns()
                 if type(columns) is str:
@@ -92,7 +92,8 @@ class StackingCollector(Collector):
             arrays.append(agg.to_array())
         return np.concatenate(arrays, axis=0), columns
 
-    def get_dataset(self, experimenter, nodes=None, include_target=True):
+    def get_dataset(self, experimenter, nodes=None, include_target=True, method=None):
+        method = self.method if method is None else method
         data_cls = type(experimenter.data)
         n_splits = experimenter.get_n_splits()
         node_names = self._get_nodes(nodes, self._get_saved_nodes())
@@ -102,7 +103,7 @@ class StackingCollector(Collector):
 
         arrays, columns = [], []
         for node in node_names:
-            node_data, node_columns = self._load_node(node, data_cls, n_splits)
+            node_data, node_columns = self._load_node(node, data_cls, n_splits, method)
             arrays.append(node_data)
             columns.extend(node_columns)
 

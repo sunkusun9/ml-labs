@@ -166,7 +166,13 @@ The Connector's `'y'` edge is not only for matching — `get_dataset(include_tar
 ds = collectors.get_collector('stack').get_dataset(e)
 ```
 
-`get_dataset` takes the Experimenter, because index, target and fold count come from it at read time. What is stored on disk is the raw per-fold results, so aggregation stays a read-time decision rather than something baked in.
+`get_dataset` takes the Experimenter, because index, target and fold count come from it at read time. What is stored on disk is the raw per-fold results, so aggregation stays a read-time decision rather than something baked in: how inner folds are combined can change the stacked features, and `method=` lets you compare without re-running.
+
+```python
+sc = collectors.get_collector('stack')
+ds_mean = sc.get_dataset(e, method='mean')
+ds_mode = sc.get_dataset(e, method='mode')   # same collection, other aggregation
+```
 
 Each outer fold is written to disk as soon as all of its inner folds have arrived, so `get_dataset` works once every outer fold is there, whether they ran in one `exp()` call or several. If a Trial fails on one inner fold, the next `exp()` re-runs that whole outer fold, so the inner folds that did finish are collected again.
 

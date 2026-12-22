@@ -429,6 +429,23 @@ class TestStackingCollector:
         _run(built_exp_inner, collectors=[sc.name])
         assert sc.has_node('dt')
 
+    def test_get_dataset_method_overrides_inner_aggregation(self, built_exp_inner):
+        """Inner results are stored raw so the aggregation can be compared
+        without re-running: the same collection read two ways."""
+        sc = built_exp_inner.e.collectors.set_collector(
+            'stk', 'mllabs.StackingCollector', 'mllabs._connector.Connector',
+            params={'output_var': None, 'method': 'mean'})
+        _run(built_exp_inner, collectors=[sc.name])
+        e = built_exp_inner.e
+        by_default = sc.get_dataset(e, include_target=False)
+        by_mean = sc.get_dataset(e, include_target=False, method='mean')
+        by_mode = sc.get_dataset(e, include_target=False, method='mode')
+        pd.testing.assert_frame_equal(by_default, by_mean)
+        assert set(np.unique(by_mode.to_numpy())) <= {0, 1}
+        assert not np.isin(by_mean.to_numpy(), [0, 1]).all()
+        with pytest.raises(ValueError, match='Unsupported method'):
+            sc.get_dataset(e, include_target=False, method='median')
+
     def test_reset_nodes(self, built_exp):
         sc = built_exp.e.collectors.set_collector('stk', 'mllabs.StackingCollector', 'mllabs._connector.Connector', params={'output_var': None})
         _run(built_exp, collectors=[sc.name])

@@ -581,10 +581,10 @@ predictors(name PK, desc, processor, method, adapter, params, edges, tag,
 
 - **StackingCollector** (`_stacking.py`): 스태킹 데이터 수집
   - `__init__(name, connector, output_var, method='mean')` — experimenter 불필요, `_on_attach` 없음
-  - **집계는 읽기 시점으로 미룬다** — `_flush_outer`는 inner 결과를 집계하지 않고 **리스트 그대로** `{node}/{outer_idx}.pkl`에 outer마다 바로 쓴다(전 outer를 메모리에 모았다가 한 번에 쓰면 세션이 끊길 때 끝난 outer까지 잃는다). `get_dataset(experimenter, ...)`가 experimenter에서 `data_cls`/`n_splits`/index/target을 얻어 그때 집계·결합(index/target은 설정이 아니라 데이터셋 크기의 배열이라 인스턴스에 들고 있지 않음)
-  - inner 집계는 base의 `aggregate(data_cls, self.method, ...)`
+  - **집계는 읽기 시점으로 미룬다** — `_flush_outer`는 inner 결과를 집계하지 않고 **리스트 그대로** `{node}/{outer_idx}.pkl`에 outer마다 바로 쓴다(전 outer를 메모리에 모았다가 한 번에 쓰면 세션이 끊길 때 끝난 outer까지 잃는다). **원본을 남기는 이유는 inner 집계 방법(mean/mode/simple)에 따라 stacking 입력과 메타 모델 성능이 달라질 수 있어서**, 다시 돌리지 않고 비교하려는 것 — `get_dataset(..., method=)`로 꺼낼 때 고른다(`None`이면 생성자의 `method`). 대가는 디스크·읽기 피크 ×n_inner(inner split이 없으면 차이 없음). `get_dataset(experimenter, ...)`가 experimenter에서 `data_cls`/`n_splits`/index/target을 얻어 그때 집계·결합(index/target은 설정이 아니라 데이터셋 크기의 배열이라 인스턴스에 들고 있지 않음)
+  - inner 집계는 base의 `aggregate(data_cls, method, ...)`
   - **target**: Connector의 `edges['y']`가 있으면 그것, 없으면 Pipeline DataSource의 `targets`, 둘 다 없으면 `get_dataset(include_target=True)`가 `ValueError`. 예전엔 `y` edge가 없으면 target이 말없이 빠졌다
-  - 쿼리: **`get_dataset(experimenter, nodes=None, include_target=True)`** — experimenter가 필수 인자. 저장된 outer가 그 experimenter의 `0..get_n_splits()-1`과 다르면 `ValueError`(일부 outer만 있는 것도 여기서 걸린다). `has_node`는 outer가 하나라도 있으면 참
+  - 쿼리: **`get_dataset(experimenter, nodes=None, include_target=True, method=None)`** — experimenter가 필수 인자. 저장된 outer가 그 experimenter의 `0..get_n_splits()-1`과 다르면 `ValueError`(일부 outer만 있는 것도 여기서 걸린다). `has_node`는 outer가 하나라도 있으면 참
 
 - **ModelAttrCollector** (`_model_attr.py`): 모델 속성 수집 (feature_importances 등)
   - `result_key`, `adapter`(default=None, `get_adapter(connector.processor)`로 자동 설정), `params`
