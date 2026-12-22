@@ -777,8 +777,8 @@ class Experimenter():
 
         Skip decisions live here, not in the executor (mirrors ``_make_jobs``
         for Trials) — a fold already built for a given node is left out; the
-        executor only orders dispatch among what's left, via
-        ``flow.get_missing_nodes``.
+        executor only orders dispatch among what's left, and records what it
+        couldn't reach as blocked.
         """
         from ._executor import Job
         from .adapter import resolve_node_adapter

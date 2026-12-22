@@ -138,6 +138,11 @@ the library (#150).
   `WorkerLost`. Artifacts are now written to temp files and moved into
   place once both pickled, `obj.pkl` last, and a failed save is that job's
   error (#154)
+- A node build job that could never run — its input node failed, or was
+  never built and wasn't part of the build (`build(nodes=['child'])` with
+  the parent unbuilt) — vanished: no error, no history row, and counted as a
+  success in `Build complete: n/M`. It is now recorded as a `'Blocked'`
+  error naming the missing input, transitively down the graph (#154)
 - `DataCache` sized every entry as a few bytes: what it holds is a
   `DataWrapper`, which it measured with `sys.getsizeof`. The byte budget
   never filled and nothing was evicted. Entries are now sized by their
@@ -171,6 +176,10 @@ the library (#150).
 - `ProcessCollector` external data goes through the fold cache like the
   fold's own splits, so the preprocessing chain runs once per fold rather
   than once per Trial × fold (#154)
+- Node build readiness is answered from memory: each job's input nodes are
+  worked out once and checked against what is built, instead of re-parsing
+  every job's edges and stat-ing every input's `obj.pkl` on each dispatch
+  cycle — O(jobs² · inputs) filesystem calls under `n_jobs > 1` (#154)
 - `CatOOVFilter` and `FrequencyEncoder` transform with vectorized pandas
   and native polars expressions instead of a per-value Python loop /
   `map_elements` (#154)

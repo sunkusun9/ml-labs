@@ -539,19 +539,41 @@ def _broken_parent(pipeline, exp):
     exp.set_pipeline(pipeline.build())
 
 
-@pytest.mark.xfail(strict=True, reason="#154 section 10.2: blocked downstream jobs vanish from errors")
+def _run(exp, jobs, n_jobs):
+    from mllabs._executor import _execute_single, _execute_multi
+    if n_jobs == 1:
+        return _execute_single(jobs, exp.node_store, chained=True)
+    return _execute_multi(jobs, n_jobs, exp.node_store, chained=True)
+
+
 class TestBlockedDownstreamReported:
+    """A node job that can never run — its input failed, or was never built —
+    is a 'Blocked' error, not a silent success."""
+
     @pytest.mark.parametrize('n_jobs', [1, 2])
     def test_child_of_failed_node_is_reported(self, exp, pipeline, n_jobs):
-        from mllabs._executor import _execute_single, _execute_multi
         _broken_parent(pipeline, exp)
         p = exp.pipeline
-        jobs = exp._make_node_jobs(p, p.topo_order(), None)
-        if n_jobs == 1:
-            errors = _execute_single(jobs, exp.node_store, chained=True)
-        else:
-            errors = _execute_multi(jobs, n_jobs, exp.node_store, chained=True)
+        errors = _run(exp, exp._make_node_jobs(p, p.topo_order(), None), n_jobs)
         assert {n for _, _, n in errors} == {'bad_node', 'child_node'}
+        blocked = [e for (_, _, n), e in errors.items() if n == 'child_node']
+        assert len(blocked) == exp.get_n_splits() * exp.get_n_splits_inner()
+        for e in blocked:
+            assert e['error']['type'] == 'Blocked'
+            assert 'bad_node' in e['error']['message']
+
+    @pytest.mark.parametrize('n_jobs', [1, 2])
+    def test_blocking_is_transitive(self, exp, pipeline, n_jobs):
+        _broken_parent(pipeline, exp)
+        pipeline.set_grp('grand', processor='sklearn.preprocessing.StandardScaler',
+                         method='transform', edges={'X': 'child_node:(*)'})
+        pipeline.set_node('grand_node', grp='grand')
+        exp.set_pipeline(pipeline.build())
+        p = exp.pipeline
+        errors = _run(exp, exp._make_node_jobs(p, p.topo_order(), None), n_jobs)
+        assert {n for _, _, n in errors} == {'bad_node', 'child_node', 'grand_node'}
+        grand = [e for (_, _, n), e in errors.items() if n == 'grand_node']
+        assert all('child_node' in e['error']['message'] for e in grand)
 
     def test_build_only_child_with_unbuilt_parent_is_reported(self, exp, pipeline):
         from mllabs._executor import _execute_single
@@ -559,6 +581,48 @@ class TestBlockedDownstreamReported:
         jobs = exp._make_node_jobs(exp.pipeline, ['child_node'], None)
         errors = _execute_single(jobs, exp.node_store, chained=True)
         assert {n for _, _, n in errors} == {'child_node'}
+
+    def test_build_records_and_counts_blocked(self, exp, pipeline):
+        _broken_parent(pipeline, exp)
+        logger = RecordingLogger()
+        messages = []
+        logger.info = lambda msg, *a, **k: messages.append(msg)
+        exp.build(logger=logger)
+        assert _stage_errored(exp, 'child_node')
+        assert {e['type'] for e in exp.error_nodes(['child_node'])} == {'Blocked'}
+        assert any('0/4 job(s)' in m and 'child_node' in m for m in messages)
+
+    def test_built_parent_from_earlier_run_is_not_blocking(self, exp, pipeline):
+        _setup_full(pipeline, exp)
+        exp.build()
+        pipeline.set_grp('child', processor='sklearn.preprocessing.StandardScaler',
+                         method='transform', edges={'X': 'scaler:(*)'})
+        pipeline.set_node('child_node', grp='child')
+        exp.set_pipeline(pipeline.build())
+        errors = _run(exp, exp._make_node_jobs(exp.pipeline, ['child_node'], None), 1)
+        assert errors == {}
+        assert exp.get_status('child_node') == 'built'
+
+    def test_edges_parsed_once_per_job(self, exp, pipeline, monitor_refs):
+        _broken_parent(pipeline, exp)
+        p = exp.pipeline
+        jobs = exp._make_node_jobs(p, p.topo_order(), None)
+        _run(exp, jobs, 1)
+        assert monitor_refs['n'] == sum(len(j.spec.edges) for j in jobs)
+
+
+@pytest.fixture
+def monitor_refs(monkeypatch):
+    import mllabs._executor as ex
+    calls = {'n': 0}
+    real = ex.referenced_nodes
+
+    def counting(dsl):
+        calls['n'] += 1
+        return real(dsl)
+
+    monkeypatch.setattr(ex, 'referenced_nodes', counting)
+    return calls
 
 
 @pytest.mark.xfail(strict=True, reason="#154 section 10.3: parent flows keep every loaded node obj")
