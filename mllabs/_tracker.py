@@ -222,9 +222,9 @@ class TrialHistTracker(ExecuteTracker):
 
 
 class NodeInfoTracker(ExecuteTracker):
-    """Records Stage node execution history while delegating display to another tracker.
+    """Records node execution history while delegating display to another tracker.
 
-    Stage-side counterpart to :class:`TrialHistTracker` — same reasoning
+    Node-side counterpart to :class:`TrialHistTracker` — same reasoning
     (``done``/``error`` fire once per (node, fold) with the real result, in
     the parent process, so recording doesn't depend on re-reading disk
     afterwards). Writes to the owning Experimenter's/Trainer's own

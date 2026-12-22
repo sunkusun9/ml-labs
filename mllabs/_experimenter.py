@@ -376,11 +376,11 @@ class Experimenter():
         Pipeline in memory only, the same way it skips saving its meta.
 
         Moving between versions diffs the two Pipelines (:meth:`Pipeline.diff_from`)
-        and drops exactly the Stage artifacts the change invalidates: Stages
+        and drops exactly the node artifacts the change invalidates: nodes
         whose definition or inputs differ, everything downstream of them, and
-        Stages that no longer exist. Trials are left as-is — a Trial's
-        artifact and its ``TrialStore.experiment_hist`` row document the
-        pipeline version it actually ran against, which stays valid even
+        nodes that no longer exist. Trials are left as-is — a Trial's
+        ``TrialStore.experiment_hist`` rows document the pipeline version it
+        actually ran against, which stays valid even
         after a newer version is adopted; rerunning it is a separate,
         explicit action.
 
@@ -499,7 +499,7 @@ class Experimenter():
         return len(self.outer_folds[0].train_data_flows)
 
     def _all_stores(self):
-        """Flatten every store (both Stage and Head, all folds) into one list."""
+        """Flatten every fold's flow into one list."""
         return [
             store
             for outer_fold in self.outer_folds
@@ -744,7 +744,7 @@ class Experimenter():
 
         jobs = self._make_node_jobs(pipeline, target_nodes, gpu_id_list)
         if not jobs:
-            logger.info("No stage nodes to build")
+            logger.info("No nodes to build")
             return
 
         logger.info(f"Building {len(jobs)} job(s)")
@@ -773,7 +773,7 @@ class Experimenter():
             logger.info(f"Build complete: {len(jobs)} job(s)")
 
     def _make_node_jobs(self, pipeline, node_names, gpu_id_list):
-        """Expand Stage node names into per-fold Jobs.
+        """Expand Pipeline node names into per-fold Jobs.
 
         Skip decisions live here, not in the executor (mirrors ``_make_jobs``
         for Trials) — a fold already built for a given node is left out; the
@@ -802,7 +802,7 @@ class Experimenter():
         return jobs
 
     def exp(self, trials, collectors=None, n_jobs=1, gpu_id_list=None, logger=None):
-        """Run *trials* against the Stage graph and invoke matching Collectors.
+        """Run *trials* against the node graph and invoke matching Collectors.
 
         Args:
             trials (list[str]): Trial names, out of :attr:`trial_store`. Each

@@ -23,10 +23,11 @@ e = project.set_experimenter(
 
 The name is the identity: it is the directory under `exp/` and the key under which every fold outcome is filed in the `TrialStore`.
 
-!!! warning "`add_*` adds — it never reopens"
-    A taken name raises. Constructing an Experimenter recomputes the splits and writes fresh state, so doing that over an existing one restarts it rather than resuming. Reach an existing one through the registry, which is safe to re-run in a notebook cell:
+!!! warning "A taken name raises by default"
+    Constructing an Experimenter recomputes the splits and writes fresh state, so doing that over an existing one restarts it rather than resuming. `set_experimenter` therefore refuses a taken name unless told otherwise: `exist='skip'` returns the existing one (safe to re-run in a notebook cell), `exist='replace'` deletes it and starts over. An existing one can also be reached directly:
 
     ```python
+    e = project.set_experimenter('cv5', 'train', ..., exist='skip')
     e = project.experimenters['cv5']
     e = Experimenter.load_experimenter('exp/cv5', project.datasets)   # no Project needed — just a DataStore
     ```

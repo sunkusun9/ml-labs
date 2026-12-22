@@ -49,7 +49,7 @@ No training dependencies (Experimenter, Trainer, Collectors) are required to loa
 predictions = inferencer.process(test_df, agg='mean')
 ```
 
-`process()` applies each split's processors to the input data in sequence (Stage transforms → Head prediction), then aggregates across splits.
+`process()` applies each split's processors to the input data in sequence (node transforms → Predictor prediction), then aggregates across splits.
 
 Input can be any pandas/polars/numpy object that the pipeline was trained on.
 

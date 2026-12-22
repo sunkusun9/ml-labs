@@ -14,13 +14,13 @@ class DataSourceProvider(ABC):
         """Returns valid_data (train-time monitoring, e.g. early stopping) as DataWrapper or None."""
 
 class DataFlow:
-    """Single-fold data transformation through stage nodes.
+    """Single-fold data transformation through Pipeline nodes.
 
     Wraps a :class:`~mllabs._store.NodeStore` (composition, not inheritance)
     plus this fold's own ``(outer_idx, inner_idx)`` — ``NodeStore`` is shared
     across every fold of an Experimenter/Trainer (constructed once, at its base
     path), so both are needed on every call into it. Transforms source data
-    through the stage graph given edges. No build functionality.
+    through the node graph given edges. No build functionality.
 
     Nothing is read from the store until something asks for it. Constructing
     a flow is free, which matters because an Experimenter/Trainer constructs one
@@ -104,7 +104,7 @@ class DataFlow:
         return obj
 
     def get_data(self, source_data, edges, memo=None):
-        """Transform source_data through stage nodes per edges.
+        """Transform source_data through Pipeline nodes per edges.
 
         Args:
             source_data: DataWrapper — raw input at DataSource level
@@ -139,7 +139,7 @@ class DataFlow:
             edges (dict): ``{key: dsl_string}``.
 
         Returns:
-            list[str]: Referenced stage node names (the DataSource segment,
+            list[str]: Referenced node names (the DataSource segment,
             ``None``, is always available and excluded) whose disk status is
             not ``'built'`` — empty if everything *edges* needs is ready.
         """
@@ -191,7 +191,7 @@ class DataFlow:
 
 
 class TrainDataFlow(DataFlow):
-    """Single (outer, inner) fold data flow with stage build capability.
+    """Single (outer, inner) fold data flow with node build capability.
 
     Args:
         store (NodeStore): The owning Experimenter's/Trainer's artifact+history
@@ -338,7 +338,7 @@ class InferenceDataFlow:
         self._node_edges[name] = {k: v for k, v in edges.items() if k == 'X'}
 
     def get_data(self, source_data, edges, memo=None):
-        """Resolve edges against source_data through the stage graph.
+        """Resolve edges against source_data through the node graph.
 
         Args:
             source_data: DataWrapper — raw input at DataSource level.

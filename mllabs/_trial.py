@@ -40,16 +40,17 @@ def _validate_edges(edges, where):
 
 
 class Trial:
-    """One concrete configuration to evaluate — what used to be a Head node.
+    """One concrete configuration to evaluate.
 
-    A Trial carries the same definition a Head node carried (processor, method,
-    adapter, params, edges) but is handed straight to ``Experimenter.exp``
-    rather than declared on a :class:`~mllabs.PipelineBuilder`.
+    A Trial carries the same execution definition a Pipeline node does
+    (processor, method, adapter, params, edges) but lives outside the
+    Pipeline: it is registered with ``Project.set_trial`` and run by name
+    through ``Experimenter.exp``. It leaves no artifact — its record is the
+    :class:`~mllabs.TrialStore` history plus what Collectors gathered.
 
-    ``name`` is the identity: human-readable, stable, and used as the on-disk
-    artifact directory and the :class:`~mllabs.TrialStore` key — the same role
-    the Head node name played. Redefining a name overwrites both the artifact
-    and its ``TrialStore`` row.
+    ``name`` is the identity: human-readable, stable, and the
+    :class:`~mllabs.TrialStore` key for both the definition and its history.
+    Redefining a name overwrites its ``TrialStore`` row.
 
     ``pipeline_version`` is part of the definition, not a note about it. A
     Trial's own fields say nothing about the preprocessing it reads, and it
@@ -110,7 +111,7 @@ class Trial:
     def get_spec(self):
         """This Trial's :class:`~mllabs._pipeline.ProcessorSpec`.
 
-        The same shape ``Pipeline.get_node_spec`` returns for a Stage, so
+        The same shape ``Pipeline.get_node_spec`` returns for a node, so
         Connectors, the executor, and Collectors treat the two identically.
         ``desc``/``tag`` are display/selection metadata and stay on the Trial
         itself rather than riding along in the spec.

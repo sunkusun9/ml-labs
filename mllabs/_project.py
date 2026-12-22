@@ -52,7 +52,7 @@ class Project:
 
     Args:
         path (str | Path): Project root. Created if missing.
-        cache_maxsize (int): Stage-output cache size in bytes, shared by every
+        cache_maxsize (int): Node-output cache size in bytes, shared by every
             Experimenter/Trainer in the project. Default 4 GB.
     """
 
@@ -665,7 +665,7 @@ class Project:
 
     def build(self, experimenter, nodes=None, rebuild=False, n_jobs=1,
              gpu_id_list=None, logger=None, os_log=True):
-        """Build Stage nodes on *experimenter*. A thin proxy to
+        """Build Pipeline nodes on *experimenter*. A thin proxy to
         ``Experimenter.build`` — see there for what each argument means.
 
         Saves the reach through ``project.experimenters[experimenter]`` for
