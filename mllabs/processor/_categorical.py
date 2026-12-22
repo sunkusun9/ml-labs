@@ -30,7 +30,7 @@ class FrequencyEncoder(BaseEstimator, TransformerMixin):
         elif kind == "polars_df":
             self.columns_ = list(X.columns)
             for col in self.columns_:
-                vc = X.get_column(col).value_counts(normalize=self.normalize)
+                vc = X.get_column(col).drop_nulls().value_counts(normalize=self.normalize)
                 prop_col = "proportion" if self.normalize else "count"
                 self.freq_[col] = dict(zip(vc.get_column(col).to_list(), vc.get_column(prop_col).to_list()))
         elif kind == "numpy":
@@ -62,14 +62,12 @@ class FrequencyEncoder(BaseEstimator, TransformerMixin):
     def _transform_polars(self, X):
         exprs = []
         for col in self.columns_:
-            freq_map = {k: v for k, v in self.freq_[col].items() if k is not None}
-            mapped = pl.col(col).replace_strict(
-                list(freq_map.keys()), list(freq_map.values()),
-                default=0.0, return_dtype=pl.Float64,
-            )
+            freq_map = self.freq_[col]
             exprs.append(
-                pl.when(pl.col(col).is_null()).then(None).otherwise(mapped)
-                .alias(str(col) + '_freq')
+                pl.col(col).replace_strict(
+                    list(freq_map.keys()), list(freq_map.values()),
+                    default=0.0, return_dtype=pl.Float64,
+                ).fill_null(0.0).alias(str(col) + '_freq')
             )
         return X.select(exprs)
 

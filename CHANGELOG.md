@@ -136,6 +136,10 @@ the library (#150).
   `missing_value`, unlike pandas and numpy (#154)
 - `FrequencyEncoder(normalize=False)` raised `SchemaError` on polars input
   (#154)
+- `FrequencyEncoder` treated polars nulls differently from pandas: it
+  counted them at fit (shrinking every normalized frequency) and returned
+  null for them at transform. Nulls are now excluded at fit and encoded as
+  `0`, as with pandas (#154)
 
 ### Performance
 

@@ -795,7 +795,17 @@ class TestFrequencyEncoder:
         fe.fit(df)
         result = fe.transform(pl.DataFrame({'c': ['a', 'b', 'z', None]}))
         assert result['c_freq'].dtype == pl.Float64
-        assert result['c_freq'].to_list() == [2.0, 1.0, 0.0, None]
+        assert result['c_freq'].to_list() == [2.0, 1.0, 0.0, 0.0]
+
+    @requires_polars
+    def test_polars_null_matches_pandas(self):
+        values = ['a', 'a', 'b', None]
+        pd_fe = FrequencyEncoder().fit(pd.DataFrame({'c': values}))
+        pl_fe = FrequencyEncoder().fit(pl.DataFrame({'c': values}))
+        pd_out = pd_fe.transform(pd.DataFrame({'c': values}))['c_freq'].tolist()
+        pl_out = pl_fe.transform(pl.DataFrame({'c': values}))['c_freq'].to_list()
+        assert pl_out == pytest.approx(pd_out)
+        assert pl_out == pytest.approx([2/3, 2/3, 1/3, 0.0])
 
 
 class TestColSelector:
