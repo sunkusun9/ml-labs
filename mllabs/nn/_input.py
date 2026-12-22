@@ -183,7 +183,12 @@ def _extract(data, cols, dtype):
             for col in cols:
                 s = data[col]
                 if isinstance(s.dtype, pd.CategoricalDtype):
-                    arrays.append(s.cat.codes.to_numpy().astype(np.int32))
+                    codes = s.cat.codes.to_numpy()
+                    cats = s.cat.categories.to_numpy()
+                    if len(cats) == 0:
+                        arrays.append(np.full(len(codes), -1, dtype=np.int32))
+                    else:
+                        arrays.append(np.where(codes >= 0, cats[codes], -1).astype(np.int32))
                 else:
                     arrays.append(s.to_numpy().astype(np.int32))
             return np.stack(arrays, axis=1)

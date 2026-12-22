@@ -118,6 +118,13 @@ the library (#150).
   only, so a class absent from that split shifted every label after it —
   metrics were computed against the wrong labels without an error. Classes
   now come from every row of the fold (#154)
+- `NNClassifier`/`NNRegressor` fed pandas integer categoricals to their
+  embedding lookup as category *codes* while the vocabulary held category
+  *values*. Non-contiguous categories (e.g. `[5, 7, 9]`) were almost entirely
+  out-of-vocabulary, even on training data; `0..K-1` categories happened to
+  line up on the fit frame but shifted on any frame with a different category
+  set. Values are now fed; missing stays out-of-vocabulary. String
+  categoricals and polars were unaffected (#154)
 - `DataCache` sized every entry as a few bytes: what it holds is a
   `DataWrapper`, which it measured with `sys.getsizeof`. The byte budget
   never filled and nothing was evicted. Entries are now sized by their

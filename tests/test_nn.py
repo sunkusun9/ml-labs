@@ -895,7 +895,6 @@ class TestFTTransformerHead:
         assert clf.predict_proba(df).shape == (200, 2)
 
 
-@pytest.mark.xfail(strict=True, reason="#154 section 7.1: _extract feeds category codes")
 class TestCategoricalExtractionMatchesVocab:
     """What _extract feeds the lookup layer must be in the same space as the
     vocab _analyze_cols built: values, not category codes."""
@@ -912,3 +911,13 @@ class TestCategoricalExtractionMatchesVocab:
         from mllabs.nn._input import _extract
         test = pd.DataFrame({'c': pd.Categorical([2, 2])})
         assert _extract(test, ['c'], np.int32)[:, 0].tolist() == [2, 2]
+
+    def test_pandas_int_categories_missing_is_oov(self):
+        from mllabs.nn._input import _extract
+        X = pd.DataFrame({'c': pd.Categorical([5, None, 9])})
+        assert _extract(X, ['c'], np.int32)[:, 0].tolist() == [5, -1, 9]
+
+    def test_pandas_int_categories_all_missing(self):
+        from mllabs.nn._input import _extract
+        X = pd.DataFrame({'c': pd.Categorical([None, None], categories=pd.Index([], dtype='int64'))})
+        assert _extract(X, ['c'], np.int32)[:, 0].tolist() == [-1, -1]
