@@ -9,10 +9,9 @@ from .._edge_dsl import parse, eval_expr
 class OutputCollector(Collector):
     _SAVE_EXCLUDE = {'_buf': dict}
 
-    def __init__(self, name, connector, output_var, include_target=True, include_train=False):
+    def __init__(self, name, connector, output_var, include_train=False):
         super().__init__(name, connector)
         self.output_var = output_var
-        self.include_target = include_target
         self.include_train = include_train
 
     def collect(self, context):
@@ -64,7 +63,7 @@ class OutputCollector(Collector):
                 shutil.rmtree(p)
 
     def _get_saved_nodes(self):
-        if self.path is None:
+        if self.path is None or not self.path.exists():
             return []
         return [p.name for p in self.path.iterdir()
                 if p.is_dir() and any(p.glob('*.pkl'))]

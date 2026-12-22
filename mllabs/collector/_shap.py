@@ -66,6 +66,8 @@ class SHAPCollector(Collector):
     def _get_saved_nodes(self):
         if self.path is None:
             return list(self._cache.keys())
+        if not self.path.exists():
+            return []
         return [p.name for p in self.path.iterdir()
                 if p.is_dir() and any(p.glob('*.pkl'))]
 

@@ -598,7 +598,7 @@ predictors(name PK, desc, processor, method, adapter, params, edges, tag,
   - SHAP 3D array(multiclass) 지원: `(n_samples, n_features, n_classes)` → class축 평균 후 처리
 
 - **OutputCollector** (`_output.py`): output_train/output_valid 원본 저장
-  - `output_var`, `include_target`
+  - `output_var`, `include_train`
   - 파일 저장: `{path}/{node}/{idx}_{inner_idx}.pkl`
   - 쿼리: `get_output(node, idx, inner_idx)`, `get_outputs(node)`
 

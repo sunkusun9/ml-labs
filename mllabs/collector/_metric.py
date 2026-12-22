@@ -188,8 +188,10 @@ class MetricCollector(Collector):
 
     def get_metrics_agg(self, nodes=None, inner_fold=True, outer_fold=True, include_std=False):
         if outer_fold and not inner_fold:
-            raise ValueError("")
+            raise ValueError("outer_fold requires inner_fold to be True")
         df = self.get_metrics(nodes)
+        if df is None:
+            return None
         if inner_fold:
             df_agg_mean = df.stack(level=1, future_stack=True).groupby(level=0).mean()
             if include_std:

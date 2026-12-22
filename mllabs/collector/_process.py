@@ -10,10 +10,6 @@ from .._edge_dsl import parse, eval_expr
 from .._data_wrapper import wrap
 
 class ProcessCollector(Collector):
-    _SAVE_EXCLUDE = {
-        '_buf': dict,
-        '_input_cache': dict,
-    }
     data_param = 'ext_data'
 
     def __init__(self, name, connector, ext_data, output_var=None, method='mean'):
@@ -23,7 +19,6 @@ class ProcessCollector(Collector):
         self._ext_data = wrap(ext_data)
         self._data_cls = type(self._ext_data)
         self.ext_key = uuid.uuid4().hex
-        self._input_cache = {}  # {(node, outer_idx): [inner0_input, ...]} transient
 
     def __getstate__(self):
         state = super().__getstate__()
@@ -52,7 +47,6 @@ class ProcessCollector(Collector):
         raise ValueError(f"Unsupported method: {self.method}")
 
     def _flush_outer(self, node, outer_idx, inner_list):
-        self._input_cache.pop((node, outer_idx), None)
         valid_results = [r for r in inner_list if r is not None]
         if not valid_results:
             return
@@ -70,15 +64,13 @@ class ProcessCollector(Collector):
 
     def reset_nodes(self, nodes):
         super().reset_nodes(nodes)
-        node_set = set(nodes)
-        self._input_cache = {k: v for k, v in self._input_cache.items() if k[0] not in node_set}
         for node in nodes:
             p = self.path / node
             if p.exists():
                 shutil.rmtree(p)
 
     def _get_saved_nodes(self):
-        if self.path is None:
+        if self.path is None or not self.path.exists():
             return []
         return [p.name for p in self.path.iterdir()
                 if p.is_dir() and any(p.glob('*.pkl'))]
@@ -121,7 +113,7 @@ class ProcessCollector(Collector):
         if not arrays:
             return None
         all_data = np.concatenate(arrays, axis=1)
-        return self._data_cls.from_output(all_data, columns).to_native()
+        return self._data_cls.from_output(all_data, columns, self._ext_data.get_index()).to_native()
 
     def get_ext_data(self):
         return self._ext_data

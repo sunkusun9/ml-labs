@@ -82,7 +82,7 @@ class StackingCollector(Collector):
                 shutil.rmtree(p)
 
     def _get_saved_nodes(self):
-        if self.path is None:
+        if self.path is None or not self.path.exists():
             return []
         return [p.name for p in self.path.iterdir()
                 if p.is_dir() and any(p.glob('*.pkl'))]
@@ -121,6 +121,8 @@ class StackingCollector(Collector):
         n_splits = experimenter.get_n_splits()
         index = self._build_index(experimenter)
         node_names = self._get_nodes(nodes, self._get_saved_nodes())
+        if not node_names:
+            return None
 
         arrays, columns = [], []
         for node in node_names:

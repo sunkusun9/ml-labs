@@ -264,8 +264,13 @@ class TestMetricCollector:
         mc = built_exp.e.collectors.set_collector(
             'acc', 'mllabs.MetricCollector', 'mllabs._connector.Connector', params={'output_var': None, 'metric_func': {'__callable__': 'test_collector.accuracy_metric'}})
         _run(built_exp, collectors=[mc.name])
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match='inner_fold'):
             mc.get_metrics_agg(inner_fold=False, outer_fold=True)
+
+    def test_get_metrics_agg_nothing_collected_is_none(self, built_exp):
+        mc = built_exp.e.collectors.set_collector(
+            'acc', 'mllabs.MetricCollector', 'mllabs._connector.Connector', params={'output_var': None, 'metric_func': {'__callable__': 'test_collector.accuracy_metric'}})
+        assert mc.get_metrics_agg() is None
 
     def test_include_train(self, built_exp):
         mc = built_exp.e.collectors.set_collector(
@@ -441,6 +446,10 @@ class TestStackingCollector:
         ds_loaded = loaded.get_dataset(built_exp.e)
         pd.testing.assert_frame_equal(ds_orig, ds_loaded)
 
+    def test_get_dataset_nothing_collected_is_none(self, built_exp):
+        sc = built_exp.e.collectors.set_collector('stk', 'mllabs.StackingCollector', 'mllabs._connector.Connector', params={'output_var': None})
+        assert sc.get_dataset(built_exp.e) is None
+
     def test_index_preserved(self, built_exp):
         sc = built_exp.e.collectors.set_collector(
             'stk', 'mllabs.StackingCollector', {'__ref__': 'mllabs._connector.Connector', '__params__': {'edges': {'y': '{target}'}}}, params={'output_var': None})
@@ -542,9 +551,30 @@ class TestModelAttrCollector:
         assert mac.adapter is not None
 
     def test_auto_adapter_invalid_key(self):
-        with pytest.raises(RuntimeError):
+        with pytest.raises(RuntimeError, match="nonexistent_key"):
             ModelAttrCollector('fi', Connector(processor='sklearn.tree.DecisionTreeClassifier'),
                                result_key='nonexistent_key')
+
+    def _bare(self, tmp_path):
+        from mllabs.adapter._sklearn import DecisionTreeAdapter
+        mac = ModelAttrCollector('fi', Connector(), result_key='feature_importances',
+                                 adapter=DecisionTreeAdapter())
+        mac.path = tmp_path / 'fi'
+        return mac
+
+    def test_get_attrs_agg_skips_empty_folds(self, tmp_path):
+        mac = self._bare(tmp_path)
+        fi = pd.Series([0.25, 0.75], index=['a', 'b'], name='importance')
+        mac._flush_outer('n', 0, [None, fi])
+        mac._flush_outer('n', 1, [fi, fi])
+        result = mac.get_attrs_agg('n')
+        pd.testing.assert_series_equal(result, pd.Series([0.25, 0.75], index=['a', 'b']),
+                                       check_names=False)
+
+    def test_get_attrs_agg_all_empty_is_none(self, tmp_path):
+        mac = self._bare(tmp_path)
+        mac._flush_outer('n', 0, [None, None])
+        assert mac.get_attrs_agg('n') is None
 
 
 class TestOutputCollector:
@@ -1275,6 +1305,12 @@ class TestProcessCollector:
         state = pc.__getstate__()
         assert '_experimenter' not in state
         assert '_ext_data' not in state
+
+    def test_get_output_keeps_ext_index(self, built_exp, ext_data):
+        ext_data = ext_data.set_index(pd.Index(range(1000, 1020), name='id'))
+        pc = built_exp.e.collectors.set_collector('proc', 'mllabs.ProcessCollector', 'mllabs._connector.Connector', params={'ext_data': _ext(built_exp, ext_data)})
+        _run(built_exp, collectors=[pc.name])
+        pd.testing.assert_index_equal(pc.get_output().index, ext_data.index)
 
     def test_invalid_agg(self, built_exp, ext_data):
         pc = built_exp.e.collectors.set_collector('proc', 'mllabs.ProcessCollector', 'mllabs._connector.Connector', params={'ext_data': _ext(built_exp, ext_data)})

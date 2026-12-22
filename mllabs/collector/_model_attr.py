@@ -17,7 +17,10 @@ class ModelAttrCollector(Collector):
         else:
             self.adapter = get_adapter(connector.processor)
             if self.result_key not in self.adapter.result_objs:
-                raise RuntimeError("")
+                raise RuntimeError(
+                    f"{type(self.adapter).__name__} has no result '{self.result_key}'; "
+                    f"available: {sorted(self.adapter.result_objs)}"
+                )
         self.params = params or {}
 
     def collect(self, context):
@@ -63,7 +66,7 @@ class ModelAttrCollector(Collector):
                 shutil.rmtree(p)
 
     def _get_saved_nodes(self):
-        if self.path is None:
+        if self.path is None or not self.path.exists():
             return []
         return [p.name for p in self.path.iterdir()
                 if p.is_dir() and any(p.glob('*.pkl'))]
@@ -97,9 +100,11 @@ class ModelAttrCollector(Collector):
             return None
         l = []
         for no, inner_list in enumerate(results):
-            l.append(
-                pd.concat([j.rename(no_i) for no_i, j in enumerate(inner_list)], axis=1).stack().rename(no)
-            )
+            inner = [j.rename(no_i) for no_i, j in enumerate(inner_list) if j is not None]
+            if inner:
+                l.append(pd.concat(inner, axis=1).stack().rename(no))
+        if not l:
+            return None
         df = pd.concat(l, axis=1)
         if agg_inner:
             df = df.groupby(level=[i for i in range(len(df.index.levels) - 1)]).mean()

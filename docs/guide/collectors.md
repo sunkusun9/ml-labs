@@ -236,7 +236,7 @@ Saves raw outputs per fold.
 collectors.set_collector(
     'outputs', 'mllabs.collector.OutputCollector',
     {'__ref__': 'mllabs.Connector', '__params__': {}},
-    params={'output_var': None, 'include_target': True},
+    params={'output_var': None},
 )
 ```
 

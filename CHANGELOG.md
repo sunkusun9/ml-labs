@@ -90,6 +90,7 @@ the library (#150).
 - `ExtDataProvider` (`project.ext_data`), `Resolver` and the `'@ext:name'`
   syntax — spec resolution calls the pure `_serialize` functions directly
 - `Project.add_experimenter`/`add_trainer` (renamed, see Changed)
+- `OutputCollector`'s `include_target` param, accepted and never read (#154)
 
 ### Fixed
 
@@ -182,6 +183,14 @@ the library (#150).
   reopening. Both now write each outer fold to disk as it completes (#154)
 - `OutputCollector` wrote a `None` result to disk, so a fold recorded
   `'empty'` still showed up in `has_node` and `get_outputs` (#154)
+- `ModelAttrCollector.get_attrs_agg` raised `AttributeError` on a fold whose
+  collect returned nothing; such folds are skipped (#154)
+- `MetricCollector.get_metrics_agg` and `StackingCollector.get_dataset`
+  return `None` when nothing was collected, like the other getters, instead
+  of `AttributeError`/`ValueError`. Directory-based Collectors no longer
+  raise `FileNotFoundError` when listing nodes before anything was
+  collected (#154)
+- `ProcessCollector.get_output` dropped the external data's index (#154)
 
 ### Performance
 
