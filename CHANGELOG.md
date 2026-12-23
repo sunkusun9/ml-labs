@@ -207,6 +207,9 @@ the library (#150).
 - `StackingCollector.get_dataset` silently left the target out when the
   Connector had no `'y'` edge. It now falls back to the DataSource's
   declared `targets`, and raises when there is neither (#154)
+- `TqdmProgressSession` left a reference to its closed widget in the cell
+  output, so a reopened notebook showed "Error displaying widget: model not
+  found". The output is now blanked when the session ends (#154)
 
 ### Performance
 
