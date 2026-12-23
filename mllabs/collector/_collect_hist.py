@@ -44,23 +44,27 @@ class CollectHist:
         with sqlite3.connect(str(self.db_path)) as conn:
             conn.executescript(_SCHEMA_SQL)
 
-    def record(self, collector_name, node_name, outer_idx, inner_idx,
-               pipeline_version=None, status=None, collect_date=None,
-               elapsed=None, info=None, data_version=None):
+    @staticmethod
+    def _row(collector_name, node_name, outer_idx, inner_idx,
+             pipeline_version=None, status=None, collect_date=None,
+             elapsed=None, info=None, data_version=None):
+        return (collector_name, node_name, outer_idx, inner_idx,
+                pipeline_version, data_version, status, collect_date or utc_now(), elapsed,
+                json.dumps(info) if info is not None else None)
+
+    def record(self, collector_name, node_name, outer_idx, inner_idx, **fields):
+        self.record_all([dict(collector_name=collector_name, node_name=node_name,
+                              outer_idx=outer_idx, inner_idx=inner_idx, **fields)])
+
+    def record_all(self, rows):
         with sqlite3.connect(str(self.db_path)) as conn:
-            conn.execute(
+            conn.executemany(
                 "INSERT OR REPLACE INTO collect_hist "
                 "(collector_name, node_name, outer_idx, inner_idx, "
                 "pipeline_version, data_version, status, collect_date, elapsed, info) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (collector_name, node_name, outer_idx, inner_idx,
-                 pipeline_version, data_version, status, collect_date or utc_now(), elapsed,
-                 json.dumps(info) if info is not None else None),
+                [self._row(**row) for row in rows],
             )
-
-    def record_all(self, rows):
-        for row in rows:
-            self.record(**row)
 
     def get_hist(self, collector_name=None, node_name=None,
                  status=None, pipeline_version=None, data_version=None):

@@ -51,7 +51,7 @@ class Inferencer:
             nodes = [nodes]
         unknown = [n for n in nodes if n not in self.selected_predictors]
         if unknown:
-            raise ValueError(f"Unknown head node(s): {unknown}")
+            raise ValueError(f"Unknown Predictor(s): {unknown}; this Inferencer has {self.selected_predictors}")
         return [n for n in self.selected_predictors if n in set(nodes)]
 
     def process(self, data, agg='mean', nodes=None):
@@ -76,8 +76,9 @@ class Inferencer:
         for split_idx in range(self.n_splits):
             flow = self._make_flow(split_idx)
             head_outputs = []
+            memo = {}
             for name in target_heads:
-                output = flow._resolve(data, name)
+                output = flow._resolve(data, name, memo)
                 if output is None:
                     continue
                 if self.v is not None:

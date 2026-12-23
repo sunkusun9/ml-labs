@@ -35,7 +35,7 @@ dtype selectors (``@numeric``/``@categorical``/``@binary``/``@float``/``@int``/
 ``@string``) need no processor — e.g. ``*@numeric`` or ``{a, b}@int``.
 
 A bare/unnamespaced term or sub-expression refers to the DataSource; a
-``name:(...)`` block refers to that stage node's output columns. Only ``+``
+``name:(...)`` block refers to that node's output columns. Only ``+``
 may join top-level segments — ``-``/``&`` must be nested inside a namespace
 or parenthesized group.
 
@@ -348,7 +348,7 @@ def iter_segments(dsl_string):
 
 def referenced_nodes(dsl_string):
     """Return the set of node names referenced as top-level segments —
-    ``None`` for the DataSource, or a stage node name per ``name:(...)`` block."""
+    ``None`` for the DataSource, or a node name per ``name:(...)`` block."""
     return {name for name, _ in iter_segments(dsl_string)}
 
 

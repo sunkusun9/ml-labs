@@ -96,6 +96,8 @@ for row in hist.get_hist(status='error'):
 | `'empty'` | returned `None` without raising |
 | `'error'` | raised; `info` carries `{phase, type, message, traceback}` |
 
+From the project, `project.get_collect_hist(name, ...)` reads the same log for one Experimenter by name, with the same filters.
+
 The `'empty'` case is the point of the split: a mis-set `output_var` and a crash both produced `None` before, and were indistinguishable. `phase` is one of `'output'`, `'ext'`, `'collect'`, `'push'`.
 
 The fold belongs in the key even though a Collector's own unit is the node: a failure happens in one fold, and which one is where the analysis starts.
@@ -160,16 +162,24 @@ collectors.set_collector(
 )
 ```
 
-The Connector's `'y'` edge is not only for matching — `get_dataset(include_target=True)` reads it to append the target column.
+The Connector's `'y'` edge is not only for matching — `get_dataset(include_target=True)` reads it to append the target column. Without one, the target is the Pipeline DataSource's declared `targets`; with neither, `get_dataset` raises unless you pass `include_target=False`.
 
 ```python
 ds = collectors.get_collector('stack').get_dataset(e)
 ```
 
-`get_dataset` takes the Experimenter, because index, target and fold count come from it at read time. What is stored on disk is the raw per-fold results, so aggregation stays a read-time decision rather than something baked in.
+`get_dataset` takes the Experimenter, because index, target and fold count come from it at read time. What is stored on disk is the raw per-fold results, so aggregation stays a read-time decision rather than something baked in: how inner folds are combined can change the stacked features, and `method=` lets you compare without re-running.
 
-!!! warning "Every outer fold must run in one `exp()` call"
-    Results are buffered in memory and written only when all outer folds have arrived. If some folds were already `'built'` and got skipped, the buffer never fills and no file appears. Clear the fold history and run them all.
+```python
+sc = collectors.get_collector('stack')
+ds_mean = sc.get_dataset(e, method='mean')
+ds_mode = sc.get_dataset(e, method='mode')   # same collection, other aggregation
+```
+
+Each outer fold is written to disk as soon as all of its inner folds have arrived, so `get_dataset` works once every outer fold is there, whether they ran in one `exp()` call or several. If a Trial fails on one inner fold, the next `exp()` re-runs that whole outer fold, so the inner folds that did finish are collected again.
+
+!!! warning "A Collector attached after the run collects nothing"
+    Folds already `'built'` are skipped, so a `StackingCollector` registered after `exp()` never sees them. Clear the fold history with `e.remove_trial_result(name)` and run them again.
 
 For full out-of-fold coverage the outer splitter has to partition the data — a `KFold`, not a `ShuffleSplit`.
 
@@ -213,7 +223,7 @@ collectors.set_collector(
 )
 ```
 
-`explainer_cls` defaults to `shap.TreeExplainer`. `data_filter` subsamples train and valid before the values are computed.
+`explainer_cls` defaults to `shap.TreeExplainer`. SHAP values are computed on each fold's training rows; `data_filter` subsamples them first.
 
 ```python
 sc = collectors.get_collector('shap')
@@ -234,7 +244,7 @@ Saves raw outputs per fold.
 collectors.set_collector(
     'outputs', 'mllabs.collector.OutputCollector',
     {'__ref__': 'mllabs.Connector', '__params__': {}},
-    params={'output_var': None, 'include_target': True},
+    params={'output_var': None},
 )
 ```
 

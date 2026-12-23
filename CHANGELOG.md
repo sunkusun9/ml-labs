@@ -78,6 +78,12 @@ the library (#150).
   `'@ext:name'`
 - `Collectors.remove_collector` (and `set_collector(exist='replace')`) also
   delete the collector's storage directory and its `CollectHist` rows
+- `Collector.abort_node(node, outer_idx)` takes the failed fold's outer
+  index and drops only that outer's buffer; a custom Collector overriding it
+  must take the new argument (#154)
+- `StackingCollector.get_dataset(..., method=)` picks the inner-fold
+  aggregation at read time (`None` keeps the constructor's). Inner results
+  were always stored raw for this; there was no way to use it (#154)
 
 ### Removed
 
@@ -87,6 +93,7 @@ the library (#150).
 - `ExtDataProvider` (`project.ext_data`), `Resolver` and the `'@ext:name'`
   syntax — spec resolution calls the pure `_serialize` functions directly
 - `Project.add_experimenter`/`add_trainer` (renamed, see Changed)
+- `OutputCollector`'s `include_target` param, accepted and never read (#154)
 
 ### Fixed
 
@@ -99,12 +106,161 @@ the library (#150).
   auto-split (#150)
 - `ListTrials` merged an entry's `edges` as a plain dict override, ignoring
   `+`/`-` continuation (#150)
+- Leakage through a plain-`fit` node below a cross-fitting one: its train
+  output was computed from its ancestors *re-processing* train (e.g. a
+  `CrossFitTransformer`'s full model) instead of their fit-time outputs
+  (`result.pkl`, the out-of-fold values it was fitted on). It now reads the
+  fit-time outputs, so downstream Trials see the numbers this node was
+  fitted on. Pipelines with that shape produce different train inputs (#154)
+- `Experimenter.reset_nodes` and `build(rebuild=True)` left downstream nodes
+  built — fitted on the old ancestor's outputs, which a rebuilt ancestor
+  need not reproduce. They now cascade to every descendant, as
+  `Trainer.reset_nodes` already did; `rebuild` rebuilds them too and
+  `reset_nodes` returns what it reset (#154)
+- `CrossFitTransformer` silently ignored `sample_weight`: `fit_transform`
+  swallowed it in `**fit_params`, so a node with a `sample_weight` edge
+  trained both its out-of-fold and full models unweighted. `fit` and
+  `fit_transform` now take `sample_weight`, slicing it per CV fold (#154)
+- `ProbToLabel` read its class list from the first outer fold's test split
+  only, so a class absent from that split shifted every label after it —
+  metrics were computed against the wrong labels without an error. Classes
+  now come from every row of the fold (#154)
+- `NNClassifier`/`NNRegressor` fed pandas integer categoricals to their
+  embedding lookup as category *codes* while the vocabulary held category
+  *values*. Non-contiguous categories (e.g. `[5, 7, 9]`) were almost entirely
+  out-of-vocabulary, even on training data; `0..K-1` categories happened to
+  line up on the fit frame but shifted on any frame with a different category
+  set. Values are now fed; missing stays out-of-vocabulary. String
+  categoricals and polars were unaffected (#154)
+- `NNClassifier`/`NNRegressor` fed integer categories that were exactly
+  `0..K-1` at fit straight into `Embedding(K)`, with no out-of-vocabulary
+  slot: an unseen value or a missing one was silently clipped onto an
+  existing category (a `7` read as the `3`). Such columns now go through
+  `IntegerLookup` like any other integer vocabulary (#154)
+- A fitted node or Predictor that failed to save (an unpicklable attribute,
+  a full disk, a process killed mid-write) left a partial `obj.pkl`, which
+  reads as `'built'`: the next build skipped it and its readers failed later
+  on load. The failure also escaped the executor — aborting the rest of a
+  single-process build, or killing a worker so the job showed up only as
+  `WorkerLost`. Artifacts are now written to temp files and moved into
+  place once both pickled, `obj.pkl` last, and a failed save is that job's
+  error (#154)
+- Under `n_jobs > 1`, a job whose inputs failed to pickle for the worker
+  (a `MemoryError` on large data, an unpicklable value) raised out of the
+  dispatch loop and ended the whole run, losing in-flight results. It is
+  now that job's error, and the run goes on (#154)
+- A job that fit without an `X` or `y` edge raised `KeyError` after the fit,
+  reading its train shape outside the error handling; `train_shape` is now
+  `None` (#154)
+- A node build job that could never run — its input node failed, or was
+  never built and wasn't part of the build (`build(nodes=['child'])` with
+  the parent unbuilt) — vanished: no error, no history row, and counted as a
+  success in `Build complete: n/M`. It is now recorded as a `'Blocked'`
+  error naming the missing input, transitively down the graph (#154)
+- `DataCache` sized every entry as a few bytes: what it holds is a
+  `DataWrapper`, which it measured with `sys.getsizeof`. The byte budget
+  never filled and nothing was evicted. Entries are now sized by their
+  native data (#154)
+- A `PredictProcessor` with a polars `y` named its `fit_process` output
+  `{node}__t_a_r_g_e_t` (the column name joined character by character);
+  `fit` already named it `{node}__target` (#154)
+- `CatOOVFilter` left polars nulls null instead of mapping them to
+  `missing_value`, unlike pandas and numpy (#154)
+- `FrequencyEncoder(normalize=False)` raised `SchemaError` on polars input
+  (#154)
+- `FrequencyEncoder` treated polars nulls differently from pandas: it
+  counted them at fit (shrinking every normalized frequency) and returned
+  null for them at transform. Nulls are now excluded at fit and encoded as
+  `0`, as with pandas (#154)
+- `FrequencyEncoder` counted float NaN as a value on polars and numpy input;
+  pandas leaves it out. NaN is now excluded at fit like null and encodes as
+  `0` (#154)
+- `mllabs.nn` cast integer categories to `int32` for the model input, so a
+  value beyond the int32 range (a hashed ID, say) wrapped onto another value
+  or the OOV slot without a word. They are fed as `int64`, which
+  `IntegerLookup` uses anyway (#154)
+- `PredictProcessor` raised `TypeError` building the output name when `y`'s
+  column names are integers — an unnamed pandas Series or a numpy array
+  (#154)
+- A Trial failing on one inner fold left Collectors that aggregate over inner
+  folds (`StackingCollector`, `ModelAttrCollector`, `ProcessCollector`)
+  unable to ever complete that outer fold: the failure discarded the node's
+  whole in-memory buffer, other outer folds included, and the inner folds
+  that had finished were `'built'` and never ran again. The same happened
+  to a run interrupted mid-outer and resumed in a new session. `exp()` now
+  re-runs the whole outer fold when any of its inner folds is not `'built'`,
+  and a failure drops only that outer's buffer (#154)
+- `StackingCollector` and `ModelAttrCollector` kept finished outer folds in
+  memory until every outer fold was in, so a restart lost them; a
+  `ModelAttrCollector` answered partial results in-session and nothing after
+  reopening. Both now write each outer fold to disk as it completes (#154)
+- `OutputCollector` wrote a `None` result to disk, so a fold recorded
+  `'empty'` still showed up in `has_node` and `get_outputs` (#154)
+- `ModelAttrCollector.get_attrs_agg` raised `AttributeError` on a fold whose
+  collect returned nothing; such folds are skipped (#154)
+- `MetricCollector.get_metrics_agg` and `StackingCollector.get_dataset`
+  return `None` when nothing was collected, like the other getters, instead
+  of `AttributeError`/`ValueError`. Directory-based Collectors no longer
+  raise `FileNotFoundError` when listing nodes before anything was
+  collected (#154)
+- `ProcessCollector.get_output` dropped the external data's index (#154)
+- `StackingCollector.get_dataset` silently left the target out when the
+  Connector had no `'y'` edge. It now falls back to the DataSource's
+  declared `targets`, and raises when there is neither (#154)
+- `TqdmProgressSession` left a reference to its closed widget in the cell
+  output, so a reopened notebook showed "Error displaying widget: model not
+  found". The output is now blanked when the session ends (#154)
+
+### Performance
+
+- valid/test outputs reuse cached ancestor outputs instead of recomputing
+  the whole chain, and test outputs are cached too — every Trial × fold used
+  to re-run the preprocessing chain for its test inputs. A node read more
+  than once in one call is resolved once even without a cache, and
+  `Trainer.process`/`Inferencer.process` share ancestors across Predictors
+  within a split (#154)
+- DataSource segments copy only the columns they select, not every column
+  of the fold's rows (#154)
+- The test split is prepared only when a matched Collector needs test
+  output — never for node or Predictor jobs — instead of for every job and,
+  with `n_jobs > 1`, pickled to a worker for nothing. A custom Collector that
+  reads `context['input'][2]` must declare `need_output_test` (#154)
+- `ProcessCollector` external data goes through the fold cache like the
+  fold's own splits, so the preprocessing chain runs once per fold rather
+  than once per Trial × fold (#154)
+- Node build readiness is answered from memory: each job's input nodes are
+  worked out once and checked against what is built, instead of re-parsing
+  every job's edges and stat-ing every input's `obj.pkl` on each dispatch
+  cycle — O(jobs² · inputs) filesystem calls under `n_jobs > 1` (#154)
+- `CatOOVFilter` and `FrequencyEncoder` transform with vectorized pandas
+  and native polars expressions instead of a per-value Python loop /
+  `map_elements` (#154)
+- `ProcessCollector` no longer pickles its attached Experimenter — data,
+  fold flows and all — into every worker under `n_jobs > 1`; its
+  `__getstate__` had dropped the base class's exclusion (#154)
+- A `ProcessCollector`'s external dataset is read when first needed — a
+  matched Trial's inputs, or `get_output` — instead of whenever its
+  Experimenter is opened, which `Project.experimenters` does for every
+  Experimenter on any access (#154)
+- `SHAPCollector` no longer computes and stores SHAP values for the valid
+  split, which no analysis method read — one explainer call per fold (#154)
+- `CollectHist` writes a fold's outcomes in one connection instead of one
+  per Collector; `MetricCollector` creates its table once instead of on
+  every push, and `get_metrics` reads all nodes in one query (#154)
 
 ### Breaking, no migration
 
 Experimenter/Trainer meta, `collectors`, and all three history tables gain
 columns. A project directory created before this release will not open
 against it.
+
+A pickled `NNClassifier`/`NNRegressor` with a `0..K-1` integer categorical
+column was built without a lookup layer; its weights no longer fit the
+rebuilt architecture, so it will not load.
+
+`StackingCollector` and `ModelAttrCollector` results are stored per outer
+fold (`{node}/{outer}.pkl`); results collected before this release are not
+read.
 
 ## [0.10.0] - 2026-08-17
 

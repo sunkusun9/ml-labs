@@ -52,7 +52,7 @@ class Project:
 
     Args:
         path (str | Path): Project root. Created if missing.
-        cache_maxsize (int): Stage-output cache size in bytes, shared by every
+        cache_maxsize (int): Node-output cache size in bytes, shared by every
             Experimenter/Trainer in the project. Default 4 GB.
     """
 
@@ -665,7 +665,7 @@ class Project:
 
     def build(self, experimenter, nodes=None, rebuild=False, n_jobs=1,
              gpu_id_list=None, logger=None, os_log=True):
-        """Build Stage nodes on *experimenter*. A thin proxy to
+        """Build Pipeline nodes on *experimenter*. A thin proxy to
         ``Experimenter.build`` — see there for what each argument means.
 
         Saves the reach through ``project.experimenters[experimenter]`` for
@@ -857,10 +857,10 @@ class Project:
         The definition and the whole of its history go in one statement each;
         the rest is a pass over :attr:`experimenters`, delegating to
         :meth:`Experimenter.remove_trial_result`. That opens the ones not
-        already held, which is what makes the removal reach a Collector
-        answering from an in-memory cache (``ModelAttrCollector``/
-        ``SHAPCollector``) — a registry reopened from disk would not be the
-        instance holding that cache.
+        already held, which is what makes the removal reach a Collector's
+        in-memory state (inner folds buffered toward an unfinished outer, a
+        path-less ``SHAPCollector``'s cache) — a registry reopened from disk
+        would not be the instance holding it.
 
         Args:
             name (str): Trial name. Removing one that was never registered is
@@ -1008,6 +1008,31 @@ class Project:
         return report
 
     def update_data(self, experimenters=True, trainers=False, dry_run=False):
+        """Rebind managed runs to the latest version of their datasets.
+
+        The data counterpart of :meth:`publish_pipeline`. Each run moves to
+        the latest version of its own dataset (``rebind_data``); runs already
+        there are skipped. Every move is checked against its Pipeline before
+        any is made, so one incompatible run leaves all of them where they
+        were.
+
+        Trainers are off by default for the same reason as in
+        :meth:`publish_pipeline`: their Predictors would need retraining, and
+        that is a decision of its own.
+
+        Args:
+            experimenters (bool): Include managed Experimenters.
+            trainers (bool): Include managed Trainers.
+            dry_run (bool): Report only; move nothing.
+
+        Returns:
+            dict: ``{'experimenters': {name: report}, 'trainers': {name: report}}``
+            for the runs that move. Each report is ``from`` / ``to`` versions
+            plus that run's ``data_stale`` result.
+
+        Raises:
+            ValueError: A run's new data does not fit its Pipeline.
+        """
         selected = {
             'experimenters': self.experimenters if experimenters else {},
             'trainers': self.trainers if trainers else {},

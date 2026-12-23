@@ -17,6 +17,8 @@ CatConverter(columns=['city', 'gender'])
 
 Output columns are the same as input columns with dtype changed. Supports pandas, polars, and numpy inputs.
 
+Categories are inferred from the data at each `transform()`, not stored at `fit()` — a value can get a different category code in valid/test than in train. Models with an adapter (LightGBM, XGBoost, CatBoost, NN) read categoricals by value, so this does not affect them. If something downstream reads category codes, follow with [`CatOOVFilter`](#catoovfilter), which pins the categories seen at `fit()`.
+
 ### CatOOVFilter
 
 Filters out-of-vocabulary (OOV) values in categorical columns. Values not seen during `fit()` (or seen fewer than `min_frequency` times) are replaced with `missing_value`.
@@ -33,6 +35,8 @@ CatOOVFilter(
 ```
 
 Fitted attribute: `categories_` — dict of `{column: [allowed_values]}`.
+
+The output dtype is built from `categories_` (pandas `category` with fixed categories, polars `Enum`), so a value gets the same category code at every `transform()`. Use it after `CatConverter` or `CatPairCombiner` when stable codes matter; with the default `min_frequency=0` it only pins the categories.
 
 ### CatPairCombiner
 
@@ -58,6 +62,8 @@ CatPairCombiner(
 ```
 
 Each group element can be a column name (str) or integer index (numpy). If any value in a group is missing, the output is `None`. Supports pandas, polars, and numpy inputs.
+
+Like `CatConverter`, categories of the combined column are inferred per `transform()`; follow with `CatOOVFilter` to pin them (its `min_frequency` also drops rare combinations).
 
 ### TypeConverter
 

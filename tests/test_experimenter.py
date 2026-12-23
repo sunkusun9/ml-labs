@@ -137,6 +137,181 @@ def _trial_errored(trial_store, trial_name, exp):
     return any(s == 'error' for s in trial_store.get_status(trial_name, exp.name).values())
 
 
+class TestFitOnlyBelowCrossFit:
+    """A plain-fit node B under a cross-fit node A: B was fitted on A's
+    fit-time train output, so B's train output must be computed from that
+    same output (result.pkl), never from A re-processing train."""
+
+    @pytest.fixture
+    def built(self, pipeline, exp):
+        pipeline.set_grp('cf', processor='mock.CrossFitMarker', method='fit_transform',
+                         edges={'X': '{f1}'})
+        pipeline.set_node('A', grp='cf')
+        pipeline.set_grp('pt', processor='mock.PassThrough', method='transform',
+                         edges={'X': 'A:(*)'})
+        pipeline.set_node('B', grp='pt')
+        _publish(pipeline, exp)
+        exp.build()
+        return exp
+
+    def _train_f1(self, exp, flow):
+        return exp.data.iloc(flow.data_source.train_idx).to_native()['f1'].to_numpy()
+
+    def test_train_output_uses_fit_time_ancestor(self, built):
+        flow = _flow(built)
+        out = flow.get_train({'X': 'B:(*)'})['X'].to_native()
+        np.testing.assert_allclose(out.iloc[:, 0].to_numpy(), self._train_f1(built, flow) + 100)
+
+    def test_without_cache(self, built):
+        built.cache = None
+        for fold in built.outer_folds:
+            for f in fold.train_data_flows:
+                f.cache = None
+        flow = _flow(built)
+        out = flow.get_train({'X': 'B:(*)'})['X'].to_native()
+        np.testing.assert_allclose(out.iloc[:, 0].to_numpy(), self._train_f1(built, flow) + 100)
+
+    def test_test_output_uses_process(self, built):
+        flow = _flow(built)
+        out = flow.get_test({'X': 'B:(*)'})['X'].to_native()
+        test_f1 = built.data.iloc(flow.data_source.test_idx).to_native()['f1'].to_numpy()
+        np.testing.assert_allclose(out.iloc[:, 0].to_numpy(), test_f1)
+
+
+class TestAncestorResolution:
+    """valid/test outputs reuse cached ancestors, and one call resolves a
+    node once even without a cache."""
+
+    @pytest.fixture
+    def built(self, pipeline, exp):
+        import mock
+        pipeline.set_grp('cnt', processor='mock.CountingPassThrough', method='transform',
+                         edges={'X': '{f1, f2}'})
+        pipeline.set_node('A', grp='cnt')
+        pipeline.set_grp('pt', processor='mock.PassThrough', method='transform',
+                         edges={'X': 'A:(*)'})
+        pipeline.set_node('B', grp='pt')
+        _publish(pipeline, exp)
+        exp.build()
+        mock.CountingPassThrough.calls = 0
+        return exp
+
+    def test_test_outputs_are_cached(self, built):
+        flow = _flow(built)
+        flow.get_test({'X': 'B:(*)'})
+        assert built.cache.get_data(flow.scope, 'A', 'test') is not None
+        assert built.cache.get_data(flow.scope, 'B', 'test') is not None
+
+    def test_cached_ancestor_not_recomputed(self, built):
+        import mock
+        flow = _flow(built)
+        built.cache.clear()
+        flow.get_test({'X': 'A:(*)'})
+        assert mock.CountingPassThrough.calls == 1
+        flow.get_test({'X': 'B:(*)'})
+        assert mock.CountingPassThrough.calls == 1
+
+    def test_memo_without_cache(self, built):
+        import mock
+        flow = _flow(built)
+        flow.cache = None
+        flow.get_test({'X': 'B:(*) + A:({A__f1})', 'y': 'A:({A__f2})'})
+        assert mock.CountingPassThrough.calls == 1
+
+
+class TestResetCascade:
+
+    @pytest.fixture
+    def built(self, pipeline, exp):
+        pipeline.set_grp('cnt', processor='mock.CountingPassThrough', method='transform',
+                         edges={'X': '{f1, f2}'})
+        pipeline.set_node('A', grp='cnt')
+        pipeline.set_grp('pt', processor='mock.PassThrough', method='transform',
+                         edges={'X': 'A:(*)'})
+        pipeline.set_node('B', grp='pt')
+        _publish(pipeline, exp)
+        exp.build()
+        return exp
+
+    def test_reset_takes_descendants(self, built):
+        assert built.reset_nodes(['A']) == ['A', 'B']
+        assert built.get_status('A') is None
+        assert built.get_status('B') is None
+
+    def test_reset_clears_descendant_cache(self, built):
+        flow = _flow(built)
+        flow.get_train({'X': 'B:(*)'})
+        assert built.cache.get_data(flow.scope, 'B', 'train') is not None
+        built.reset_nodes(['A'])
+        assert built.cache.get_data(flow.scope, 'B', 'train') is None
+
+    def test_rebuild_rebuilds_descendants(self, built):
+        built.build(nodes=['A'], rebuild=True)
+        assert built.get_status('A') == 'built'
+        assert built.get_status('B') == 'built'
+
+
+class TestTestSplitOnDemand:
+
+    @pytest.fixture
+    def staged(self, pipeline, exp):
+        _setup_stage(pipeline, exp)
+        exp.cache.clear()
+        exp.build()
+        return exp
+
+    def test_node_build_does_not_compute_test(self, staged):
+        for fold in staged.outer_folds:
+            for f in fold.train_data_flows:
+                assert staged.cache.get_data(f.scope, 'scaler', 'test') is None
+
+    def test_trial_without_test_collector_skips_test(self, staged):
+        trial = _dt(edges={'X': 'scaler:(*)', 'y': '{target}'})
+        staged.exp(_folds(trial, staged), collectors=[])
+        assert _trial_built(staged.trial_store, 'dt', staged)
+        flow = _flow(staged)
+        assert staged.cache.get_data(flow.scope, 'scaler', 'test') is None
+
+    def test_metric_collector_still_gets_test(self, staged):
+        staged.collectors.set_collector(
+            'acc', 'mllabs.MetricCollector', 'mllabs._connector.Connector',
+            params={'output_var': None,
+                    'metric_func': {'__callable__': 'sklearn.metrics.accuracy_score'}})
+        trial = _dt(edges={'X': 'scaler:(*)', 'y': '{target}'})
+        staged.exp(_folds(trial, staged), collectors=['acc'])
+        assert staged.collectors.get_collector('acc').get_metric('dt') is not None
+        flow = _flow(staged)
+        assert staged.cache.get_data(flow.scope, 'scaler', 'test') is not None
+
+
+class TestExtDataCached:
+
+    def test_ext_outputs_cached_per_collector(self, project, pipeline, exp, sample_data):
+        _setup_stage(pipeline, exp)
+        exp.build()
+        project.datasets.set('ext', sample_data.iloc[:10])
+        pc = exp.collectors.set_collector(
+            'proc', 'mllabs.ProcessCollector', 'mllabs._connector.Connector',
+            params={'ext_data': 'ext'})
+        trial = _dt(edges={'X': 'scaler:(*)', 'y': '{target}'})
+        exp.exp(_folds(trial, exp), collectors=['proc'])
+        flow = _flow(exp)
+        cached = exp.cache.get_data(flow.scope, 'scaler', ('ext', pc.ext_key))
+        assert cached is not None
+        assert cached.get_shape()[0] == 10
+        assert pc.get_output('dt') is not None
+
+    def test_replaced_collector_gets_new_key(self, project, exp, sample_data):
+        project.datasets.set('ext', sample_data.iloc[:10])
+        first = exp.collectors.set_collector(
+            'proc', 'mllabs.ProcessCollector', 'mllabs._connector.Connector',
+            params={'ext_data': 'ext'})
+        second = exp.collectors.set_collector(
+            'proc', 'mllabs.ProcessCollector', 'mllabs._connector.Connector',
+            params={'ext_data': 'ext'}, exist='replace')
+        assert first.ext_key != second.ext_key
+
+
 class TestDataCache:
     def test_put_get(self):
         c = DataCache(maxsize=1024**3)
@@ -162,6 +337,29 @@ class TestDataCache:
         c.put_data('scope1', 'a', 'train', np.array([1]))
         c.clear()
         assert c.get_data('scope1', 'a', 'train') is None
+
+    def test_wrapped_data_counts_its_native_size(self):
+        from mllabs._data_wrapper import wrap
+        df = pd.DataFrame({'a': np.zeros(10_000), 'b': ['x' * 20] * 10_000})
+        c = DataCache(maxsize=1024**3)
+        c.put_data('scope1', 'a', 'train', wrap(df))
+        assert c.cache_dic.currsize == int(df.memory_usage(deep=True).sum())
+
+    def test_wrapped_data_is_evicted_over_budget(self):
+        from mllabs._data_wrapper import wrap
+        df = pd.DataFrame({'a': np.zeros(10_000)})
+        size = int(df.memory_usage(deep=True).sum())
+        c = DataCache(maxsize=int(size * 1.5))
+        c.put_data('scope1', 'a', 'train', wrap(df))
+        c.put_data('scope1', 'b', 'train', wrap(df.copy()))
+        assert c.get_data('scope1', 'a', 'train') is None
+        assert c.get_data('scope1', 'b', 'train') is not None
+
+    def test_series_size(self):
+        s = pd.Series(np.zeros(1000))
+        c = DataCache(maxsize=1024**3)
+        c.put_data('scope1', 'a', 'train', s)
+        assert c.cache_dic.currsize == int(s.memory_usage(deep=True))
 
 
 class TestExperimenterInit:

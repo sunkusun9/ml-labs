@@ -169,6 +169,11 @@ class TestProcess:
         with pytest.raises(ValueError, match="Unknown agg"):
             inf.process(sample_data, agg='unknown')
 
+    def test_unknown_predictor_names_what_exists(self, trained_trainer, sample_data):
+        inf = trained_trainer.to_inferencer()
+        with pytest.raises(ValueError, match=r"Unknown Predictor\(s\): \['nope'\]; this Inferencer has"):
+            inf.process(sample_data, nodes='nope')
+
 
 class TestSaveLoad:
     def test_save_load_roundtrip(self, trained_trainer, tmp_path):

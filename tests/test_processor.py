@@ -603,6 +603,52 @@ class TestCatOOVFilter:
         assert result[0, 0] == "a"
         assert result[2, 0] == "OOV"
 
+    def test_numpy_missing_maps_to_missing_value(self):
+        arr = np.array([["a"], ["a"], [None], [np.nan], [""], ["a"]], dtype=object)
+        filt = CatOOVFilter(columns=[0], missing_value="OOV")
+        filt.fit(arr)
+        assert filt.categories_[0] == ["a"]
+        result = filt.transform(arr)
+        assert result[:, 0].tolist() == ["a", "a", "OOV", "OOV", "OOV", "a"]
+
+    def test_pandas_int_column(self):
+        df = pd.DataFrame({"c": [1, 1, 2, 2, 3]})
+        filt = CatOOVFilter(min_frequency=1)
+        filt.fit(df)
+        result = filt.transform(pd.DataFrame({"c": [1, 3, 9]}))
+        values = result["c"].tolist()
+        assert values[0] == "1"
+        assert pd.isna(values[1]) and pd.isna(values[2])
+        assert result["c"].cat.categories.tolist() == ["1", "2"]
+
+    def test_pandas_empty_string_kept_when_not_missing(self):
+        df = pd.DataFrame({"c": ["", "", "a", "a"]})
+        filt = CatOOVFilter(treat_empty_string_as_missing=False)
+        filt.fit(df)
+        assert filt.transform(df)["c"].tolist() == ["", "", "a", "a"]
+
+    @requires_polars
+    def test_polars_none_and_empty(self, oov_polars_df):
+        filt = CatOOVFilter(missing_value="OOV")
+        filt.fit(oov_polars_df)
+        test_df = pl.DataFrame({"cat1": [None, "", "a", "UNSEEN"], "cat2": ["x", "x", "x", "x"]})
+        assert filt.transform(test_df)["cat1"].to_list() == ["OOV", "OOV", "a", "OOV"]
+
+    @requires_polars
+    def test_polars_no_missing_value_gives_null(self, oov_polars_df):
+        filt = CatOOVFilter(min_frequency=1)
+        filt.fit(oov_polars_df)
+        result = filt.transform(oov_polars_df)
+        assert result["cat1"].to_list() == ["a", "a", "b", "b", None]
+
+    @requires_polars
+    def test_polars_int_column(self):
+        df = pl.DataFrame({"c": [1, 1, 2, 2, 3]})
+        filt = CatOOVFilter(min_frequency=1)
+        filt.fit(df)
+        result = filt.transform(pl.DataFrame({"c": [1, 3, None]}))
+        assert result["c"].to_list() == ["1", None, None]
+
     def test_get_feature_names_out(self, oov_pandas_df):
         filt = CatOOVFilter(columns=["cat1"])
         filt.fit(oov_pandas_df)
@@ -734,6 +780,32 @@ class TestFrequencyEncoder:
         unseen = np.array([[99.0]])
         result = fe.transform(unseen)
         assert result[0, 0] == 0.0
+
+    def test_numpy_multiple_columns(self):
+        arr = np.array([[1, 5], [1, 5], [2, 5], [3, 6]])
+        fe = FrequencyEncoder(normalize=False)
+        fe.fit(arr)
+        result = fe.transform(np.array([[1, 6], [9, 5]]))
+        assert result.tolist() == [[2.0, 1.0], [0.0, 3.0]]
+
+    @requires_polars
+    def test_polars_null_and_strings(self):
+        df = pl.DataFrame({'c': ['a', 'a', 'b', None]})
+        fe = FrequencyEncoder(normalize=False)
+        fe.fit(df)
+        result = fe.transform(pl.DataFrame({'c': ['a', 'b', 'z', None]}))
+        assert result['c_freq'].dtype == pl.Float64
+        assert result['c_freq'].to_list() == [2.0, 1.0, 0.0, 0.0]
+
+    @requires_polars
+    def test_polars_null_matches_pandas(self):
+        values = ['a', 'a', 'b', None]
+        pd_fe = FrequencyEncoder().fit(pd.DataFrame({'c': values}))
+        pl_fe = FrequencyEncoder().fit(pl.DataFrame({'c': values}))
+        pd_out = pd_fe.transform(pd.DataFrame({'c': values}))['c_freq'].tolist()
+        pl_out = pl_fe.transform(pl.DataFrame({'c': values}))['c_freq'].to_list()
+        assert pl_out == pytest.approx(pd_out)
+        assert pl_out == pytest.approx([2/3, 2/3, 1/3, 0.0])
 
 
 class TestColSelector:
@@ -1068,3 +1140,195 @@ class TestTypeConverter:
         tc = TypeConverter(to='bool').fit(df)
         with pytest.raises(ValueError):
             tc.transform(df)
+
+
+class _WeightRecorder:
+    """Regressor that remembers the sample_weight it was fitted with."""
+
+    def __init__(self):
+        pass
+
+    def get_params(self, deep=True):
+        return {}
+
+    def set_params(self, **params):
+        return self
+
+    def fit(self, X, y, sample_weight=None):
+        self.sample_weight_ = None if sample_weight is None else np.asarray(sample_weight)
+        return self
+
+    def predict(self, X):
+        w = self.sample_weight_
+        return np.full(len(X), -1.0 if w is None else float(w.sum()))
+
+
+class TestCrossFitTransformer:
+
+    @pytest.fixture
+    def xy(self):
+        X = pd.DataFrame({'a': np.arange(10, dtype=float)})
+        y = pd.Series(np.arange(10, dtype=float))
+        return X, y
+
+    def test_sample_weight_reaches_full_and_oof_models(self, xy):
+        from mllabs.processor import CrossFitTransformer
+        X, y = xy
+        w = np.arange(1, 11, dtype=float)
+        cft = CrossFitTransformer(_WeightRecorder(), cv=5, method='predict', stratified=False)
+        oof = cft.fit_transform(X, y, sample_weight=w)
+        np.testing.assert_array_equal(cft.estimator_.sample_weight_, w)
+        for train_idx, val_idx in cft._make_cv(y).split(X, y):
+            np.testing.assert_allclose(oof.iloc[val_idx, 0], w[train_idx].sum())
+
+    def test_fit_accepts_sample_weight(self, xy):
+        from mllabs.processor import CrossFitTransformer
+        X, y = xy
+        w = np.ones(10)
+        cft = CrossFitTransformer(_WeightRecorder(), cv=5, method='predict',
+                                  stratified=False).fit(X, y, sample_weight=w)
+        np.testing.assert_array_equal(cft.estimator_.sample_weight_, w)
+
+    def test_without_sample_weight(self, xy):
+        from mllabs.processor import CrossFitTransformer
+        X, y = xy
+        cft = CrossFitTransformer(_WeightRecorder(), cv=5, method='predict', stratified=False)
+        oof = cft.fit_transform(X, y)
+        assert cft.estimator_.sample_weight_ is None
+        assert (oof.iloc[:, 0] == -1.0).all()
+
+
+class TestCategoryCodesStable:
+    """CatConverter / CatPairCombiner infer categories per transform; a
+    following CatOOVFilter pins them so a value keeps its fit-time code."""
+
+    def test_cat_converter_then_oov_filter_pandas(self):
+        from mllabs.processor import CatConverter
+        train = pd.DataFrame({'c': ['a', 'b', 'c']})
+        test = pd.DataFrame({'c': ['c', 'c', 'z']})
+        cc = CatConverter().fit(train)
+        filt = CatOOVFilter().fit(cc.transform(train))
+        fit_out = filt.transform(cc.transform(train))['c']
+        out = filt.transform(cc.transform(test))['c']
+        assert list(out.cat.categories) == list(fit_out.cat.categories)
+        assert list(out.cat.codes) == [2, 2, -1]
+
+    @requires_polars
+    def test_cat_converter_then_oov_filter_polars(self):
+        from mllabs.processor import CatConverter
+        train = pl.DataFrame({'c': ['a', 'b', 'c']})
+        test = pl.DataFrame({'c': ['c', 'c', 'z']})
+        cc = CatConverter().fit(train)
+        filt = CatOOVFilter().fit(cc.transform(train))
+        out = filt.transform(cc.transform(test))['c']
+        assert out.dtype == pl.Enum(['a', 'b', 'c'])
+        assert out.to_physical().to_list() == [2, 2, None]
+
+    def test_pair_combiner_then_oov_filter_pandas(self):
+        train = pd.DataFrame({'a': ['x', 'y'], 'b': ['p', 'q']})
+        test = pd.DataFrame({'a': ['y', 'x'], 'b': ['q', 'q']})
+        comb = CatPairCombiner(pairs=[('a', 'b')]).fit(train)
+        filt = CatOOVFilter().fit(comb.transform(train))
+        out = filt.transform(comb.transform(test))['a__b']
+        assert list(out.cat.categories) == ['x__p', 'y__q']
+        assert list(out.cat.codes) == [1, -1]
+
+
+class TestCategoricalProcessorEdgeCases:
+    @requires_polars
+    def test_freq_polars_categorical_input(self):
+        df = pl.DataFrame({'c': ['a', 'a', 'b']}).with_columns(pl.col('c').cast(pl.Categorical))
+        fe = FrequencyEncoder(normalize=False).fit(df)
+        assert fe.transform(df)['c_freq'].to_list() == [2.0, 2.0, 1.0]
+
+    @requires_polars
+    def test_freq_polars_enum_input(self):
+        df = pl.DataFrame({'c': ['a', 'a', 'b']}).with_columns(pl.col('c').cast(pl.Enum(['a', 'b'])))
+        fe = FrequencyEncoder(normalize=False).fit(df)
+        assert fe.transform(df)['c_freq'].to_list() == [2.0, 2.0, 1.0]
+
+    @requires_polars
+    def test_freq_polars_all_null_fit(self):
+        df = pl.DataFrame({'c': pl.Series([None, None], dtype=pl.Utf8)})
+        fe = FrequencyEncoder().fit(df)
+        assert fe.transform(pl.DataFrame({'c': ['a', None]}))['c_freq'].to_list() == [0.0, 0.0]
+
+    @requires_polars
+    def test_freq_polars_int_dtype_mismatch(self):
+        fe = FrequencyEncoder(normalize=False).fit(pl.DataFrame({'c': pl.Series([1, 1, 2], dtype=pl.Int64)}))
+        out = fe.transform(pl.DataFrame({'c': pl.Series([1, 2], dtype=pl.Int32)}))
+        assert out['c_freq'].to_list() == [2.0, 1.0]
+
+    def test_freq_pandas_categorical_input(self):
+        df = pd.DataFrame({'c': pd.Categorical(['a', 'a', 'b', 'c'])})
+        fe = FrequencyEncoder(normalize=False).fit(df)
+        out = fe.transform(pd.DataFrame({'c': pd.Categorical(['a', 'b', 'z'])}))['c_freq']
+        assert out.dtype.kind == 'f'
+        assert out.tolist() == [2.0, 1.0, 0.0]
+
+    @requires_polars
+    def test_oov_polars_empty_categories(self):
+        df = pl.DataFrame({'c': ['a', 'b']})
+        filt = CatOOVFilter(min_frequency=5).fit(df)
+        assert filt.categories_['c'] == []
+        assert filt.transform(df)['c'].to_list() == [None, None]
+
+    @requires_polars
+    def test_oov_polars_empty_categories_with_missing_value(self):
+        df = pl.DataFrame({'c': ['a', 'b']})
+        filt = CatOOVFilter(min_frequency=5, missing_value='OOV').fit(df)
+        assert filt.transform(df)['c'].to_list() == ['OOV', 'OOV']
+
+    def test_oov_pandas_empty_categories(self):
+        df = pd.DataFrame({'c': ['a', 'b']})
+        filt = CatOOVFilter(min_frequency=5).fit(df)
+        assert filt.transform(df)['c'].isna().all()
+
+    @requires_polars
+    def test_oov_polars_categorical_input(self):
+        df = pl.DataFrame({'c': ['a', 'a', 'b']}).with_columns(pl.col('c').cast(pl.Categorical))
+        filt = CatOOVFilter(min_frequency=1, missing_value='OOV').fit(df)
+        assert filt.transform(df)['c'].to_list() == ['a', 'a', 'OOV']
+
+    def test_oov_pandas_string_dtype_input(self):
+        df = pd.DataFrame({'c': pd.array(['a', 'a', None, ''], dtype='string')})
+        filt = CatOOVFilter(missing_value='OOV').fit(df)
+        assert filt.transform(df)['c'].tolist() == ['a', 'a', 'OOV', 'OOV']
+
+    def test_oov_pandas_bool_column(self):
+        df = pd.DataFrame({'c': [True, True, False]})
+        filt = CatOOVFilter().fit(df)
+        assert filt.transform(df)['c'].tolist() == ['True', 'True', 'False']
+
+    def test_oov_numpy_str_dtype(self):
+        arr = np.array([['a'], ['a'], ['b']])
+        filt = CatOOVFilter(columns=[0], min_frequency=1, missing_value='OOV').fit(arr)
+        assert filt.transform(arr)[:, 0].tolist() == ['a', 'a', 'OOV']
+
+
+@requires_polars
+class TestFrequencyEncoderNaN:
+    def test_polars_nan_matches_pandas(self):
+        values = [1.0, 1.0, float('nan')]
+        pd_out = FrequencyEncoder(normalize=False).fit(pd.DataFrame({'c': values})).transform(pd.DataFrame({'c': values}))['c_freq'].tolist()
+        pl_out = FrequencyEncoder(normalize=False).fit(pl.DataFrame({'c': values})).transform(pl.DataFrame({'c': values}))['c_freq'].to_list()
+        assert pl_out == pd_out
+
+    def test_polars_nan_left_out_of_the_proportion(self):
+        values = [1.0, 1.0, 2.0, float('nan')]
+        pd_out = FrequencyEncoder().fit(pd.DataFrame({'c': values})).transform(pd.DataFrame({'c': values}))['c_freq'].tolist()
+        pl_out = FrequencyEncoder().fit(pl.DataFrame({'c': values})).transform(pl.DataFrame({'c': values}))['c_freq'].to_list()
+        assert pl_out == pytest.approx(pd_out)
+
+    def test_numpy_nan_matches_pandas(self):
+        values = [1.0, 1.0, 2.0, float('nan')]
+        pd_out = FrequencyEncoder().fit(pd.DataFrame({'c': values})).transform(pd.DataFrame({'c': values}))['c_freq'].tolist()
+        arr = np.array(values).reshape(-1, 1)
+        np_out = FrequencyEncoder().fit(arr).transform(arr)[:, 0].tolist()
+        assert np_out == pytest.approx(pd_out)
+
+    def test_polars_nan_and_null_together(self):
+        df = pl.DataFrame({'c': [1.0, None, float('nan'), 1.0]})
+        enc = FrequencyEncoder(normalize=False).fit(df)
+        assert enc.freq_['c'] == {1.0: 2}
+        assert enc.transform(df)['c_freq'].to_list() == [2.0, 0.0, 0.0, 2.0]

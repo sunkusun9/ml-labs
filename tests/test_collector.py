@@ -264,8 +264,13 @@ class TestMetricCollector:
         mc = built_exp.e.collectors.set_collector(
             'acc', 'mllabs.MetricCollector', 'mllabs._connector.Connector', params={'output_var': None, 'metric_func': {'__callable__': 'test_collector.accuracy_metric'}})
         _run(built_exp, collectors=[mc.name])
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match='inner_fold'):
             mc.get_metrics_agg(inner_fold=False, outer_fold=True)
+
+    def test_get_metrics_agg_nothing_collected_is_none(self, built_exp):
+        mc = built_exp.e.collectors.set_collector(
+            'acc', 'mllabs.MetricCollector', 'mllabs._connector.Connector', params={'output_var': None, 'metric_func': {'__callable__': 'test_collector.accuracy_metric'}})
+        assert mc.get_metrics_agg() is None
 
     def test_include_train(self, built_exp):
         mc = built_exp.e.collectors.set_collector(
@@ -347,6 +352,25 @@ class TestProbToLabel:
         y_prob = np.array([[0.9, 0.1], [0.2, 0.8]])
         assert list(ptl._convert(y_prob)) == [0, 1]
 
+    def test_classes_cover_every_row_not_one_test_fold(self):
+        from mllabs._data_wrapper import wrap
+
+        class _Exp:
+            def get_train_data(self, edges, o_idx=0, i_idx=0):
+                return {'_y': wrap(pd.Series([0, 1, 2, 1], name='target'))}
+
+            def get_valid_data(self, edges, o_idx=0, i_idx=0):
+                return {}
+
+            def get_test_data(self, edges, o_idx=0, i_idx=0):
+                return {'_y': wrap(pd.Series([0, 1], name='target'))}
+
+        ptl = ProbToLabel(dummy_metric, '{target}')
+        ptl.on_attach(_Exp())
+        assert list(ptl._classes) == [0, 1, 2]
+        y_prob = np.array([[0.1, 0.2, 0.7]])
+        assert list(ptl._convert(y_prob)) == [2]
+
     def test_call_uses_metric_func(self, built_exp):
         calls = {}
 
@@ -405,6 +429,23 @@ class TestStackingCollector:
         _run(built_exp_inner, collectors=[sc.name])
         assert sc.has_node('dt')
 
+    def test_get_dataset_method_overrides_inner_aggregation(self, built_exp_inner):
+        """Inner results are stored raw so the aggregation can be compared
+        without re-running: the same collection read two ways."""
+        sc = built_exp_inner.e.collectors.set_collector(
+            'stk', 'mllabs.StackingCollector', 'mllabs._connector.Connector',
+            params={'output_var': None, 'method': 'mean'})
+        _run(built_exp_inner, collectors=[sc.name])
+        e = built_exp_inner.e
+        by_default = sc.get_dataset(e, include_target=False)
+        by_mean = sc.get_dataset(e, include_target=False, method='mean')
+        by_mode = sc.get_dataset(e, include_target=False, method='mode')
+        pd.testing.assert_frame_equal(by_default, by_mean)
+        assert set(np.unique(by_mode.to_numpy())) <= {0, 1}
+        assert not np.isin(by_mean.to_numpy(), [0, 1]).all()
+        with pytest.raises(ValueError, match='Unsupported method'):
+            sc.get_dataset(e, include_target=False, method='median')
+
     def test_reset_nodes(self, built_exp):
         sc = built_exp.e.collectors.set_collector('stk', 'mllabs.StackingCollector', 'mllabs._connector.Connector', params={'output_var': None})
         _run(built_exp, collectors=[sc.name])
@@ -421,6 +462,36 @@ class TestStackingCollector:
         ds_orig = sc.get_dataset(built_exp.e)
         ds_loaded = loaded.get_dataset(built_exp.e)
         pd.testing.assert_frame_equal(ds_orig, ds_loaded)
+
+    def test_get_dataset_without_target_source_raises(self, built_exp):
+        sc = built_exp.e.collectors.set_collector('stk', 'mllabs.StackingCollector', 'mllabs._connector.Connector', params={'output_var': None})
+        _run(built_exp, collectors=[sc.name])
+        with pytest.raises(ValueError, match="no 'y' edge"):
+            sc.get_dataset(built_exp.e)
+
+    def test_get_dataset_target_from_datasource(self, tmp_path, sample_data):
+        project = _project(tmp_path / 'proj_targets', sample_data)
+        _pipeline_version(project)
+        project.pipeline.set_datasource(
+            {'f1': 'numerical', 'f2': 'numerical', 'f3': 'numerical', 'target': 'binary'},
+            targets=['target'])
+        e = project.set_experimenter('exp_t', 'train',
+                                     sp=ShuffleSplit(n_splits=2, test_size=0.2, random_state=42),
+                                     pipeline_version=project.pipeline.build().version)
+        e.build()
+        built = Built(project=project, e=e,
+                      trial=Trial('dt', TREE, EDGES, params={'max_depth': 3, 'random_state': 42}))
+        sc = e.collectors.set_collector('stk', 'mllabs.StackingCollector', 'mllabs._connector.Connector', params={'output_var': None})
+        _run(built, collectors=[sc.name])
+        ds = sc.get_dataset(e)
+        assert 'target' in ds.columns
+        expected = e.data.data['target'].iloc[np.concatenate(
+            [e.outer_folds[i].test_idx for i in range(e.get_n_splits())])]
+        np.testing.assert_array_equal(ds['target'].to_numpy(), expected.to_numpy())
+
+    def test_get_dataset_nothing_collected_is_none(self, built_exp):
+        sc = built_exp.e.collectors.set_collector('stk', 'mllabs.StackingCollector', 'mllabs._connector.Connector', params={'output_var': None})
+        assert sc.get_dataset(built_exp.e) is None
 
     def test_index_preserved(self, built_exp):
         sc = built_exp.e.collectors.set_collector(
@@ -523,9 +594,30 @@ class TestModelAttrCollector:
         assert mac.adapter is not None
 
     def test_auto_adapter_invalid_key(self):
-        with pytest.raises(RuntimeError):
+        with pytest.raises(RuntimeError, match="nonexistent_key"):
             ModelAttrCollector('fi', Connector(processor='sklearn.tree.DecisionTreeClassifier'),
                                result_key='nonexistent_key')
+
+    def _bare(self, tmp_path):
+        from mllabs.adapter._sklearn import DecisionTreeAdapter
+        mac = ModelAttrCollector('fi', Connector(), result_key='feature_importances',
+                                 adapter=DecisionTreeAdapter())
+        mac.path = tmp_path / 'fi'
+        return mac
+
+    def test_get_attrs_agg_skips_empty_folds(self, tmp_path):
+        mac = self._bare(tmp_path)
+        fi = pd.Series([0.25, 0.75], index=['a', 'b'], name='importance')
+        mac._flush_outer('n', 0, [None, fi])
+        mac._flush_outer('n', 1, [fi, fi])
+        result = mac.get_attrs_agg('n')
+        pd.testing.assert_series_equal(result, pd.Series([0.25, 0.75], index=['a', 'b']),
+                                       check_names=False)
+
+    def test_get_attrs_agg_all_empty_is_none(self, tmp_path):
+        mac = self._bare(tmp_path)
+        mac._flush_outer('n', 0, [None, None])
+        assert mac.get_attrs_agg('n') is None
 
 
 class TestOutputCollector:
@@ -593,6 +685,14 @@ class TestOutputCollector:
         result_loaded = loaded.get_output('dt', 0, 0)
         np.testing.assert_array_equal(result_orig['output_valid'],
                                       result_loaded['output_valid'])
+
+    def test_empty_result_is_not_stored(self, built_exp):
+        oc = built_exp.e.collectors.set_collector('out', 'mllabs.OutputCollector', 'mllabs._connector.Connector', params={'output_var': 'no_such_column'})
+        _run(built_exp, collectors=[oc.name])
+        statuses = built_exp.e.collectors.hist.get_status('out')
+        assert set(statuses.values()) == {'empty'}
+        assert not oc.has_node('dt')
+        assert oc.get_outputs('dt') == {}
 
     def test_saved_nodes(self, multi_head_exp):
         oc = multi_head_exp.e.collectors.set_collector('out', 'mllabs.OutputCollector', 'mllabs._connector.Connector', params={'output_var': None})
@@ -675,6 +775,10 @@ class TestSHAPCollector:
     def test_collect_basic(self, built_exp):
         sc = self._make_sc(built_exp)
         assert sc.has_node('dt')
+
+    def test_stores_train_shap_only(self, built_exp):
+        sc = self._make_sc(built_exp)
+        assert set(sc._load_result('dt', 0, 0)) == {'train', 'train_index', 'columns'}
 
     def test_get_feature_importance_returns_list(self, built_exp):
         sc = self._make_sc(built_exp)
@@ -763,6 +867,79 @@ class TestBaseCollector:
             c._get_nodes(123, ['a', 'b'])
 
 
+class TestOuterFoldIsTheRerunUnit:
+    """A Trial failing on one inner fold re-runs its whole outer fold next
+    time: Collectors aggregating over inner folds hold them in memory until the
+    outer is complete, and the inner folds that did finish are 'built' — never
+    pushed again unless the outer re-runs. Finished outers are on disk, so this
+    holds across a restart too."""
+
+    @pytest.fixture
+    def flaky(self):
+        import mock
+        mock.FlakyPredictor.fits = 0
+        # folds run (0,0) (0,1) (0,2) (1,0) (1,1) (1,2): fit #4 is (1,1),
+        # after (1,0) has pushed into the buffer
+        return Trial('flaky', 'mock.FlakyPredictor', EDGES, params={'fail_at': 4})
+
+    def _stacking(self, e):
+        return e.collectors.set_collector(
+            'stk', 'mllabs.StackingCollector',
+            {'__ref__': 'mllabs._connector.Connector', '__params__': {'edges': {'y': '{target}'}}},
+            params={'output_var': None})
+
+    def _model_attr(self, e):
+        return e.collectors.set_collector(
+            'fi', 'mllabs.ModelAttrCollector', 'mllabs._connector.Connector',
+            params={'result_key': 'feature_importances',
+                    'adapter': {'__ref__': 'mllabs.adapter._sklearn.DecisionTreeAdapter'}})
+
+    def _reopen(self, built):
+        return Project(built.project.path).experimenters[built.e.name]
+
+    def test_failed_fold_reruns_its_outer(self, built_exp_inner, flaky):
+        import mock
+        _run(built_exp_inner, flaky, collectors=[])
+        status = built_exp_inner.e.trial_store.get_status('flaky', built_exp_inner.e.name)
+        assert [f for f, s in status.items() if s == 'error'] == [(1, 1)]
+        assert sorted((j.outer_idx, j.inner_idx) for j in built_exp_inner.e._make_jobs(['flaky'])) \
+            == [(1, 0), (1, 1), (1, 2)]
+        _run(built_exp_inner, flaky, collectors=[])
+        assert mock.FlakyPredictor.fits == 9
+
+    def test_stacking_completes_after_rerunning_the_failed_fold(self, built_exp_inner, flaky):
+        sc = self._stacking(built_exp_inner.e)
+        _run(built_exp_inner, flaky, collectors=[sc.name])
+        with pytest.raises(ValueError, match='outer fold'):
+            sc.get_dataset(built_exp_inner.e)
+
+        _run(built_exp_inner, flaky, collectors=[sc.name])
+        ds = sc.get_dataset(built_exp_inner.e)
+        assert len(ds) == int(len(built_exp_inner.e.data.data) * 0.2) * 2
+
+    def test_stacking_completes_after_a_restart(self, built_exp_inner, flaky):
+        sc = self._stacking(built_exp_inner.e)
+        _run(built_exp_inner, flaky, collectors=[sc.name])
+
+        e = self._reopen(built_exp_inner)
+        e.exp(['flaky'])
+        ds = e.collectors.get_collector('stk').get_dataset(e)
+        assert len(ds) == int(len(e.data.data) * 0.2) * 2
+
+    def test_model_attr_partial_outer_survives_a_restart(self, built_exp_inner, flaky):
+        mac = self._model_attr(built_exp_inner.e)
+        _run(built_exp_inner, flaky, collectors=[mac.name])
+        assert len(mac.get_attr('flaky')) == 1
+        assert 'flaky' in mac.get_attrs()
+
+        e = self._reopen(built_exp_inner)
+        reopened = e.collectors.get_collector('fi')
+        assert reopened.has_node('flaky')
+        assert len(reopened.get_attr('flaky')) == 1
+        e.exp(['flaky'])
+        assert [len(inner) for inner in reopened.get_attr('flaky')] == [3, 3]
+
+
 class TestCollectorErrorHandling:
     """A failing Collector is recorded, never raised: it must not take down an
     experiment whose Trials already ran, and in a worker the exception object
@@ -821,6 +998,18 @@ class TestCollectHist:
         rows = collectors.hist.get_hist(collector_name='count')
         assert {(r['outer_idx'], r['inner_idx']) for r in rows} == self._folds(built_exp_inner.e)
         assert all(r['node_name'] == 'dt' and r['status'] == 'collected' for r in rows)
+
+    def test_record_all_writes_every_row(self, tmp_path):
+        from mllabs import CollectHist
+        hist = CollectHist(tmp_path)
+        hist.record_all([
+            dict(collector_name='a', node_name='n', outer_idx=0, inner_idx=0, status='collected'),
+            dict(collector_name='b', node_name='n', outer_idx=0, inner_idx=0, status='error',
+                 info={'phase': 'collect'}),
+        ])
+        hist.record('a', 'n', 1, 0, status='empty')
+        assert hist.get_status('a') == {('n', 0, 0): 'collected', ('n', 1, 0): 'empty'}
+        assert hist.get_info('b') == {('n', 0, 0): {'phase': 'collect'}}
 
     def test_row_carries_the_stamp_of_the_run(self, built_exp):
         collectors = built_exp.e.collectors
@@ -1036,6 +1225,31 @@ class TestProcessCollectorDataBinding:
         reopened = Collectors(built_exp.e.collectors.path, datastore=built_exp.project.datasets)
         assert reopened.get_collector('proc').get_ext_data().get_shape()[0] == 20
 
+    def test_reopening_does_not_read_the_data(self, built_exp, ext_data):
+        """The dataset is read on first use — a matched Trial's inputs or
+        reading the output — not when the registry is built, which happens
+        whenever an Experimenter is opened."""
+        _ext(built_exp, ext_data)
+        built_exp.e.collectors.set_collector(*self.PROC, params={'ext_data': 'ext'})
+        reopened = Collectors(built_exp.e.collectors.path, datastore=built_exp.project.datasets)
+        assert reopened.get_collector('proc')._ext_data is None
+
+    def test_unmatched_collector_never_reads_the_data(self, built_exp, ext_data):
+        _ext(built_exp, ext_data)
+        pc = built_exp.e.collectors.set_collector(
+            'proc', 'mllabs.ProcessCollector',
+            {'__ref__': 'mllabs._connector.Connector', '__params__': {'node_query': ['nothing']}},
+            params={'ext_data': 'ext'})
+        _run(built_exp, collectors=[pc.name])
+        assert pc._ext_data is None
+
+    def test_output_reads_after_reopen(self, built_exp, ext_data):
+        _ext(built_exp, ext_data)
+        pc = built_exp.e.collectors.set_collector(*self.PROC, params={'ext_data': 'ext'})
+        _run(built_exp, collectors=[pc.name])
+        reopened = Collectors(built_exp.e.collectors.path, datastore=built_exp.project.datasets)
+        pd.testing.assert_frame_equal(reopened.get_collector('proc').get_output(), pc.get_output())
+
     def test_unknown_dataset_raises(self, built_exp):
         with pytest.raises(KeyError, match='nope'):
             built_exp.e.collectors.set_collector(*self.PROC, params={'ext_data': 'nope'})
@@ -1166,6 +1380,21 @@ class TestProcessCollector:
         result_orig = pc.get_output()
         result_loaded = loaded.get_output()
         pd.testing.assert_frame_equal(result_orig, result_loaded)
+
+    def test_pickled_state_drops_experimenter(self, built_exp, ext_data):
+        """exp() attaches before workers spawn; whatever __getstate__ keeps
+        is pickled into every worker under n_jobs > 1."""
+        pc = built_exp.e.collectors.set_collector('proc', 'mllabs.ProcessCollector', 'mllabs._connector.Connector', params={'ext_data': _ext(built_exp, ext_data)})
+        pc.on_attach(built_exp.e)
+        state = pc.__getstate__()
+        assert '_experimenter' not in state
+        assert '_ext_data' not in state
+
+    def test_get_output_keeps_ext_index(self, built_exp, ext_data):
+        ext_data = ext_data.set_index(pd.Index(range(1000, 1020), name='id'))
+        pc = built_exp.e.collectors.set_collector('proc', 'mllabs.ProcessCollector', 'mllabs._connector.Connector', params={'ext_data': _ext(built_exp, ext_data)})
+        _run(built_exp, collectors=[pc.name])
+        pd.testing.assert_index_equal(pc.get_output().index, ext_data.index)
 
     def test_invalid_agg(self, built_exp, ext_data):
         pc = built_exp.e.collectors.set_collector('proc', 'mllabs.ProcessCollector', 'mllabs._connector.Connector', params={'ext_data': _ext(built_exp, ext_data)})

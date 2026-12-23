@@ -30,14 +30,20 @@ class FrequencyEncoder(BaseEstimator, TransformerMixin):
         elif kind == "polars_df":
             self.columns_ = list(X.columns)
             for col in self.columns_:
-                vc = X.get_column(col).value_counts(normalize=self.normalize)
+                s = X.get_column(col).drop_nulls()
+                if s.dtype.is_float():
+                    s = s.drop_nans()
+                vc = s.value_counts(normalize=self.normalize)
                 prop_col = "proportion" if self.normalize else "count"
                 self.freq_[col] = dict(zip(vc.get_column(col).to_list(), vc.get_column(prop_col).to_list()))
         elif kind == "numpy":
             arr = X if X.ndim > 1 else X.reshape(-1, 1)
             self.columns_ = list(range(arr.shape[1]))
             for i in self.columns_:
-                unique, counts = np.unique(arr[:, i], return_counts=True)
+                col = arr[:, i]
+                if col.dtype.kind == 'f':
+                    col = col[~np.isnan(col)]
+                unique, counts = np.unique(col, return_counts=True)
                 vals = (counts / counts.sum()).tolist() if self.normalize else counts.tolist()
                 self.freq_[i] = dict(zip(unique.tolist(), vals))
 
@@ -64,20 +70,21 @@ class FrequencyEncoder(BaseEstimator, TransformerMixin):
         for col in self.columns_:
             freq_map = self.freq_[col]
             exprs.append(
-                pl.col(col).map_elements(
-                    lambda x, fm=freq_map: fm.get(x, 0.0),
-                    return_dtype=pl.Float64
-                ).alias(str(col) + '_freq')
+                pl.col(col).replace_strict(
+                    list(freq_map.keys()), list(freq_map.values()),
+                    default=0.0, return_dtype=pl.Float64,
+                ).fill_null(0.0).alias(str(col) + '_freq')
             )
         return X.select(exprs)
 
     def _transform_numpy(self, X):
         arr = X if X.ndim > 1 else X.reshape(-1, 1)
-        result = np.zeros((arr.shape[0], len(self.columns_)), dtype=float)
-        for j in range(len(self.columns_)):
-            freq_map = self.freq_[self.columns_[j]]
-            for i in range(arr.shape[0]):
-                result[i, j] = freq_map.get(arr[i, j], 0.0)
+        if arr.shape[0] == 0:
+            return np.zeros((0, len(self.columns_)), dtype=float)
+        result = np.empty((arr.shape[0], len(self.columns_)), dtype=float)
+        for j, col in enumerate(self.columns_):
+            freq_map = self.freq_[col]
+            result[:, j] = np.vectorize(lambda v: freq_map.get(v, 0.0), otypes=[float])(arr[:, j])
         return result
 
     def get_feature_names_out(self, input_features=None):
@@ -376,7 +383,7 @@ class CatOOVFilter(BaseEstimator, TransformerMixin):
                 )
             elif kind == "numpy":
                 col_data = arr[:, col]
-                valid = np.array([not self._is_missing(v) for v in col_data])
+                valid = ~np.vectorize(self._is_missing, otypes=[bool])(col_data)
                 unique, counts = np.unique(col_data[valid].astype(str), return_counts=True)
                 self.categories_[col] = sorted(k for k, c in zip(unique.tolist(), counts.tolist()) if c > self.min_frequency)
             else:
@@ -422,34 +429,27 @@ class CatOOVFilter(BaseEstimator, TransformerMixin):
     def _transform_pandas(self, X):
         X_out = X.copy()
         for col in self.columns_:
-            allowed = set(self.categories_[col])
-            cats = self._get_dtype_categories(col)
-            values = [self._map_value(v, allowed) for v in X_out[col].tolist()]
-            X_out[col] = pd.Categorical(values, categories=cats)
+            s = X_out[col]
+            s_str = s.astype(str)
+            keep = ~s.isna() & s_str.isin(self.categories_[col])
+            if self.treat_empty_string_as_missing:
+                keep &= s_str != ''
+            values = s_str.astype(object).where(keep, self.missing_value)
+            X_out[col] = pd.Categorical(values, categories=self._get_dtype_categories(col))
         return X_out
 
     def _transform_polars(self, X):
+        mv = self.missing_value
+        mv_lit = pl.lit(None if mv is None or is_nan(mv) else mv, dtype=pl.Utf8)
         exprs = []
         for col in self.columns_:
-            allowed = set(self.categories_[col])
-            cats = self._get_dtype_categories(col)
-            mv = self.missing_value
-            tes = self.treat_empty_string_as_missing
-
-            def _map(v, _allowed=allowed, _mv=mv, _tes=tes):
-                if v is None:
-                    return _mv
-                if _tes and isinstance(v, str) and v == "":
-                    return _mv
-                v_str = str(v)
-                if v_str in _allowed:
-                    return v_str
-                return _mv
-
+            s_str = pl.col(col).cast(pl.Utf8)
+            keep = pl.col(col).is_not_null() & s_str.is_in(self.categories_[col])
+            if self.treat_empty_string_as_missing:
+                keep = keep & (s_str != "")
             exprs.append(
-                pl.col(col)
-                .map_elements(_map, return_dtype=pl.Utf8)
-                .cast(pl.Enum(cats))
+                pl.when(keep).then(s_str).otherwise(mv_lit)
+                .cast(pl.Enum(self._get_dtype_categories(col)))
                 .alias(col)
             )
         return X.with_columns(exprs)
@@ -459,10 +459,11 @@ class CatOOVFilter(BaseEstimator, TransformerMixin):
         if arr.ndim == 1:
             arr = arr.reshape(-1, 1)
         out = arr.astype(object, copy=True)
+        if out.shape[0] == 0:
+            return out
         for col in self.columns_:
             allowed = set(self.categories_[col])
-            for i in range(out.shape[0]):
-                out[i, col] = self._map_value(out[i, col], allowed)
+            out[:, col] = np.vectorize(lambda v: self._map_value(v, allowed), otypes=[object])(out[:, col])
         return out
 
     def get_feature_names_out(self, input_features=None):

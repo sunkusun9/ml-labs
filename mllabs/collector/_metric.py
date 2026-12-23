@@ -1,4 +1,3 @@
-import re
 import sqlite3
 
 import numpy as np
@@ -17,9 +16,15 @@ class ProbToLabel:
 
     def on_attach(self, experimenter):
         edges = {'_y': self.var}
-        data_dict = experimenter.get_test_data(edges, o_idx=0, i_idx=0)
-        y_arr = data_dict['_y'].to_array().ravel()
-        # np.unique returns sorted order — matches predict_proba column order
+        parts = (
+            experimenter.get_train_data(edges, o_idx=0, i_idx=0),
+            experimenter.get_valid_data(edges, o_idx=0, i_idx=0),
+            experimenter.get_test_data(edges, o_idx=0, i_idx=0),
+        )
+        y_arr = np.concatenate([d['_y'].to_array().ravel() for d in parts if '_y' in d])
+        # Every row of fold (0, 0) — train, valid and test together are the
+        # whole dataset — so a class too rare to land in one test split is
+        # still here. np.unique is sorted, matching predict_proba's columns.
         self._classes = np.unique(y_arr)
 
     def _convert(self, y_prob):
@@ -89,15 +94,18 @@ class MetricCollector(Collector):
         return self.path / 'metrics.db'
 
     def _get_conn(self):
-        self.path.mkdir(parents=True, exist_ok=True)
+        fresh = not self._db_path.exists()
+        if fresh:
+            self.path.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(str(self._db_path))
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS metrics (
-                node TEXT, idx INTEGER, inner_idx INTEGER,
-                split TEXT, value REAL,
-                PRIMARY KEY (node, idx, inner_idx, split)
-            )
-        """)
+        if fresh:
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS metrics (
+                    node TEXT, idx INTEGER, inner_idx INTEGER,
+                    split TEXT, value REAL,
+                    PRIMARY KEY (node, idx, inner_idx, split)
+                )
+            """)
         return conn
 
     def push(self, node, outer_idx, inner_idx, result):
@@ -111,18 +119,17 @@ class MetricCollector(Collector):
                     rows
                 )
 
-    def _load_results(self, node):
-        if self.path is None or not self._db_path.exists():
-            return None
+    def _load_results(self, nodes):
+        if not nodes or self.path is None or not self._db_path.exists():
+            return {}
         with sqlite3.connect(str(self._db_path)) as conn:
             rows = conn.execute(
-                "SELECT idx, inner_idx, split, value FROM metrics WHERE node = ?", (node,)
+                "SELECT node, idx, inner_idx, split, value FROM metrics "
+                f"WHERE node IN ({','.join('?' * len(nodes))})", list(nodes)
             ).fetchall()
-        if not rows:
-            return None
         result = {}
-        for idx, inner_idx, split, value in rows:
-            result.setdefault((idx, inner_idx), {})[split] = value
+        for node, idx, inner_idx, split, value in rows:
+            result.setdefault(node, {}).setdefault((idx, inner_idx), {})[split] = value
         return result
 
     def has_node(self, node):
@@ -143,13 +150,6 @@ class MetricCollector(Collector):
                     list(nodes)
                 )
 
-    def _get_nodes(self, nodes, available):
-        if nodes is None:
-            return available
-        if isinstance(nodes, list):
-            return [n for n in nodes if n in set(available)]
-        return [n for n in available if re.search(nodes, n)]
-
     def _get_saved_nodes(self):
         if self.path is None or not self._db_path.exists():
             return []
@@ -157,33 +157,40 @@ class MetricCollector(Collector):
             rows = conn.execute("SELECT DISTINCT node FROM metrics").fetchall()
         return [r[0] for r in rows]
 
-    def get_metric(self, node):
-        data = self._load_results(node)
-        if data is None:
-            return None
-        outer_idxs = sorted(set(k[0] for k in data.keys()))
+    @staticmethod
+    def _to_series(node, data):
+        by_outer = {}
+        for (idx, inner_idx), splits in data.items():
+            by_outer.setdefault(idx, {})[inner_idx] = splits
         l = []
-        for idx in outer_idxs:
-            sub = [data[(idx, inner_idx)] for inner_idx in sorted(
-                k[1] for k in data if k[0] == idx
-            )]
+        for idx in sorted(by_outer):
+            inner = by_outer[idx]
+            sub = [inner[i] for i in sorted(inner)]
             l.append(
                 pd.concat([pd.Series(j, name=str(no)) for no, j in enumerate(sub)], axis=1).unstack()
             )
         return pd.concat(l, axis=1).unstack(level=[0, 1]).rename(node)
 
+    def get_metric(self, node):
+        data = self._load_results([node]).get(node)
+        if data is None:
+            return None
+        return self._to_series(node, data)
+
     def get_metrics(self, nodes=None):
         node_names = self._get_nodes(nodes, self._get_saved_nodes())
-        results = [self.get_metric(node) for node in node_names]
-        results = [r for r in results if r is not None]
+        loaded = self._load_results(node_names)
+        results = [self._to_series(n, loaded[n]) for n in node_names if n in loaded]
         if not results:
             return None
         return pd.concat(results, axis=1).T
 
     def get_metrics_agg(self, nodes=None, inner_fold=True, outer_fold=True, include_std=False):
         if outer_fold and not inner_fold:
-            raise ValueError("")
+            raise ValueError("outer_fold requires inner_fold to be True")
         df = self.get_metrics(nodes)
+        if df is None:
+            return None
         if inner_fold:
             df_agg_mean = df.stack(level=1, future_stack=True).groupby(level=0).mean()
             if include_std:

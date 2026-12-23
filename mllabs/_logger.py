@@ -88,7 +88,18 @@ class TqdmProgressSession(BaseProgressSession):
         super().__init__(position)
         from tqdm.auto import tqdm as _tqdm_cls
         self._tqdm_cls = _tqdm_cls
-        self._bar= self._tqdm_cls(position=self._position, leave=False, total=100)
+        self._display_handle = None
+        kwargs = {'position': self._position, 'leave': False, 'total': 100}
+        if self._is_notebook_bar():
+            from IPython.display import display
+            self._bar = self._tqdm_cls(display=False, **kwargs)
+            self._display_handle = display(self._bar.container, display_id=True)
+        else:
+            self._bar = self._tqdm_cls(**kwargs)
+
+    def _is_notebook_bar(self):
+        from tqdm.notebook import tqdm_notebook
+        return issubclass(self._tqdm_cls, tqdm_notebook)
 
     def _format_line(self):
         return ''
@@ -124,6 +135,9 @@ class TqdmProgressSession(BaseProgressSession):
     def clear(self):
         self._bar.clear()
         self._bar.close()
+        if self._display_handle is not None:
+            self._display_handle.update({'text/plain': ''}, raw=True)
+            self._display_handle = None
 
 
 class DefaultLogger(BaseLogger):

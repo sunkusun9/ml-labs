@@ -102,8 +102,7 @@ class OuterFold:
         return self.train_data_flows[inner_idx].get_data(data, edges)
 
     def get_test_data(self, edges, inner_idx=0):
-        test_source = self.data.iloc(self.test_idx)
-        return self.get_data(test_source, edges, inner_idx)
+        return self.train_data_flows[inner_idx].get_test(edges)
 
 
 
@@ -377,11 +376,11 @@ class Experimenter():
         Pipeline in memory only, the same way it skips saving its meta.
 
         Moving between versions diffs the two Pipelines (:meth:`Pipeline.diff_from`)
-        and drops exactly the Stage artifacts the change invalidates: Stages
+        and drops exactly the node artifacts the change invalidates: nodes
         whose definition or inputs differ, everything downstream of them, and
-        Stages that no longer exist. Trials are left as-is — a Trial's
-        artifact and its ``TrialStore.experiment_hist`` row document the
-        pipeline version it actually ran against, which stays valid even
+        nodes that no longer exist. Trials are left as-is — a Trial's
+        ``TrialStore.experiment_hist`` rows document the pipeline version it
+        actually ran against, which stays valid even
         after a newer version is adopted; rerunning it is a separate,
         explicit action.
 
@@ -438,6 +437,34 @@ class Experimenter():
         return sorted(pipeline.diff_from(self.pipeline))
 
     def data_stale(self, version=None):
+        """What :meth:`rebind_data` to *version* would invalidate, without doing it.
+
+        Decided from ``DataStore.since`` alone — neither version is loaded:
+
+        - **splits**: the row identity changed, or a column ``splitter_params``
+          reads did. Then the splits are recomputed and everything goes.
+          Otherwise the existing fold indices carry over unchanged.
+        - **nodes**: a node whose DataSource columns resolve differently or
+          changed between the versions, and everything reading such a node.
+          A DataSource dtype selector (``*@numeric``) cannot be checked this
+          way and counts as stale.
+        - **trials**: Trials with history here that read a stale node or a
+          changed column — or that read a node no longer in the Pipeline, or
+          whose definition is gone, since they cannot be checked.
+
+        What is not listed gives the same result on the new version and is kept.
+
+        Args:
+            version (int, optional): Target version of this Experimenter's
+                dataset. ``None`` means the latest; an older one is allowed.
+
+        Returns:
+            dict: ``{'splits': bool, 'nodes': [...], 'trials': [...]}``, names
+            sorted. All empty when *version* is the current one.
+
+        Raises:
+            KeyError: No such version.
+        """
         version = self.datastore.resolve_version(self.data_name, version)
         if version == self.data_version:
             return {'splits': False, 'nodes': [], 'trials': []}
@@ -463,6 +490,25 @@ class Experimenter():
         return {'splits': splits, 'nodes': sorted(nodes), 'trials': trials}
 
     def rebind_data(self, version=None):
+        """Move this Experimenter to another version of its dataset.
+
+        The dataset name is fixed at creation; only the version moves. What
+        :meth:`data_stale` lists is dropped — node artifacts reset, Trial
+        results and history removed so the next ``build()`` / ``exp()`` redoes
+        them — and the rest is kept. The new data is checked against the
+        Pipeline first, so an incompatible version changes nothing.
+
+        Args:
+            version (int, optional): Target version. ``None`` means the latest.
+
+        Returns:
+            dict: The :meth:`data_stale` report that was acted on.
+
+        Raises:
+            KeyError: No such version.
+            ValueError: The new data does not fit the adopted Pipeline's
+                DataSource.
+        """
         version = self.datastore.resolve_version(self.data_name, version)
         plan = self.data_stale(version)
         if version == self.data_version:
@@ -487,7 +533,7 @@ class Experimenter():
     def _require_trial_store(self):
         if self.trial_store is None:
             raise RuntimeError(
-                "No trial_store. An Experimenter made by Project.experimenter() / "
+                "No trial_store. An Experimenter made by Project.set_experimenter() / "
                 "load_experimenter() gets the project's; a standalone one takes it "
                 "as Experimenter(..., trial_store=...)."
             )
@@ -500,7 +546,7 @@ class Experimenter():
         return len(self.outer_folds[0].train_data_flows)
 
     def _all_stores(self):
-        """Flatten every store (both Stage and Head, all folds) into one list."""
+        """Flatten every fold's flow into one list."""
         return [
             store
             for outer_fold in self.outer_folds
@@ -529,22 +575,38 @@ class Experimenter():
         )
 
     def reset_nodes(self, nodes):
-        """Reset Pipeline nodes to ``init`` state.
+        """Reset Pipeline nodes, and every node downstream of them, to ``init``.
 
         Removes node objects and clears cache entries for the affected nodes.
+        Downstream nodes go too: each was fitted on its ancestors' outputs, and
+        a rebuilt ancestor need not reproduce them (an unseeded shuffle, a
+        cross-fit, a neural net), so keeping them would leave models fitted on
+        inputs that no longer exist. :meth:`Trainer.reset_nodes` cascades the
+        same way.
 
         Pipeline nodes only — the artifacts a build produced. A Trial has
         none to remove; :meth:`remove_trial_result` is its counterpart.
 
         Args:
             nodes (list[str]): Node names to reset.
+
+        Returns:
+            list[str]: Every node reset, in topological order where the
+            adopted Pipeline knows it.
         """
+        affected = set(nodes)
         for name in nodes:
+            affected |= self.pipeline.descendants(name)
+        order = [n for n in self.pipeline.topo_order() if n in affected]
+        reset = order + sorted(affected - set(order))
+
+        for name in reset:
             for store in self._all_stores():
                 store.reset_node(name)
 
         if self.cache is not None:
-            self.cache.clear_nodes(nodes)
+            self.cache.clear_nodes(reset)
+        return reset
 
     def remove_trial_result(self, name):
         """Drop what this Experimenter has of Trial *name* — its results and its history.
@@ -702,15 +764,16 @@ class Experimenter():
         ]
 
     def build(self, nodes=None, rebuild=False, n_jobs=1, gpu_id_list=None, logger=None):
-        """Build Stage nodes.
+        """Build Pipeline nodes.
 
         Staleness is settled when a Pipeline is adopted (:meth:`set_pipeline`),
         so anything still on disk when this runs is current — it only builds
         what is missing.
 
         Args:
-            nodes: Node query — ``None`` (all stages), ``list``, or regex ``str``.
-            rebuild (bool): If ``True``, rebuild already-built nodes.
+            nodes: Node query — ``None`` (all nodes), ``list``, or regex ``str``.
+            rebuild (bool): If ``True``, rebuild already-built nodes, together
+                with every node downstream of them (:meth:`reset_nodes`).
             n_jobs (int): Number of parallel workers. Default 1 (sequential).
             gpu_id_list (list, optional): GPU IDs to use for GPU-enabled nodes.
             logger: Logger instance. Default: shared ``DefaultLogger.get_instance()``.
@@ -723,11 +786,12 @@ class Experimenter():
         node_names = set(pipeline.get_node_names(nodes))
         target_nodes = [i for i in pipeline.topo_order() if i in node_names]
         if rebuild:
-            self.reset_nodes(target_nodes)
+            node_names |= set(self.reset_nodes(target_nodes))
+            target_nodes = [i for i in pipeline.topo_order() if i in node_names]
 
         jobs = self._make_node_jobs(pipeline, target_nodes, gpu_id_list)
         if not jobs:
-            logger.info("No stage nodes to build")
+            logger.info("No nodes to build")
             return
 
         logger.info(f"Building {len(jobs)} job(s)")
@@ -756,12 +820,12 @@ class Experimenter():
             logger.info(f"Build complete: {len(jobs)} job(s)")
 
     def _make_node_jobs(self, pipeline, node_names, gpu_id_list):
-        """Expand Stage node names into per-fold Jobs.
+        """Expand Pipeline node names into per-fold Jobs.
 
         Skip decisions live here, not in the executor (mirrors ``_make_jobs``
         for Trials) — a fold already built for a given node is left out; the
-        executor only orders dispatch among what's left, via
-        ``flow.get_missing_nodes``.
+        executor only orders dispatch among what's left, and records what it
+        couldn't reach as blocked.
         """
         from ._executor import Job
         from .adapter import resolve_node_adapter
@@ -785,7 +849,7 @@ class Experimenter():
         return jobs
 
     def exp(self, trials, collectors=None, n_jobs=1, gpu_id_list=None, logger=None):
-        """Run *trials* against the Stage graph and invoke matching Collectors.
+        """Run *trials* against the node graph and invoke matching Collectors.
 
         Args:
             trials (list[str]): Trial names, out of :attr:`trial_store`. Each
@@ -891,11 +955,18 @@ class Experimenter():
         ``'built'`` folds are dropped here, so handing the same names back
         after an interrupted pass continues it rather than repeating it.
 
-        A fold is skipped only if ``TrialStore.experiment_hist`` records it as
-        ``'built'``; one recorded ``'error'``, or with no row at all, gets a
-        job. Whether the definition changed since is not checked, and can no
-        longer differ silently: ``Project.set_trial`` refuses to redefine a
-        name that has succeeded before. Rerunning one is
+        The unit of re-run is the outer fold: if any inner fold of an outer is
+        not recorded ``'built'`` in ``TrialStore.experiment_hist`` (``'error'``
+        or no row), every inner fold of that outer gets a job. Collectors that
+        aggregate over inner folds hold them in memory until the outer is
+        complete, so the inner folds that did finish would never be pushed
+        again — re-running them all is what lets the outer complete, in this
+        session or a later one. Decided from history alone, so nothing has to
+        be undone at failure time.
+
+        Whether the definition changed since is not checked, and can no longer
+        differ silently: ``Project.set_trial`` refuses to redefine a name that
+        has succeeded before. Rerunning one is
         :meth:`remove_trial_result` and nothing else.
 
         A Trial defined against another Pipeline version is then refused rather
@@ -940,7 +1011,8 @@ class Experimenter():
                     f"project.set_trial(trial) before running it."
                 )
             status = trial_store.get_status(name, self.name)
-            pending = [f for f in folds if status.get(f) != 'built']
+            open_outers = {o for o, i in folds if status.get((o, i)) != 'built'}
+            pending = [f for f in folds if f[0] in open_outers]
             if not pending:
                 continue
             if trial.pipeline_version != self.pipeline_version:

@@ -1,3 +1,4 @@
+import functools
 import shutil
 from pathlib import Path
 
@@ -33,7 +34,8 @@ class Collectors:
     A Collector class that reads a dataset names the param holding it in
     ``data_param``. That param stores the dataset name as plain text, the
     version is pinned in the entity's ``data_version``, and ``_build`` swaps
-    the name for the data from :attr:`datastore`.
+    the name for a zero-argument loader over :attr:`datastore` — the data is
+    read when the Collector first needs it, not when the registry is built.
 
     Args:
         path (str | Path, optional): Base directory. A Collector registered
@@ -92,8 +94,8 @@ class Collectors:
                     f"Collector {entity.name!r} reads dataset "
                     f"{kwargs[cls.data_param]!r}, but this registry has no DataStore"
                 )
-            kwargs[cls.data_param] = self.datastore.get(kwargs[cls.data_param],
-                                                       entity.data_version)
+            kwargs[cls.data_param] = functools.partial(
+                self.datastore.get, kwargs[cls.data_param], entity.data_version)
         obj = cls(entity.name, resolve_instance(entity.connector), **kwargs)
         obj.path = Path(entity.path) if entity.path is not None else None
         return obj

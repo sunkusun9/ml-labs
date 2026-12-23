@@ -48,17 +48,23 @@ class CrossFitTransformer(BaseEstimator, TransformerMixin):
         index = wrapper.get_index()
         return type(wrapper).from_output(pred, names, index).to_native()
 
-    def fit(self, X, y=None):
+    @staticmethod
+    def _fit_one(estimator, X, y, sample_weight):
+        if sample_weight is None:
+            return estimator.fit(X, y)
+        return estimator.fit(X, y, sample_weight=sample_weight)
+
+    def fit(self, X, y=None, sample_weight=None):
         self.estimator_ = clone(self.estimator)
-        self.estimator_.fit(X, y)
+        self._fit_one(self.estimator_, X, y, sample_weight)
         sample = self._predict(self.estimator_, _head(X))
         self.n_outputs_ = sample.shape[1]
         if hasattr(self.estimator_, 'classes_'):
             self.classes_ = self.estimator_.classes_
         return self
 
-    def fit_transform(self, X, y=None, **fit_params):
-        self.fit(X, y)
+    def fit_transform(self, X, y=None, sample_weight=None):
+        self.fit(X, y, sample_weight=sample_weight)
 
         cv = self._make_cv(y)
         n = len(X)
@@ -66,7 +72,8 @@ class CrossFitTransformer(BaseEstimator, TransformerMixin):
 
         for train_idx, val_idx in cv.split(X, y):
             est = clone(self.estimator)
-            est.fit(_take(X, train_idx), _take(y, train_idx))
+            w = None if sample_weight is None else _take(sample_weight, train_idx)
+            self._fit_one(est, _take(X, train_idx), _take(y, train_idx), w)
             oof[val_idx] = self._predict(est, _take(X, val_idx))
 
         return self._to_input_type(oof, X)

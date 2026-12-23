@@ -144,8 +144,9 @@ def _validate_params(params, where):
 class ProcessorSpec:
     """Everything needed to build one Processor and feed it — nothing else.
 
-    The single shape both executable node kinds resolve to: a Stage
-    (``_BuiltNode``/``_PipelineNode``) and a :class:`~mllabs.Trial`. Whoever
+    The single shape every executable unit resolves to: a Pipeline node
+    (``_BuiltNode``/``_PipelineNode``), a :class:`~mllabs.Trial` and a
+    :class:`~mllabs.Predictor`. Whoever
     consumes one — the executor, ``Connector``, the describers, ``Inferencer``
     — sees the same six fields regardless of which produced it.
 
@@ -157,7 +158,7 @@ class ProcessorSpec:
     nothing here is resolved yet — ``processor``/``adapter``/``params`` stay
     raw declarations until a Processor is actually constructed.
 
-    Display-only fields deliberately do not appear: a Stage's ``label`` (its
+    Display-only fields deliberately do not appear: a node's ``label`` (its
     originating group) and a Trial's ``desc``/``tag`` are reachable on the
     source object itself and were never read through this shape.
 
@@ -592,8 +593,8 @@ class _BuiltNode:
 
     Group inheritance is already resolved — every attribute here is the final
     value. ``label`` is the group name the node came from, kept for display and
-    error messages only; it carries no structural meaning — every node in a
-    Pipeline is a Stage.
+    error messages only; it carries no structural meaning — a Pipeline holds
+    one kind of node.
 
     Treat instances as immutable. ``params``/``edges`` are shallow-copied at
     build time, so nested values are shared with the builder.
@@ -670,8 +671,8 @@ class Pipeline:
     Holds only what running the graph needs: nodes with every group-inherited
     value already resolved, plus the DataSource schema. Groups do not survive
     the build, and a node's originating group name is kept as ``label``.
-    A Pipeline holds Stages only; Heads are now :class:`~mllabs.Trial` objects
-    handed to ``Experimenter.exp``.
+    A Pipeline holds nodes only; models are :class:`~mllabs.Trial` objects,
+    outside it.
 
     Consumers (Experimenter, Trainer, Inferencer) hold one of these rather than
     a builder, so later edits to the builder cannot silently change work that
@@ -747,7 +748,7 @@ class Pipeline:
     def get_node_spec(self, name):
         """This node's :class:`ProcessorSpec` — see :meth:`_BuiltNode.get_spec`.
 
-        Stage nodes only. The DataSource (``name=None``) has no spec — reach
+        Nodes only. The DataSource (``name=None``) has no spec — reach
         its schema/targets via ``pipeline.datasource``.
         """
         return self._specs[name]
@@ -1256,7 +1257,7 @@ class PipelineBuilder:
         """Return a copy containing the specified nodes and all their ancestors.
 
         Args:
-            node_names (list[str]): Target node names. Their upstream Stage
+            node_names (list[str]): Target node names. Their upstream node
                 dependencies are included automatically.
 
         Returns:
@@ -1772,7 +1773,7 @@ class PipelineBuilder:
     def get_node_spec(self, name):
         """Fully resolved :class:`ProcessorSpec` for a node (group hierarchy merged).
 
-        Stage nodes only — the DataSource (``name=None``) has no spec; reach
+        Nodes only — the DataSource (``name=None``) has no spec; reach
         its schema/targets via ``builder.datasource.get_attrs()``.
 
         Args:

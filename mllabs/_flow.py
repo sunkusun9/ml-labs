@@ -14,13 +14,13 @@ class DataSourceProvider(ABC):
         """Returns valid_data (train-time monitoring, e.g. early stopping) as DataWrapper or None."""
 
 class DataFlow:
-    """Single-fold data transformation through stage nodes.
+    """Single-fold data transformation through Pipeline nodes.
 
     Wraps a :class:`~mllabs._store.NodeStore` (composition, not inheritance)
     plus this fold's own ``(outer_idx, inner_idx)`` — ``NodeStore`` is shared
     across every fold of an Experimenter/Trainer (constructed once, at its base
     path), so both are needed on every call into it. Transforms source data
-    through the stage graph given edges. No build functionality.
+    through the node graph given edges. No build functionality.
 
     Nothing is read from the store until something asks for it. Constructing
     a flow is free, which matters because an Experimenter/Trainer constructs one
@@ -103,21 +103,26 @@ class DataFlow:
             )
         return obj
 
-    def get_data(self, source_data, edges):
-        """Transform source_data through stage nodes per edges.
+    def get_data(self, source_data, edges, memo=None):
+        """Transform source_data through Pipeline nodes per edges.
 
         Args:
             source_data: DataWrapper — raw input at DataSource level
             edges: {key: dsl_string}
+            memo (dict, optional): ``{node: output}`` for this one call, so a
+                node read more than once (several keys, a diamond) is
+                processed once.
 
         Returns:
             {key: data} flat dict
         """
+        if memo is None:
+            memo = {}
         result = {}
         for key, dsl_string in edges.items():
             parts = []
             for node_name, expr in iter_segments(dsl_string):
-                data = self._resolve(source_data, node_name)
+                data = self._resolve(source_data, node_name, memo)
                 if data is None:
                     continue
                 cols = eval_expr(expr, data, processor=self.node_objs.get(node_name))
@@ -134,7 +139,7 @@ class DataFlow:
             edges (dict): ``{key: dsl_string}``.
 
         Returns:
-            list[str]: Referenced stage node names (the DataSource segment,
+            list[str]: Referenced node names (the DataSource segment,
             ``None``, is always available and excluded) whose disk status is
             not ``'built'`` — empty if everything *edges* needs is ready.
         """
@@ -142,13 +147,16 @@ class DataFlow:
         names.discard(None)
         return sorted(n for n in names if self.status(n) != 'built')
 
-    def _resolve(self, source_data, node_name):
+    def _resolve(self, source_data, node_name, memo):
         if source_data is None:
             return None
         if node_name is None:
             return source_data
-        obj = self._processor(node_name)
-        return obj.process(self.get_data(source_data, self._node_edges[node_name]))
+        if node_name not in memo:
+            obj = self._processor(node_name)
+            memo[node_name] = obj.process(
+                self.get_data(source_data, self._node_edges[node_name], memo))
+        return memo[node_name]
 
     # -------------------------------------------------------------------------
     # NodeStore delegation — thin, so callers keep treating a flow like a
@@ -183,7 +191,7 @@ class DataFlow:
 
 
 class TrainDataFlow(DataFlow):
-    """Single (outer, inner) fold data flow with stage build capability.
+    """Single (outer, inner) fold data flow with node build capability.
 
     Args:
         store (NodeStore): The owning Experimenter's/Trainer's artifact+history
@@ -227,12 +235,29 @@ class TrainDataFlow(DataFlow):
         a dispatched job then needs nothing but the flow to produce every input
         its Trial reads.
         """
-        test_source = self.data_source.get_test()
-        if test_source is None:
-            return {}
-        return self.get_data(test_source, edges)
-    
-    def _get_data_typ(self, edges, typ):
+        return self._get_data_typ(edges, 'test')
+
+    def get_ext(self, edges, key, data):
+        """{key: data} for external *data* (a ProcessCollector's dataset).
+
+        Cached like the fold's own splits, under ``('ext', key)``. *key* must
+        name this exact data — a Collector mints a fresh one per instance, so
+        re-registering it on another dataset version cannot hit old entries.
+        """
+        return self._get_data_typ(edges, ('ext', key), source=data)
+
+    def _source(self, typ):
+        if typ == 'train':
+            return self.data_source.get_train()
+        if typ == 'valid':
+            return self.data_source.get_valid()
+        return self.data_source.get_test()
+
+    def _get_data_typ(self, edges, typ, memo=None, source=None):
+        if memo is None:
+            memo = {}
+        if source is None:
+            source = self._source(typ)
         result = {}
         for key, dsl_string in edges.items():
             parts = []
@@ -241,7 +266,7 @@ class TrainDataFlow(DataFlow):
                 # touching the store, but the column selectors still need the
                 # processor, and an unbuilt node still has to fail here.
                 obj = None if node_name is None else self._processor(node_name)
-                data = self._resolve_typ(node_name, typ)
+                data = self._resolve_typ(node_name, typ, memo, source)
                 if data is None:
                     continue
                 cols = eval_expr(expr, data, processor=obj)
@@ -250,13 +275,17 @@ class TrainDataFlow(DataFlow):
             if parts:
                 result[key] = type(parts[0]).concat(parts, axis=1) if len(parts) > 1 else parts[0]
         return result
-    
-    def _resolve_typ(self, node_name, typ):
+
+    def _resolve_typ(self, node_name, typ, memo, source):
         """This fold's *typ* output for *node_name*, via the cache.
 
-        All three outputs go through the one cache now, so all three are under
-        its budget. They are recovered differently, though, and the difference
-        is not incidental:
+        All three outputs go through the one cache, and a node's input is
+        built through this same path, so every ancestor is looked up in the
+        cache too rather than recomputed. *memo* covers one call: a node read
+        twice in it is resolved once even with no cache, or after eviction.
+
+        The outputs are recovered differently, and the difference is not
+        incidental:
 
         - valid/test are *recomputed* — ``obj.process`` on that split.
         - train is *re-read* from ``result.pkl`` whenever one was stored. It
@@ -268,26 +297,28 @@ class TrainDataFlow(DataFlow):
 
         A node whose method is plain ``fit`` produced no fit-time output, so
         ``result.pkl`` holds ``None`` and ``process`` *is* the definition of
-        its train output — the one case where recomputing is the right answer
-        rather than a substitute for a lost one.
+        its train output. Its input is still the ancestors' *train* outputs
+        through this path — the fit-time ones it was fitted on. Re-processing
+        a cross-fit ancestor on train instead would leak exactly what the
+        cross-fit exists to prevent.
         """
         if node_name is None:
+            return source
+        if node_name in memo:
+            return memo[node_name]
+        data_out = None
+        if self.cache is not None:
+            data_out = self.cache.get_data(self.scope, node_name, typ)
+        if data_out is None:
             if typ == 'train':
-                return self.data_source.get_train()
-            else:
-                return self.data_source.get_valid()
-        if self.cache is not None:
-            cached = self.cache.get_data(self.scope, node_name, typ)
-            if cached is not None:
-                return cached
-        if typ == 'train':
-            data_out = self.store.get_result(node_name, self.outer_idx, self.inner_idx)
-            if data_out is None:
-                data_out = super()._resolve(self.data_source.get_train(), node_name)
-        else:
-            data_out = super()._resolve(self.data_source.get_valid(), node_name)
-        if self.cache is not None:
-            self.cache.put_data(self.scope, node_name, typ, data_out)
+                data_out = self.store.get_result(node_name, self.outer_idx, self.inner_idx)
+            if data_out is None and source is not None:
+                obj = self._processor(node_name)
+                data_out = obj.process(
+                    self._get_data_typ(self._node_edges[node_name], typ, memo, source))
+            if data_out is not None and self.cache is not None:
+                self.cache.put_data(self.scope, node_name, typ, data_out)
+        memo[node_name] = data_out
         return data_out
 
 
@@ -306,21 +337,24 @@ class InferenceDataFlow:
         self.node_objs[name] = obj
         self._node_edges[name] = {k: v for k, v in edges.items() if k == 'X'}
 
-    def get_data(self, source_data, edges):
-        """Resolve edges against source_data through the stage graph.
+    def get_data(self, source_data, edges, memo=None):
+        """Resolve edges against source_data through the node graph.
 
         Args:
             source_data: DataWrapper — raw input at DataSource level.
             edges: {key: dsl_string} — X-only subset.
+            memo (dict, optional): ``{node: output}`` shared across one pass.
 
         Returns:
             {key: data} flat dict.
         """
+        if memo is None:
+            memo = {}
         result = {}
         for key, dsl_string in edges.items():
             parts = []
             for node_name, expr in iter_segments(dsl_string):
-                data = self._resolve(source_data, node_name)
+                data = self._resolve(source_data, node_name, memo)
                 if data is None:
                     continue
                 obj = self.node_objs.get(node_name)
@@ -331,12 +365,15 @@ class InferenceDataFlow:
                 result[key] = type(parts[0]).concat(parts, axis=1) if len(parts) > 1 else parts[0]
         return result
 
-    def _resolve(self, source_data, node_name):
+    def _resolve(self, source_data, node_name, memo):
         if source_data is None:
             return None
         if node_name is None:
             return source_data
         if node_name not in self.node_objs:
             return None
-        obj = self.node_objs[node_name]
-        return obj.process(self.get_data(source_data, self._node_edges[node_name]))
+        if node_name not in memo:
+            obj = self.node_objs[node_name]
+            memo[node_name] = obj.process(
+                self.get_data(source_data, self._node_edges[node_name], memo))
+        return memo[node_name]

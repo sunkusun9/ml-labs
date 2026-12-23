@@ -38,7 +38,7 @@ There is no `finalized` state and no open/closed session. `build()` and `exp()` 
 Being already `built` is what makes execution skip work, and that is decided from disk and history — never by comparing definitions.
 
 - **Nodes** — skipped when that fold's artifact exists.
-- **Trials** — skipped when `TrialStore.experiment_hist` records that fold as `'built'`.
+- **Trials** — skipped when `TrialStore.experiment_hist` records that fold as `'built'`. The unit is the outer fold: if any inner fold of an outer is not `'built'`, every inner fold of that outer runs again, since Collectors that aggregate over inner folds need all of them in one pass.
 - **Predictors** — skipped when the artifact exists in the Trainer's predictor store.
 
 The consequence is worth stating plainly: **a fold already marked `'built'` is silently skipped, whatever the definition says now.** For Trials this is why `Project.set_trial` refuses to redefine a name that has a successful execution behind it — the history would otherwise describe results a definition never produced. Running one again is explicit:

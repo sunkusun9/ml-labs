@@ -589,6 +589,27 @@ class Trainer:
         return splits, affected, predictor_names
 
     def data_stale(self, version=None):
+        """What :meth:`rebind_data` to *version* would invalidate, without doing it.
+
+        Same rules as ``Experimenter.data_stale`` — splits, then nodes, from
+        ``DataStore.since`` alone — with Predictors in place of Trials: a
+        Predictor reading a stale node or a changed column is affected, along
+        with everything :meth:`reset_nodes` would cascade to. Affected
+        Predictors go back to ``init`` (retrained on the next ``train()``),
+        not ``retired`` — their definition still holds. Already retired ones
+        are left out.
+
+        Args:
+            version (int, optional): Target version of this Trainer's dataset.
+                ``None`` means the latest; an older one is allowed.
+
+        Returns:
+            dict: ``{'splits': bool, 'nodes': [...], 'predictors': [...]}``,
+            names sorted. All empty when *version* is the current one.
+
+        Raises:
+            KeyError: No such version.
+        """
         version = self.datastore.resolve_version(self.data_name, version)
         if version == self.data_version:
             return {'splits': False, 'nodes': [], 'predictors': []}
@@ -601,6 +622,25 @@ class Trainer:
         }
 
     def rebind_data(self, version=None):
+        """Move this Trainer to another version of its dataset.
+
+        Drops what :meth:`data_stale` lists and sets the affected Predictors
+        back to ``init``; the rest is kept. The split indices are kept unless
+        the split inputs changed, in which case they are recomputed and saved.
+        The new data is checked against the Pipeline first, so an
+        incompatible version changes nothing.
+
+        Args:
+            version (int, optional): Target version. ``None`` means the latest.
+
+        Returns:
+            dict: The :meth:`data_stale` report that was acted on.
+
+        Raises:
+            KeyError: No such version.
+            ValueError: The new data does not fit the adopted Pipeline's
+                DataSource.
+        """
         version = self.datastore.resolve_version(self.data_name, version)
         plan = self.data_stale(version)
         if version == self.data_version:
@@ -902,6 +942,7 @@ class Trainer:
         for fold in self.train_folds:
             flow = fold.train_data_flows[0]
             outputs = []
+            memo = {}
             for name in self.predictor_names():
                 if name not in flow.node_objs:
                     # A Predictor's model is in a store of its own, so the
@@ -915,7 +956,7 @@ class Trainer:
                 # this flow's history carries a Predictor's — the definition
                 # is the source of truth for them.
                 flow._node_edges[name] = predictor_edges[name]
-                output = flow._resolve(data, name)
+                output = flow._resolve(data, name, memo)
                 if output is None:
                     continue
                 if v is not None:

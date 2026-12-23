@@ -201,15 +201,16 @@ class TrialHistTracker(ExecuteTracker):
 
     def collect(self, node_name, outer_idx, inner_idx, outcomes):
         super().collect(node_name, outer_idx, inner_idx, outcomes)
-        if self._collect_hist is not None:
-            for outcome in outcomes:
-                self._collect_hist.record(
-                    outcome['collector'], node_name, outer_idx, inner_idx,
-                    pipeline_version=self._pipeline_version,
-                    data_version=self._data_version,
-                    status=outcome['status'], elapsed=outcome.get('elapsed'),
-                    info=outcome.get('info'),
-                )
+        if self._collect_hist is not None and outcomes:
+            self._collect_hist.record_all([
+                dict(collector_name=outcome['collector'], node_name=node_name,
+                     outer_idx=outer_idx, inner_idx=inner_idx,
+                     pipeline_version=self._pipeline_version,
+                     data_version=self._data_version,
+                     status=outcome['status'], elapsed=outcome.get('elapsed'),
+                     info=outcome.get('info'))
+                for outcome in outcomes
+            ])
         self._tracker.collect(node_name, outer_idx, inner_idx, outcomes)
 
     def block(self, node_name, outer_idx, inner_idx):
@@ -221,9 +222,9 @@ class TrialHistTracker(ExecuteTracker):
 
 
 class NodeInfoTracker(ExecuteTracker):
-    """Records Stage node execution history while delegating display to another tracker.
+    """Records node execution history while delegating display to another tracker.
 
-    Stage-side counterpart to :class:`TrialHistTracker` — same reasoning
+    Node-side counterpart to :class:`TrialHistTracker` — same reasoning
     (``done``/``error`` fire once per (node, fold) with the real result, in
     the parent process, so recording doesn't depend on re-reading disk
     afterwards). Writes to the owning Experimenter's/Trainer's own

@@ -87,22 +87,12 @@ def _is_string_col(X, col):
     return False
 
 
-def _is_ordinal(vals):
-    try:
-        iv = sorted(int(v) for v in vals)
-    except (TypeError, ValueError):
-        return False
-    return bool(iv) and iv[0] == 0 and iv == list(range(len(iv)))
-
-
 def _analyze_cols(X, col_list):
     col_info = {}
     for col in col_list:
         vals = _unique_vals(X, col)
         cardinality = len(vals)
-        if _is_integer_col(X, col) and _is_ordinal(vals):
-            col_info[col] = {'type': 'ordinal_int', 'vocab': None, 'cardinality': cardinality}
-        elif _is_integer_col(X, col):
+        if _is_integer_col(X, col):
             col_info[col] = {'type': 'int', 'vocab': sorted(int(v) for v in vals), 'cardinality': cardinality}
         elif _is_string_col(X, col):
             col_info[col] = {'type': 'string', 'vocab': sorted(str(v) for v in vals), 'cardinality': cardinality}
@@ -126,11 +116,7 @@ def _build_embedding_models_from_info(col_info, cat_specs):
         dim = (embedding_dims or {}).get(name) or _auto_emb_dim(cardinality)
         t = info['type']
 
-        if t == 'ordinal_int':
-            model = tf.keras.Sequential([
-                tf.keras.layers.Embedding(cardinality, dim, name=f'emb_{col}'),
-            ], name=f'seq_{col}')
-        elif t == 'int':
+        if t == 'int':
             model = tf.keras.Sequential([
                 tf.keras.layers.IntegerLookup(vocabulary=info['vocab'], mask_token=None, name=f'lookup_{col}'),
                 tf.keras.layers.Embedding(cardinality + 1, dim, name=f'emb_{col}'),
@@ -166,7 +152,7 @@ def _dtype_of(type_spec):
     if type_spec == 'num':
         return np.float32
     if type_spec == 'int':
-        return np.int32
+        return np.int64
     if type_spec == 'str':
         return np.object_
     raise ValueError(f"Unknown type_spec: {type_spec!r}")
@@ -178,28 +164,33 @@ def _extract(data, cols, dtype):
     if pd is not None and isinstance(data, pd.DataFrame):
         if dtype == np.object_:
             return np.stack([data[c].astype(str).to_numpy() for c in cols], axis=1)
-        if dtype == np.int32:
+        if dtype == np.int64:
             arrays = []
             for col in cols:
                 s = data[col]
                 if isinstance(s.dtype, pd.CategoricalDtype):
-                    arrays.append(s.cat.codes.to_numpy().astype(np.int32))
+                    codes = s.cat.codes.to_numpy()
+                    cats = s.cat.categories.to_numpy()
+                    if len(cats) == 0:
+                        arrays.append(np.full(len(codes), -1, dtype=np.int64))
+                    else:
+                        arrays.append(np.where(codes >= 0, cats[codes], -1).astype(np.int64))
                 else:
-                    arrays.append(s.to_numpy().astype(np.int32))
+                    arrays.append(s.to_numpy().astype(np.int64))
             return np.stack(arrays, axis=1)
         return data[cols].to_numpy().astype(dtype)
 
     if pl is not None and isinstance(data, pl.DataFrame):
         if dtype == np.object_:
             return np.stack([data[c].cast(pl.Utf8).to_numpy() for c in cols], axis=1)
-        if dtype == np.int32:
+        if dtype == np.int64:
             arrays = []
             for col in cols:
                 s = data[col]
                 if s.dtype == pl.Categorical or (hasattr(pl, 'Enum') and isinstance(s.dtype, pl.Enum)):
-                    arrays.append(s.to_physical().to_numpy().astype(np.int32))
+                    arrays.append(s.to_physical().to_numpy().astype(np.int64))
                 else:
-                    arrays.append(s.to_numpy().astype(np.int32))
+                    arrays.append(s.to_numpy().astype(np.int64))
             return np.stack(arrays, axis=1)
         return data.select(cols).to_numpy().astype(dtype)
 
@@ -235,7 +226,7 @@ class _DatasetInputModel(_keras_base):
     def make_inputs(self):
         inputs_dict = {}
         for name, cols, ts in self._cat_specs:
-            dtype = 'int32' if ts[2] == 'int' else 'string'
+            dtype = 'int64' if ts[2] == 'int' else 'string'
             inputs_dict[name] = tf.keras.Input(shape=(len(cols),), dtype=dtype, name=name)
         for name, cols, _ in self._cont_specs:
             inputs_dict[name] = tf.keras.Input(shape=(len(cols),), dtype='float32', name=name)
@@ -266,7 +257,7 @@ def _make_tf_dataset(X, var_specs, y=None, sample_weight=None):
     tensors = {}
     for name, cols, ts in var_specs:
         if isinstance(ts, tuple) and ts[0] == 'Embedding':
-            dtype = np.int32 if ts[2] == 'int' else np.object_
+            dtype = np.int64 if ts[2] == 'int' else np.object_
         else:
             dtype = _dtype_of(ts)
         tensors[name] = _extract(X, cols, dtype)

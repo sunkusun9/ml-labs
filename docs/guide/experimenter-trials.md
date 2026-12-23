@@ -23,10 +23,11 @@ e = project.set_experimenter(
 
 The name is the identity: it is the directory under `exp/` and the key under which every fold outcome is filed in the `TrialStore`.
 
-!!! warning "`add_*` adds — it never reopens"
-    A taken name raises. Constructing an Experimenter recomputes the splits and writes fresh state, so doing that over an existing one restarts it rather than resuming. Reach an existing one through the registry, which is safe to re-run in a notebook cell:
+!!! warning "A taken name raises by default"
+    Constructing an Experimenter recomputes the splits and writes fresh state, so doing that over an existing one restarts it rather than resuming. `set_experimenter` therefore refuses a taken name unless told otherwise: `exist='skip'` returns the existing one (safe to re-run in a notebook cell), `exist='replace'` deletes it and starts over. An existing one can also be reached directly:
 
     ```python
+    e = project.set_experimenter('cv5', 'train', ..., exist='skip')
     e = project.experimenters['cv5']
     e = Experimenter.load_experimenter('exp/cv5', project.datasets)   # no Project needed — just a DataStore
     ```
@@ -109,6 +110,28 @@ project.make_trials('lgb', gen)        # names + registers all four combos
 
 A name that already ran successfully somewhere is frozen — `set_trial` raises rather than redefine it. The history is keyed by name and a Trial leaves no artifact, so a redefinition would silently leave the old results describing a definition that never produced them. Change one by giving it a new name, or `project.remove_trial(name)` to give up the results with it.
 
+### Deriving one Trial from another
+
+To try a variation of a registered Trial, chain from it instead of restating the whole definition:
+
+```python
+project.chain_trial('lgb1', params={'num_leaves': 63})            # name minted: 'lgb5'
+project.chain_trial('lgb1', 'lgb1_wide', edges={'X': '+ extra:(*)'})
+```
+
+Fields not given are inherited. `params` merges over the source's, and `edges` combines per key with the same `+`/`-` rule as group inheritance, so `'+ extra:(*)'` appends to the source's `X`. Without a name, one is minted from `src_name`'s prefix by `next_name`. The new Trial records where it came from in `src_trial` (reference only), and registration goes through `set_trial`, so freezing and version stamping apply as usual. `pipeline_version=-1` keeps the source's version; the default stamps the latest.
+
+### Finding registered Trials
+
+```python
+project.trials.list_trials(processor='lightgbm.LGBMClassifier')
+project.trials.list_trials(tag='baseline', pipeline_version=2)
+project.trials.list_trials(src_trial='lgb1')                       # what was chained from it
+project.trials.list_trials(desc='wide')                            # substring match
+```
+
+Filters combine with AND and returns `Trial` objects. All are exact matches except `desc` (substring) and `tag` (membership in the Trial's tag list).
+
 ### The Pipeline version is part of the definition
 
 `set_trial` stamps the latest published version onto a Trial that carries none, and a Trial runs only where that version is adopted:
@@ -155,6 +178,7 @@ e.get_status('scale')
 e.error_nodes()                                   # this run's Pipeline nodes
 project.error_trials(experimenter=e.name)         # its Trials
 project.collect_errors(experimenter=e.name)       # its Collectors
+project.get_collect_hist(e.name, status='empty')  # one run's collection log, as is
 
 from IPython.display import Markdown, display
 display(Markdown(e.get_node_info()))
@@ -162,7 +186,15 @@ display(Markdown(e.get_node_info()))
 project.trials.get_hist(experimenter=e.name)
 ```
 
-The split follows the history: node errors are recorded in the run's own store, Trial errors in the project's `TrialStore`, so each is reported by whoever owns them. Both return one line per failed fold, or `None` when nothing failed.
+The split follows the history: node errors are recorded in the run's own store, Trial errors in the project's `TrialStore`, so each is reported by whoever owns them. All three return a list of dicts, one per failed fold (`[]` when clean) — wrap it in `pd.DataFrame(...)` to read it. `get_collect_hist` is the unfiltered log behind `collect_errors` for one run, `'collected'` and `'empty'` rows included; see [CollectHist](collectors.md#collecthist-what-each-collector-did).
+
+To clear out every Trial that failed:
+
+```python
+project.remove_error_trials(experimenter=e.name)  # names removed
+```
+
+Only the search is narrowed by `experimenter=`. Each Trial found is removed with `remove_trial` — definition, history and collected data in every run — so a Trial that errored here and succeeded elsewhere loses both.
 
 To ask what is still owed a run:
 

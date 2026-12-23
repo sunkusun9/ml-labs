@@ -6,12 +6,14 @@ import traceback
 import warnings
 import multiprocessing
 from multiprocessing.connection import wait
+from multiprocessing.reduction import ForkingPickler as _ForkingPickler
 
 _mp_ctx = multiprocessing.get_context('spawn')
 
 _JOIN_TIMEOUT = 10
 
 from ._common import utc_now
+from ._edge_dsl import referenced_nodes
 from ._node_processor import ProgressMonitor
 from ._pipeline import _definition_of
 from ._serialize import resolve_processor, resolve_instance, resolve_ref_values
@@ -38,6 +40,118 @@ def _prep_error_info(edges, exc):
             'traceback': traceback.format_exc(),
         },
     }
+
+
+def _write_artifacts(store, spec, outer_idx, inner_idx, obj, result, info):
+    """Persist a finished job's obj/result, or say why it couldn't.
+
+    Returns ``None`` on success (or when *store* keeps no artifacts), else
+    *info* turned into an error — the fit succeeded, but a fit nobody can
+    load is not a build. Raised from here, a pickling failure would abort a
+    single-process run and kill a worker.
+    """
+    if not store.stores_artifacts:
+        return None
+    try:
+        store.write_objs(spec.name, outer_idx, inner_idx, obj, result)
+    except Exception as e:
+        return {
+            **info,
+            'status': 'error',
+            'error': {
+                'type': type(e).__name__,
+                'message': f"failed to save the fitted artifact: {e}",
+                'traceback': traceback.format_exc(),
+            },
+        }
+    return None
+
+
+def _blocked_info(edges, missing):
+    """A chained job that could never run, because what it reads isn't built.
+
+    Same shape as :func:`_prep_error_info`. *missing* names the input nodes
+    still unbuilt in this fold — one that failed in this run, or one that was
+    never built and wasn't part of it. Empty means everything it reads is
+    built but no worker was left that may take it.
+    """
+    if missing:
+        message = f"input node(s) not built in this fold: {', '.join(missing)}"
+    else:
+        message = "no available worker could take it"
+    return {
+        'build_id': str(uuid.uuid4()),
+        'fit_time': 0.0,
+        'train_shape': None,
+        'edges': edges,
+        'status': 'error',
+        'error': {'type': 'Blocked', 'message': message, 'traceback': None},
+    }
+
+
+def _job_key(job):
+    return (job.outer_idx, job.inner_idx, job.name)
+
+
+class _Readiness:
+    """Which jobs can run, answered from memory.
+
+    For *chained* jobs, each one's inputs — ``(outer_idx, inner_idx, node)``
+    for every node its edges reference — are worked out once, and whether an
+    input is built is a set lookup: what was on disk before the run (checked
+    once per input, and only for inputs no job here produces) plus what this
+    run has finished. Re-parsing every job's edges and stat-ing every input on
+    every dispatch cycle made readiness O(jobs² · inputs) filesystem calls
+    under a worker pool.
+
+    Leaf jobs are always ready (see ``_execute_single`` for why).
+    """
+
+    def __init__(self, jobs, chained):
+        self.chained = chained
+        self.deps = {}
+        self.built = set()
+        if not chained:
+            return
+        produced = {_job_key(j) for j in jobs}
+        checked = set()
+        for job in jobs:
+            names = {n for dsl in job.spec.edges.values() for n in referenced_nodes(dsl)}
+            names.discard(None)
+            deps = {(job.outer_idx, job.inner_idx, n) for n in names}
+            self.deps[_job_key(job)] = deps
+            for dep in deps - produced - checked:
+                checked.add(dep)
+                if job.flow.status(dep[2]) == 'built':
+                    self.built.add(dep)
+
+    def ready(self, job):
+        return not self.chained or self.deps[_job_key(job)] <= self.built
+
+    def mark_built(self, job):
+        self.built.add(_job_key(job))
+
+    def missing(self, job):
+        if not self.chained:
+            return []
+        return sorted(n for _, _, n in self.deps[_job_key(job)] - self.built)
+
+
+def _record_blocked(jobs, done, errors, readiness, tracker):
+    """Record every job the run ended without — neither done nor failed.
+
+    Only a chained job can be left over: its input failed, or was never built.
+    Unrecorded, it counted as a success in the caller's
+    ``len(jobs) - len(errors)`` and left no history row.
+    """
+    for job in jobs:
+        key = _job_key(job)
+        if key in done or key in errors:
+            continue
+        info = _blocked_info(job.spec.edges, readiness.missing(job))
+        errors[key] = info
+        if tracker:
+            tracker.error(0, job.name, job.outer_idx, job.inner_idx, info)
 
 
 def _worker_lost_info(edges, message):
@@ -105,8 +219,7 @@ def _process(spec, train_data, valid_data, fit_process, monitor, gpu_id_list=Non
             return None, 'error', info
 
     elapsed_time = time.time() - start_time
-    _ref_key = 'X' if 'X' in train_data else 'y'
-    ref_data = train_data[_ref_key]
+    ref_data = train_data.get('X', train_data.get('y'))
     info = {
         'build_id': str(uuid.uuid4()),
         'definition': _definition_of(spec),
@@ -303,8 +416,11 @@ class ProcessWorker(_mp_ctx.Process):
                     self.conn.send(('error', {**info, 'fold': (outer_idx, inner_idx)}))
                     continue
 
-                if self.store.stores_artifacts:
-                    self.store.write_objs(node_name, outer_idx, inner_idx, obj, result)
+                write_error = _write_artifacts(self.store, spec, outer_idx, inner_idx,
+                                               obj, result, info)
+                if write_error is not None:
+                    self.conn.send(('error', {**write_error, 'fold': (outer_idx, inner_idx)}))
+                    continue
 
                 def _send_collect(collector, node_name, outer_idx, inner_idx, res):
                     self.conn.send(('collect', collector.name, node_name, outer_idx, inner_idx, res))
@@ -355,8 +471,8 @@ class Job:
     (``_make_node_jobs`` for nodes, ``Experimenter._make_jobs`` for Trials,
     ``Trainer._make_predictor_jobs`` for Predictors); the executor never
     walks ``outer_folds``/``pipeline`` or decides what to skip. Nodes still
-    need the executor to order dispatch (via ``flow.get_missing_nodes``,
-    since nodes can feed each other) — Trials and Predictors are leaves and
+    need the executor to order dispatch (via :class:`_Readiness`, since
+    nodes can feed each other) — Trials and Predictors are leaves and
     don't, which is what the executor's ``chained`` argument says.
 
     Attributes:
@@ -389,13 +505,14 @@ def _job_data(job):
     """``(train, valid, test)`` for *job*, raising like any prep failure.
 
     No ``ext_data``/collectors here — Collectors run against Trials, never
-    nodes (see ``Experimenter.build``).
+    nodes (see ``Experimenter.build``). Without a Collector nothing reads the
+    test split, so it is left empty rather than computed and, under
+    multi-worker execution, shipped to a worker for nothing.
     """
     edges = job.spec.edges
     train_data = job.flow.get_train(edges)
     valid_data = job.flow.get_valid(edges)
-    test_data = job.flow.get_test(edges)
-    return train_data, valid_data, test_data
+    return train_data, valid_data, {}
 
 
 def _execute_single(jobs, store, gpu_id_list=None, collectors=None, tracker=None,
@@ -413,11 +530,12 @@ def _execute_single(jobs, store, gpu_id_list=None, collectors=None, tracker=None
 
     *chained* says these jobs feed each other through ``job.flow`` — true
     only for Pipeline nodes. A job then waits until everything its edges
-    reference is built (``get_missing_nodes``). Leaf jobs (Trials,
-    Predictors) don't: a leaf whose node never built must raise a
-    ``KeyError`` out of the flow, caught and recorded as a prep error — under
-    the gate it would instead vanish silently, never dispatched and never an
-    error.
+    reference is built (:class:`_Readiness`), and one still waiting when
+    nothing else can run — its input failed, or was never built and isn't
+    part of this run — is recorded as a ``'Blocked'`` error rather than left
+    out. Leaf jobs (Trials, Predictors) aren't gated: a leaf whose node never
+    built raises a ``KeyError`` out of the flow, caught and recorded as a prep
+    error with the flow's own message.
 
     Nothing is handed to the flow after a job finishes. The artifact on disk
     is what the next job reads, and the flow loads it when asked. That makes
@@ -436,14 +554,13 @@ def _execute_single(jobs, store, gpu_id_list=None, collectors=None, tracker=None
     errors = {}  # {(outer_idx, inner_idx, name): error_info}
     done = set()  # {(outer_idx, inner_idx, name)} — completed, don't redispatch
     router = _TrackerRouter(0, tracker)
+    readiness = _Readiness(jobs, chained)
+    pending = list(jobs)
 
     while True:
-        ready = [
-            job for job in jobs
-            if (job.outer_idx, job.inner_idx, job.name) not in done
-            and (job.outer_idx, job.inner_idx, job.name) not in errors
-            and (not chained or not job.flow.get_missing_nodes(job.spec.edges))
-        ]
+        pending = [job for job in pending
+                   if _job_key(job) not in done and _job_key(job) not in errors]
+        ready = [job for job in pending if readiness.ready(job)]
         if not ready:
             break
 
@@ -463,7 +580,7 @@ def _execute_single(jobs, store, gpu_id_list=None, collectors=None, tracker=None
                 if tracker:
                     tracker.error(0, node_name, outer_idx, inner_idx, info)
                 for c in matched:
-                    c.abort_node(node_name)
+                    c.abort_node(node_name, outer_idx)
                 continue
 
             fit_process = job.spec.method in ['fit_transform', 'fit_predict']
@@ -478,12 +595,19 @@ def _execute_single(jobs, store, gpu_id_list=None, collectors=None, tracker=None
                 if tracker:
                     tracker.error(0, node_name, outer_idx, inner_idx, info)
                 for c in matched:
-                    c.abort_node(node_name)
+                    c.abort_node(node_name, outer_idx)
                 continue
 
-            if store.stores_artifacts:
-                store.write_objs(node_name, outer_idx, inner_idx, obj, result)
+            write_error = _write_artifacts(store, job.spec, outer_idx, inner_idx, obj, result, info)
+            if write_error is not None:
+                errors[(outer_idx, inner_idx, node_name)] = write_error
+                if tracker:
+                    tracker.error(0, node_name, outer_idx, inner_idx, write_error)
+                for c in matched:
+                    c.abort_node(node_name, outer_idx)
+                continue
             done.add((outer_idx, inner_idx, node_name))
+            readiness.mark_built(job)
             if tracker:
                 tracker.done(0, node_name, outer_idx, inner_idx, info)
 
@@ -498,6 +622,7 @@ def _execute_single(jobs, store, gpu_id_list=None, collectors=None, tracker=None
                 if tracker:
                     tracker.collect(node_name, outer_idx, inner_idx, outcomes)
 
+    _record_blocked(jobs, done, errors, readiness, tracker)
     return errors
 
 
@@ -512,13 +637,11 @@ def _execute_multi(jobs, n_jobs, store, gpu_id_list=None, collectors=None, track
     other through ``job.flow``, and whether Collectors run. *store* is handed
     to each ``ProcessWorker`` at spawn.
 
-    Readiness is recomputed from scratch every dispatch cycle
-    (``_collect_ready``) rather than tracked in mutable lists, because a
-    node's readiness changes as the nodes it reads complete. The dependency
-    check itself (``flow.get_missing_nodes``) applies only when *chained*,
-    for the same reason as in ``_execute_single``: gating a leaf job on it
-    would make one whose node never built vanish silently instead of being
-    recorded as a prep error.
+    Readiness is re-collected every dispatch cycle (``_collect_ready``),
+    because a node's readiness changes as the nodes it reads complete. The
+    check is a set lookup against :class:`_Readiness`, not the disk, and
+    applies only when *chained* — for the same reasons as in
+    ``_execute_single``, including recording jobs left blocked at the end.
 
     A finished job's artifact is never read back here. The parent only
     orchestrates; reading each worker's obj/result to hand to the flow made it
@@ -579,6 +702,8 @@ def _execute_multi(jobs, n_jobs, store, gpu_id_list=None, collectors=None, track
     push_errors = {}  # {(collector, node, outer_idx, inner_idx): outcome}
     router = _TrackerRouter(0, tracker)
     all_conns = [conn for _, conn in workers]
+    readiness = _Readiness(jobs, chained)
+    pending = list(jobs)
 
     def _teardown():
         for _, conn in workers:
@@ -613,16 +738,16 @@ def _execute_multi(jobs, n_jobs, store, gpu_id_list=None, collectors=None, track
         if collectors is not None:
             for c in collectors:
                 if c.connector.match(job.spec):
-                    c.abort_node(job.name)
+                    c.abort_node(job.name, job.outer_idx)
 
     def _collect_ready():
-        in_flight = {(j.outer_idx, j.inner_idx, j.name) for j in busy.values()}
+        nonlocal pending
+        in_flight = {_job_key(j) for j in busy.values()}
+        pending = [job for job in pending
+                   if _job_key(job) not in done and _job_key(job) not in errors]
         gpu_ready, cpu_ready = [], []
-        for job in jobs:
-            key = (job.outer_idx, job.inner_idx, job.name)
-            if key in done or key in errors or key in in_flight:
-                continue
-            if chained and job.flow.get_missing_nodes(job.spec.edges):
+        for job in pending:
+            if _job_key(job) in in_flight or not readiness.ready(job):
                 continue
             (gpu_ready if job.need_gpu else cpu_ready).append(job)
         return gpu_ready, cpu_ready
@@ -641,17 +766,29 @@ def _execute_multi(jobs, n_jobs, store, gpu_id_list=None, collectors=None, track
             if tracker:
                 tracker.error(worker_idx, job.name, job.outer_idx, job.inner_idx, info)
             for c in matched:
-                c.abort_node(job.name)
+                c.abort_node(job.name, job.outer_idx)
             return
 
         _, conn = workers[worker_idx]
+        try:
+            payload = _ForkingPickler.dumps((job.spec, job.outer_idx, job.inner_idx,
+                                             train_data, valid_data, test_data, ext_data))
+        except Exception as e:
+            info = _prep_error_info(job.spec.edges, e)
+            errors[(job.outer_idx, job.inner_idx, job.name)] = info
+            if tracker:
+                tracker.error(worker_idx, job.name, job.outer_idx, job.inner_idx, info)
+            for c in matched:
+                c.abort_node(job.name, job.outer_idx)
+            return
+        del train_data, valid_data, test_data, ext_data
         busy[conn] = job
         try:
-            conn.send((job.spec, job.outer_idx, job.inner_idx,
-                       train_data, valid_data, test_data, ext_data))
+            conn.send_bytes(payload)
         except (EOFError, OSError):
             _worker_died(worker_idx, conn, 'died before its job could be sent')
             return
+        del payload
         (free_gpu if worker_idx < n_gpu else free_cpu).remove(worker_idx)
         if tracker:
             tracker.start(worker_idx, job.name, job.outer_idx, job.inner_idx)
@@ -701,6 +838,7 @@ def _execute_multi(jobs, n_jobs, store, gpu_id_list=None, collectors=None, track
                 if msg_type == 'done':
                     info = data[0]
                     done.add((outer_idx, inner_idx, node_name))
+                    readiness.mark_built(job)
                     del busy[conn]
                     (free_gpu if worker_idx < n_gpu else free_cpu).append(worker_idx)
                     if tracker:
@@ -717,7 +855,7 @@ def _execute_multi(jobs, n_jobs, store, gpu_id_list=None, collectors=None, track
                     if collectors is not None:
                         for c in collectors:
                             if c.connector.match(job.spec):
-                                c.abort_node(node_name)
+                                c.abort_node(node_name, outer_idx)
                     _try_dispatch()
 
                 elif msg_type == 'collect':
@@ -756,6 +894,7 @@ def _execute_multi(jobs, n_jobs, store, gpu_id_list=None, collectors=None, track
                 errors[key] = _worker_lost_info(job.spec.edges, 'no worker left to run it')
                 if tracker:
                     tracker.error(0, job.name, job.outer_idx, job.inner_idx, errors[key])
+        _record_blocked(jobs, done, errors, readiness, tracker)
     finally:
         _teardown()
 
@@ -767,15 +906,22 @@ def _execute_multi(jobs, n_jobs, store, gpu_id_list=None, collectors=None, track
 # ---------------------------------------------------------------------------
 
 def _job_inputs(job, collectors):
-    """``(train, valid, test, ext)`` for *job*, raising like any prep failure."""
+    """``(train, valid, test, ext)`` for *job*, raising like any prep failure.
+
+    The test split is computed only if a matched Collector asks for test
+    output; ext data is resolved through the flow's cache under the
+    Collector's own ``ext_key``.
+    """
     edges = job.spec.edges
     train_data = job.flow.get_train(edges)
     valid_data = job.flow.get_valid(edges)
-    test_data = job.flow.get_test(edges)
+    matched = [(c, c.get_properties()) for c in collectors if c.connector.match(job.spec)]
+    need_test = any(prop.get('need_output_test', False) for _, prop in matched)
+    test_data = job.flow.get_test(edges) if need_test else {}
     ext_data = {}
-    for c in collectors:
-        if c.connector.match(job.spec) and c.get_properties().get('need_process_data', False):
-            ext_data[c.name] = job.flow.get_data(c.get_ext_data(), edges)
+    for c, prop in matched:
+        if prop.get('need_process_data', False):
+            ext_data[c.name] = job.flow.get_ext(edges, c.ext_key, c.get_ext_data())
     return train_data, valid_data, test_data, ext_data
 
 
