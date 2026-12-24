@@ -589,6 +589,93 @@ class TestProjectExpProxy:
         assert not (e.path / '__worker_logs' / 'master.log').exists()
 
 
+class TestPromoteAndTrain:
+    @pytest.fixture
+    def ready(self, project, builder):
+        project.publish_pipeline()
+        project.set_experimenter(
+            'run_a', 'train', sp=ShuffleSplit(n_splits=2, test_size=0.2, random_state=0))
+        project.set_trainer('final', 'train')
+        project.set_trials([_trial('dt1'), _trial('dt2', {'max_depth': 2})])
+        project.build('run_a')
+        project.exp('run_a', ['dt1', 'dt2'])
+        return project
+
+    def test_registers_with_provenance_and_trains_nothing(self, ready):
+        assert ready.promote('final', ['dt1', 'dt2'], 'run_a') == ['dt1', 'dt2']
+        t = ready.trainers['final']
+        assert t.predictor_statuses() == {'dt1': 'init', 'dt2': 'init'}
+        p = t.predictor_defs.get_by_name('dt2')
+        assert (p.src_trial, p.src_experimenter) == ('dt2', 'run_a')
+        assert p.get_spec() == ready.trials.get_by_name('dt2').get_spec()
+
+    def test_promoted_ones_are_what_train_picks_up(self, ready):
+        ready.promote('final', 'dt1', 'run_a')
+        ready.train('final')
+        t = ready.trainers['final']
+        assert t.predictor_statuses() == {'dt1': 'trained'}
+        assert t.to_inferencer() is not None
+
+    def test_promoting_again_keeps_what_was_trained(self, ready):
+        ready.promote('final', 'dt1', 'run_a')
+        ready.train('final')
+        ready.promote('final', ['dt1', 'dt2'], 'run_a')
+        assert ready.trainers['final'].predictor_statuses() == {'dt1': 'trained', 'dt2': 'init'}
+
+    def test_an_unevaluated_trial_is_refused_and_nothing_registers(self, ready):
+        ready.set_trial(_trial('dt3', {'max_depth': 1}))
+        ready.trials.record('dt3', 'run_a', 0, 0, status='built')
+        with pytest.raises(ValueError, match='not evaluated'):
+            ready.promote('final', ['dt1', 'dt3'], 'run_a')
+        assert ready.trainers['final'].predictor_names() == []
+
+    def test_another_version_is_refused(self, ready, builder):
+        builder.set_node('scaler', grp='scale', exist='replace', params={'with_std': False})
+        ready.publish_pipeline(trainers=True)
+        with pytest.raises(ValueError, match='pipeline version 1'):
+            ready.promote('final', 'dt1', 'run_a')
+
+    def test_a_different_trained_definition_is_refused(self, ready):
+        t = ready.trainers['final']
+        t.train([Predictor('dt1', TREE, EDGES, params={'max_depth': 9})])
+        with pytest.raises(ValueError, match='different definition'):
+            ready.promote('final', 'dt1', 'run_a')
+        assert t.predictor_defs.get_by_name('dt1').params == {'max_depth': 9}
+        t.remove_predictor('dt1')
+        assert ready.promote('final', 'dt1', 'run_a') == ['dt1']
+
+    def test_a_retired_name_is_refused(self, ready, builder):
+        ready.promote('final', 'dt1', 'run_a')
+        ready.train('final')
+        builder.set_node('scaler', grp='scale', exist='replace', params={'with_std': False})
+        ready.publish_pipeline(experimenters=False, trainers=True)
+        t = ready.trainers['final']
+        assert t.predictor_status('dt1') == 'retired'
+        t.set_pipeline(ready.load_pipeline(1))
+        with pytest.raises(ValueError, match='retired'):
+            ready.promote('final', 'dt1', 'run_a')
+
+    def test_bad_names(self, ready):
+        with pytest.raises(KeyError, match='nope'):
+            ready.promote('nope', 'dt1', 'run_a')
+        with pytest.raises(KeyError, match='nope'):
+            ready.promote('final', 'dt1', 'nope')
+        with pytest.raises(KeyError, match='nope'):
+            ready.promote('final', 'nope', 'run_a')
+        with pytest.raises(TypeError, match='Trial names'):
+            ready.promote('final', [_trial('dt1')], 'run_a')
+        with pytest.raises(KeyError, match='nope'):
+            ready.train('nope')
+
+    def test_train_os_log_toggle(self, ready):
+        ready.promote('final', 'dt1', 'run_a')
+        master = ready.trainers['final'].path / '__worker_logs' / 'master.log'
+        ready.train('final', os_log=False)
+        assert not master.exists()
+        ready.train('final')
+        assert master.exists()
+
+
 class TestChainTrial:
     """Project.chain_trial — chain() plus registration, in one call."""
 
@@ -1524,11 +1611,58 @@ class TestPendingTrials:
         project.trials.record('dt', 'run_a', 0, 0, status='built')
         assert project.pending_trials() == []
 
+    def _exp(self, project, name='run_a', n_splits=2, sp_v=None):
+        return project.set_experimenter(
+            name, 'train', sp_v=sp_v,
+            sp=ShuffleSplit(n_splits=n_splits, test_size=0.2, random_state=0))
+
     def test_scoped_to_one_run(self, project):
+        self._exp(project, 'run_a', n_splits=1)
+        self._exp(project, 'run_b', n_splits=1)
         project.set_trial(_trial())
         project.trials.record('dt', 'run_a', 0, 0, status='built')
         assert project.pending_trials(experimenter='run_a') == []
         assert project.pending_trials(experimenter='run_b') == ['dt']
+
+    def test_an_interrupted_trial_is_pending(self, project):
+        self._exp(project)
+        project.set_trial(_trial())
+        project.trials.record('dt', 'run_a', 0, 0, status='built')
+        assert project.pending_trials(experimenter='run_a') == ['dt']
+        project.trials.record('dt', 'run_a', 1, 0, status='built')
+        assert project.pending_trials(experimenter='run_a') == []
+
+    def test_a_missing_inner_fold_is_pending(self, project):
+        self._exp(project, n_splits=1,
+                  sp_v=ShuffleSplit(n_splits=2, test_size=0.2, random_state=0))
+        project.set_trial(_trial())
+        project.trials.record('dt', 'run_a', 0, 0, status='built')
+        assert project.pending_trials(experimenter='run_a') == ['dt']
+
+    def test_an_unknown_experimenter_is_refused(self, project):
+        with pytest.raises(KeyError):
+            project.pending_trials(experimenter='nope')
+        with pytest.raises(KeyError):
+            project.mismatched_trials('nope')
+
+    def test_another_version_is_reported_apart(self, project, builder):
+        project.publish_pipeline()
+        e = self._exp(project)
+        project.set_trials([_trial('done'), _trial('old')])
+        e.build()
+        e.exp(['done'])
+        assert project.mismatched_trials('run_a') == []
+
+        builder.set_node('scaler', grp='scale', exist='replace', params={'with_std': False})
+        project.publish_pipeline()
+        project.set_trial(_trial('new'))
+
+        assert project.pending_trials(experimenter='run_a') == ['new']
+        assert project.mismatched_trials('run_a') == ['old']
+        e.build()
+        e.exp(project.pending_trials(experimenter='run_a'))
+        assert project.pending_trials(experimenter='run_a') == []
+        assert project.error_trials('run_a') == []
 
     def test_only_registered_trials_are_considered(self, project):
         """History alone does not make a Trial — a removed definition is not
@@ -1544,6 +1678,120 @@ class TestPendingTrials:
         project.set_trial(_trial())
         e.exp(project.pending_trials(experimenter='run_a'))
         assert project.pending_trials(experimenter='run_a') == []
+
+
+class TestStatus:
+    SP = ShuffleSplit(n_splits=2, test_size=0.2, random_state=0)
+    ACC = {'output_var': None, 'metric_func': {'__callable__': 'test_project.dummy_metric'}}
+
+    def _trials(self, status, name='run_a'):
+        row = status['experimenters'][name]
+        return {k[len('trials_'):]: v for k, v in row.items()
+                if k.startswith('trials_') and v}
+
+    def test_an_empty_project(self, project):
+        assert project.status() == {
+            'pipeline': {'latest': 0, 'unpublished': False},
+            'datasets': {'train': 1}, 'experimenters': {}, 'trainers': {}}
+
+    def test_unpublished_edits_show_without_being_published(self, project, builder):
+        assert project.status()['pipeline'] == {'latest': 0, 'unpublished': True}
+        assert project.status()['pipeline'] == {'latest': 0, 'unpublished': True}
+        project.publish_pipeline()
+        assert project.status()['pipeline'] == {'latest': 1, 'unpublished': False}
+
+    def test_versions_behind_the_latest(self, project, builder, sample_data):
+        project.set_experimenter('run_a', 'train', sp=self.SP)
+        project.set_trainer('final', 'train')
+        project.publish_pipeline(experimenters=False)
+        project.datasets.set('train', sample_data.assign(f1=0.0))
+        status = project.status()
+        for row in (status['experimenters']['run_a'], status['trainers']['final']):
+            assert (row['data'], row['data_version'], row['data_latest']) == ('train', 1, 2)
+            assert (row['pipeline_version'], row['pipeline_latest']) == (0, 1)
+
+    def test_nodes(self, project, builder):
+        builder.set_grp('broken', processor='mock.FlakyPredictor', method='fit',
+                        edges={'X': '{f1}', 'y': '{target}'}, params={'fail_at': 1})
+        builder.set_node('broken_node', grp='broken')
+        project.publish_pipeline()
+        project.set_experimenter('run_a', 'train', sp=self.SP)
+        project.set_trainer('final', 'train')
+        nodes = {'nodes_built': 0, 'nodes_error': 0, 'nodes_pending': 2}
+        status = project.status()
+        assert nodes.items() <= status['experimenters']['run_a'].items()
+        assert nodes.items() <= status['trainers']['final'].items()
+
+        import mock
+        mock.FlakyPredictor.fits = 0
+        project.build('run_a', os_log=False)
+        row = project.status()['experimenters']['run_a']
+        assert (row['nodes_built'], row['nodes_error'], row['nodes_pending']) == (1, 1, 0)
+
+    def test_each_trial_counts_once_and_agrees_with_the_lists(self, project, builder):
+        project.publish_pipeline()
+        project.set_experimenter('run_a', 'train', sp=self.SP)
+        project.set_trials([_trial('old_done'), _trial('old_open')])
+        project.build('run_a', os_log=False)
+        project.exp('run_a', ['old_done'], os_log=False)
+        builder.set_node('scaler', grp='scale', exist='replace', params={'with_std': False})
+        project.publish_pipeline()
+        project.set_trials([_trial(n) for n in ('done', 'bad', 'part', 'fresh')])
+        for name, folds in {'done': ['built', 'built'], 'bad': ['built', 'error'],
+                            'part': ['built']}.items():
+            for outer, status in enumerate(folds):
+                project.trials.record(name, 'run_a', outer, 0, status=status)
+
+        counts = self._trials(project.status())
+        assert counts == {'done': 2, 'error': 1, 'partial': 1, 'not_started': 1, 'mismatched': 1}
+        assert len(project.pending_trials('run_a')) == 3
+        assert project.mismatched_trials('run_a') == ['old_open']
+
+    def test_uncollected_is_what_recollect_fills(self, project, builder):
+        project.publish_pipeline()
+        project.set_experimenter('run_a', 'train', sp=self.SP)
+        project.set_trials([_trial('ran'), _trial('waiting')])
+        project.build('run_a', os_log=False)
+        project.exp('run_a', ['ran'], os_log=False)
+        project.set_collector('run_a', 'acc', 'mllabs.MetricCollector',
+                              'mllabs.Connector', params=self.ACC)
+        assert self._trials(project.status()) == {'done': 1, 'not_started': 1, 'uncollected': 1}
+        project.recollect('run_a', os_log=False)
+        assert self._trials(project.status()) == {'done': 1, 'not_started': 1}
+
+    def test_predictors(self, project, builder):
+        project.publish_pipeline()
+        project.set_experimenter('run_a', 'train', sp=self.SP)
+        project.set_trainer('final', 'train')
+        project.set_trials([_trial('dt1'), _trial('dt2')])
+        project.build('run_a', os_log=False)
+        project.exp('run_a', ['dt1', 'dt2'], os_log=False)
+        project.promote('final', 'dt1', 'run_a')
+        project.train('final', os_log=False)
+        project.promote('final', 'dt2', 'run_a')
+
+        def predictors():
+            row = project.status()['trainers']['final']
+            return {k[len('predictors_'):]: v for k, v in row.items()
+                    if k.startswith('predictors_')}
+
+        assert predictors() == {'trained': 1, 'init': 1, 'error': 0, 'retired': 0}
+        builder.set_node('scaler', grp='scale', exist='replace', params={'with_std': False})
+        project.publish_pipeline(trainers=True)
+        retired = sum(s == 'retired' for s in
+                      project.trainers['final'].predictor_statuses().values())
+        assert retired and predictors()['retired'] == retired
+
+    def test_same_answer_after_reopening_and_plain_data(self, project, builder):
+        import json
+        project.publish_pipeline()
+        project.set_experimenter('run_a', 'train', sp=self.SP)
+        project.set_trainer('final', 'train')
+        project.set_trial(_trial())
+        project.build('run_a', os_log=False)
+        status = project.status()
+        assert Project(project.path).status() == status
+        assert json.loads(json.dumps(status)) == status
 
 
 class TestRemoveTrial:

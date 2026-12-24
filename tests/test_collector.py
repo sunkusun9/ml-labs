@@ -230,47 +230,23 @@ class TestMetricCollector:
         result = mc.get_metrics(nodes='dt1')
         assert len(result) > 0
 
-    def test_get_metrics_agg(self, built_exp):
+    def test_get_metrics_nothing_collected_is_none(self, built_exp):
         mc = built_exp.e.collectors.set_collector(
             'acc', 'mllabs.MetricCollector', 'mllabs._connector.Connector', params={'output_var': None, 'metric_func': {'__callable__': 'test_collector.accuracy_metric'}})
-        _run(built_exp, collectors=[mc.name])
-        mean, std = mc.get_metrics_agg()
-        assert isinstance(mean, pd.DataFrame)
-        assert std is None
+        assert mc.get_metrics() is None
 
-    def test_get_metrics_agg_with_std(self, built_exp):
-        mc = built_exp.e.collectors.set_collector(
-            'acc', 'mllabs.MetricCollector', 'mllabs._connector.Connector', params={'output_var': None, 'metric_func': {'__callable__': 'test_collector.accuracy_metric'}})
-        _run(built_exp, collectors=[mc.name])
-        mean, std = mc.get_metrics_agg(include_std=True)
-        assert isinstance(mean, pd.DataFrame)
-        assert isinstance(std, pd.DataFrame)
-
-    def test_get_metrics_agg_inner_only(self, built_exp_inner):
+    def test_get_metrics_keeps_the_stored_fold_numbers(self, built_exp_inner):
         mc = built_exp_inner.e.collectors.set_collector(
             'acc', 'mllabs.MetricCollector', 'mllabs._connector.Connector', params={'output_var': None, 'metric_func': {'__callable__': 'test_collector.accuracy_metric'}})
-        _run(built_exp_inner, collectors=[mc.name])
-        mean, std = mc.get_metrics_agg(inner_fold=True, outer_fold=False)
-        assert isinstance(mean, pd.DataFrame)
-
-    def test_get_metrics_agg_no_fold(self, built_exp):
-        mc = built_exp.e.collectors.set_collector(
-            'acc', 'mllabs.MetricCollector', 'mllabs._connector.Connector', params={'output_var': None, 'metric_func': {'__callable__': 'test_collector.accuracy_metric'}})
-        _run(built_exp, collectors=[mc.name])
-        result = mc.get_metrics_agg(inner_fold=False, outer_fold=False)
-        assert isinstance(result, pd.DataFrame)
-
-    def test_get_metrics_agg_invalid(self, built_exp):
-        mc = built_exp.e.collectors.set_collector(
-            'acc', 'mllabs.MetricCollector', 'mllabs._connector.Connector', params={'output_var': None, 'metric_func': {'__callable__': 'test_collector.accuracy_metric'}})
-        _run(built_exp, collectors=[mc.name])
-        with pytest.raises(ValueError, match='inner_fold'):
-            mc.get_metrics_agg(inner_fold=False, outer_fold=True)
-
-    def test_get_metrics_agg_nothing_collected_is_none(self, built_exp):
-        mc = built_exp.e.collectors.set_collector(
-            'acc', 'mllabs.MetricCollector', 'mllabs._connector.Connector', params={'output_var': None, 'metric_func': {'__callable__': 'test_collector.accuracy_metric'}})
-        assert mc.get_metrics_agg() is None
+        mc.push('a', 0, 0, {'test': 0.1})
+        mc.push('a', 0, 2, {'test': 0.3})
+        mc.push('b', 1, 1, {'test': 0.5})
+        result = mc.get_metrics()
+        assert list(result.columns.names) == ['outer', 'inner', 'split']
+        assert result.loc['a', (0, 2, 'test')] == 0.3
+        assert (0, 1, 'test') not in result.columns
+        assert pd.isna(result.loc['a', (1, 1, 'test')])
+        assert result.loc['b', (1, 1, 'test')] == 0.5
 
     def test_include_train(self, built_exp):
         mc = built_exp.e.collectors.set_collector(
@@ -926,6 +902,54 @@ class TestOuterFoldIsTheRerunUnit:
         ds = e.collectors.get_collector('stk').get_dataset(e)
         assert len(ds) == int(len(e.data.data) * 0.2) * 2
 
+    def _interrupt_at(self, monkeypatch, n):
+        import mock
+        fit = mock.FlakyPredictor.fit
+
+        def interrupted(self, X, y=None):
+            if mock.FlakyPredictor.fits == n:
+                raise KeyboardInterrupt
+            return fit(self, X, y)
+        monkeypatch.setattr(mock.FlakyPredictor, 'fit', interrupted)
+
+    def test_an_interrupted_rerun_still_owes_its_outer(self, built_exp_inner, monkeypatch):
+        import mock
+        mock.FlakyPredictor.fits = 0
+        first_inner_fails = Trial('flaky', 'mock.FlakyPredictor', EDGES, params={'fail_at': 3})
+        self._stacking(built_exp_inner.e)
+        _run(built_exp_inner, first_inner_fails)
+
+        with monkeypatch.context() as m:
+            self._interrupt_at(m, 7)
+            with pytest.raises(KeyboardInterrupt):
+                self._reopen(built_exp_inner).exp(['flaky'])
+
+        e = self._reopen(built_exp_inner)
+        assert e._pending_folds('flaky') == [(1, 0), (1, 1), (1, 2)]
+        e.exp(['flaky'])
+        assert e._pending_folds('flaky') == []
+        assert len(e.collectors.get_collector('stk').get_dataset(e)) == 40
+
+    def test_an_interrupted_rerun_keeps_errors_not_reached(self, built_exp_inner, flaky, monkeypatch):
+        import mock
+        e = built_exp_inner.e
+        _run(built_exp_inner, flaky, collectors=[])
+        with monkeypatch.context() as m:
+            self._interrupt_at(m, mock.FlakyPredictor.fits)
+            with pytest.raises(KeyboardInterrupt):
+                e.exp(['flaky'])
+        status = e.trial_store.get_status('flaky', e.name)
+        assert status == {(0, 0): 'built', (0, 1): 'built', (0, 2): 'built', (1, 1): 'error'}
+
+    def test_a_rerun_does_not_mix_in_the_failed_pass(self, built_exp_inner):
+        import mock
+        mock.FlakyPredictor.fits = 0
+        first_inner_fails = Trial('flaky', 'mock.FlakyPredictor', EDGES, params={'fail_at': 3})
+        sc = self._stacking(built_exp_inner.e)
+        _run(built_exp_inner, first_inner_fails)
+        _run(built_exp_inner, first_inner_fails)
+        assert not any(sc._buf.get('flaky', {}).values())
+
     def test_model_attr_partial_outer_survives_a_restart(self, built_exp_inner, flaky):
         mac = self._model_attr(built_exp_inner.e)
         _run(built_exp_inner, flaky, collectors=[mac.name])
@@ -1278,6 +1302,18 @@ class TestProcessCollector:
         _run(built_exp, collectors=[pc.name])
         assert pc.has_node('dt')
 
+    @pytest.mark.parametrize('n_jobs', [1, 2])
+    def test_collect_without_target(self, built_exp, ext_data, n_jobs):
+        for name, data in (('labeled', ext_data), ('unlabeled', ext_data.drop(columns='target'))):
+            built_exp.e.collectors.set_collector(
+                name, 'mllabs.ProcessCollector', 'mllabs._connector.Connector',
+                params={'ext_data': _ext(built_exp, data, name)})
+        _run(built_exp, n_jobs=n_jobs)
+        assert built_exp.project.error_trials() == []
+        labeled, unlabeled = (built_exp.e.collectors.get_collector(n).get_output()
+                              for n in ('labeled', 'unlabeled'))
+        pd.testing.assert_frame_equal(labeled, unlabeled)
+
     def test_get_output_shape(self, built_exp, ext_data):
         pc = built_exp.e.collectors.set_collector('proc', 'mllabs.ProcessCollector', 'mllabs._connector.Connector', params={'ext_data': _ext(built_exp, ext_data)})
         _run(built_exp, collectors=[pc.name])
@@ -1526,3 +1562,154 @@ class TestCollectState:
         _run(built_exp, collectors=[])
         self._acc(built_exp.e)
         assert built_exp.project.uncollected_trials() == {'exp_built': {'acc': ['dt']}}
+
+
+class TestRecollect:
+    def _acc(self, e, name='acc', metric=accuracy_metric, exist='skip'):
+        return e.collectors.set_collector(
+            name, 'mllabs.MetricCollector', 'mllabs._connector.Connector', exist=exist,
+            params={'output_var': None,
+                    'metric_func': {'__callable__': f'test_collector.{metric.__name__}'}})
+
+    def _stacking(self, e):
+        return e.collectors.set_collector(
+            'stk', 'mllabs.StackingCollector',
+            {'__ref__': 'mllabs._connector.Connector', '__params__': {'edges': {'y': '{target}'}}},
+            params={'output_var': None})
+
+    def _flaky(self, fail_at=None):
+        import mock
+        mock.FlakyPredictor.fits = 0
+        return Trial('flaky', 'mock.FlakyPredictor', EDGES, params={'fail_at': fail_at})
+
+    def _collect_rows(self, e, name):
+        return e.collectors.hist.get_hist(collector_name=name)
+
+    @pytest.mark.parametrize('n_jobs', [1, 2])
+    def test_fills_a_late_collector_and_leaves_the_rest(self, built_exp_inner, n_jobs):
+        e = built_exp_inner.e
+        acc = self._acc(e)
+        _run(built_exp_inner)
+        self._stacking(e)
+        exp_rows = e.trial_store.get_hist()
+        acc_rows = self._collect_rows(e, 'acc')
+        metric = acc.get_metric('dt')
+
+        built_exp_inner.project.recollect(e.name, n_jobs=n_jobs)
+
+        assert e.uncollected_trials() == {'acc': [], 'stk': []}
+        assert len(e.collectors.get_collector('stk').get_dataset(e)) == 40
+        assert e.trial_store.get_hist() == exp_rows
+        assert self._collect_rows(e, 'acc') == acc_rows
+        pd.testing.assert_series_equal(acc.get_metric('dt'), metric)
+
+    def test_nothing_missing_runs_nothing(self, built_exp):
+        import mock
+        self._acc(built_exp.e)
+        _run(built_exp, self._flaky())
+        fits = mock.FlakyPredictor.fits
+        built_exp.e.recollect()
+        assert mock.FlakyPredictor.fits == fits
+
+    def test_each_gap_runs_with_only_what_it_lacks(self, multi_head_exp):
+        e = multi_head_exp.e
+        self._acc(e)
+        _run(multi_head_exp, multi_head_exp.trial1)
+        _run(multi_head_exp, multi_head_exp.trial2, collectors=[])
+        self._acc(e, 'late')
+        kept = e.collectors.hist.get_hist(collector_name='acc', node_name='dt1')
+
+        e.recollect()
+
+        assert e.uncollected_trials() == {'acc': [], 'late': []}
+        assert e.collectors.hist.get_hist(collector_name='acc', node_name='dt1') == kept
+
+    def test_narrowed_by_name(self, multi_head_exp):
+        e = multi_head_exp.e
+        _run(multi_head_exp, multi_head_exp.trial1, multi_head_exp.trial2, collectors=[])
+        self._acc(e)
+        self._acc(e, 'other')
+        e.recollect(collectors='acc', trials='dt1')
+        assert e.uncollected_trials() == {'acc': ['dt2'], 'other': ['dt1', 'dt2']}
+
+    def test_a_partly_collected_outer_is_run_whole(self, built_exp_inner):
+        import mock
+        e = built_exp_inner.e
+        self._stacking(e)
+        _run(built_exp_inner, self._flaky())
+        e.collectors.hist.record('stk', 'flaky', 1, 1, status='error')
+        mock.FlakyPredictor.fits = 0
+        e.recollect()
+        assert mock.FlakyPredictor.fits == 3
+        assert e.uncollected_trials() == {'stk': []}
+
+    def test_a_failed_refit_keeps_the_trial_built_and_stays_owed(self, built_exp_inner):
+        import mock
+        e = built_exp_inner.e
+        _run(built_exp_inner, self._flaky(fail_at=7), collectors=[])
+        self._stacking(e)
+        exp_rows = e.trial_store.get_hist()
+
+        e.recollect()
+
+        assert e.trial_store.get_hist() == exp_rows
+        rows = e.collect_errors()
+        assert [(r['outer_idx'], r['inner_idx'], r['phase'], r['message']) for r in rows] \
+            == [(0, 1, 'run', 'flaky')]
+        assert e.uncollected_trials() == {'stk': ['flaky']}
+
+        mock.FlakyPredictor.fits = 100
+        e.recollect()
+        assert mock.FlakyPredictor.fits == 103
+        assert e.collect_errors() == []
+        assert len(e.collectors.get_collector('stk').get_dataset(e)) == 40
+
+    def test_an_unfinished_outer_is_left_to_exp(self, built_exp_inner):
+        import mock
+        e = built_exp_inner.e
+        _run(built_exp_inner, self._flaky(fail_at=4), collectors=[])
+        self._stacking(e)
+        mock.FlakyPredictor.fits = 100
+        e.recollect()
+        assert mock.FlakyPredictor.fits == 103
+        e.exp(['flaky'])
+        assert mock.FlakyPredictor.fits == 106
+        assert e.uncollected_trials() == {'stk': []}
+
+    def test_an_empty_result_is_not_retried_until_replaced(self, built_exp):
+        import mock
+        e = built_exp.e
+        self._acc(e)
+        _run(built_exp, self._flaky())
+        for o in range(2):
+            e.collectors.hist.record('acc', 'flaky', o, 0, status='empty')
+        mock.FlakyPredictor.fits = 100
+        e.recollect()
+        assert mock.FlakyPredictor.fits == 100
+        self._acc(e, exist='replace')
+        e.recollect()
+        assert mock.FlakyPredictor.fits == 102
+        assert e.uncollected_trials() == {'acc': []}
+
+    def test_another_version_is_skipped_or_refused(self, built_exp):
+        project, e = built_exp.project, built_exp.e
+        _run(built_exp, collectors=[])
+        self._acc(e)
+        project.pipeline.set_node('scaler', grp='scale', exist='replace',
+                                  params={'with_std': False})
+        project.publish_pipeline()
+        project.build(e.name)
+        e.recollect()
+        assert self._collect_rows(e, 'acc') == []
+        with pytest.raises(ValueError, match='pipeline version 1'):
+            e.recollect(trials=['dt'])
+
+    def test_bad_names(self, built_exp):
+        with pytest.raises(KeyError):
+            built_exp.e.recollect(trials=['nope'])
+        with pytest.raises(KeyError):
+            built_exp.e.recollect(collectors=['nope'])
+        with pytest.raises(TypeError, match='Trial names'):
+            built_exp.e.recollect(trials=[built_exp.trial])
+        with pytest.raises(KeyError):
+            built_exp.project.recollect('nope')

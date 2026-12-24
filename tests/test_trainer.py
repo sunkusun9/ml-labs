@@ -608,6 +608,32 @@ class TestProcess:
         for output in trainer.process(sample_data):
             assert output.get_shape()[0] == len(sample_data)
 
+    def test_process_without_target(self, pipeline, sample_data, sp_v):
+        pipeline.set_grp('enc', processor='sklearn.preprocessing.TargetEncoder',
+                         method='fit_transform', edges={'X': '{f1}', 'y': '{target}'})
+        pipeline.set_node('te', grp='enc')
+        trainer = _make_trainer(pipeline, sample_data, sp_v)
+        trainer.set_pipeline(pipeline.build())
+        trainer.train([_dt(), Predictor('dt_te', DT, {'X': 'scaler:(*) + te:(*)', 'y': '{target}'},
+                                        params={'random_state': 42})])
+
+        labeled = [o.to_array() for o in trainer.process(sample_data)]
+        unlabeled = [o.to_array() for o in trainer.process(sample_data.drop(columns='target'))]
+        assert len(unlabeled) == trainer.get_n_splits()
+        for a, b in zip(labeled, unlabeled):
+            np.testing.assert_array_equal(a, b)
+
+    def test_process_keeps_y_for_an_x_less_node(self, pipeline, sample_data, sp_v):
+        data = sample_data.assign(cat=np.where(sample_data['f1'] > 0, 'a', 'b'))
+        pipeline.set_grp('label', processor='sklearn.preprocessing.LabelEncoder',
+                         method='transform', edges={'y': '{cat}'})
+        pipeline.set_node('le', grp='label')
+        trainer = _make_trainer(pipeline, data, sp_v)
+        trainer.set_pipeline(pipeline.build())
+        trainer.train([Predictor('dt_le', DT, {'X': 'scaler:(*) + le:(*)', 'y': '{target}'})])
+        outputs = list(trainer.process(data.drop(columns='target')))
+        assert len(outputs) == trainer.get_n_splits()
+
     def test_process_after_reload(self, pipeline, sample_data, sp_v):
         """Regression: a reloaded flow has no edges for a Predictor (neither
         the artifact nor this flow's history carries them), so process() used
@@ -705,3 +731,41 @@ class TestSaveLoad:
         assert loaded.get_n_splits() == trainer.get_n_splits()
         loaded.reset_nodes(['scaler'])  # uses the restored pipeline
         assert loaded.get_status('scaler') is None
+
+
+class TestTrainerOsLog:
+    def _chatty(self, pipeline, sample_data, sp_v):
+        pipeline.set_grp('nc', processor='mock.NativeChatterStage',
+                         method='transform', edges={'X': '{f1}'})
+        pipeline.set_node('nc_node', grp='nc')
+        trainer = _make_trainer(pipeline, sample_data, sp_v)
+        trainer.set_pipeline(pipeline.build())
+        return trainer
+
+    def test_single_worker_goes_to_the_master_log(self, pipeline, sample_data, sp_v, capfd):
+        trainer = self._chatty(pipeline, sample_data, sp_v)
+        with trainer.os_log():
+            trainer.train(n_jobs=1)
+        out, err = capfd.readouterr()
+        assert 'NATIVE_STDOUT_XYZ' not in out
+        assert 'NATIVE_STDERR_XYZ' not in err
+        master = trainer.get_worker_logs('master')
+        assert 'NATIVE_STDOUT_XYZ' in master
+        assert 'NATIVE_STDERR_XYZ' in master
+
+    def test_workers_are_captured_without_opening(self, pipeline, sample_data, sp_v, capfd):
+        trainer = self._chatty(pipeline, sample_data, sp_v)
+        trainer.train(n_jobs=2)
+        out, _ = capfd.readouterr()
+        assert 'NATIVE_STDOUT_XYZ' not in out
+        logs = trainer.get_worker_logs()
+        assert 'master' not in logs
+        assert 'NATIVE_STDOUT_XYZ' in '\n'.join(logs.values())
+
+    def test_a_reopened_trainer_can_capture(self, pipeline, sample_data, sp_v):
+        trainer = self._chatty(pipeline, sample_data, sp_v)
+        loaded = Trainer.load_trainer(trainer.path, trainer.datastore)
+        with loaded.os_log():
+            with pytest.raises(RuntimeError, match='already open'):
+                loaded.open_os_log()
+        assert 'master' in loaded.get_worker_logs()

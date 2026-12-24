@@ -165,7 +165,7 @@ Override with a custom output:
 ```python
 from mllabs.nn import BinaryLogitOutput
 
-NNClassifier(output=BinaryLogitOutput(), loss='focal_crossentropy')
+NNClassifier(output=BinaryLogitOutput(), loss='binary_focal_crossentropy')
 ```
 
 ---
@@ -173,13 +173,16 @@ NNClassifier(output=BinaryLogitOutput(), loss='focal_crossentropy')
 ## fit
 
 ```python
-clf.fit(X, y, eval_set=None, callbacks=None)
+clf.fit(X, y, eval_set=None, callbacks=None,
+        sample_weight=None, eval_sample_weight=None)
 ```
 
 | Parameter | Description |
 |-----------|-------------|
 | `eval_set` | `[(X_val, y_val)]` — explicit validation set; overrides `validation_fraction` |
 | `callbacks` | Additional Keras callbacks for this call (e.g., progress monitors from `NNAdapter`) |
+| `sample_weight` | Per-row training weights |
+| `eval_sample_weight` | Per-row weights for `eval_set` |
 
 `callbacks` is merged with the constructor's `callbacks`. Early stopping is appended automatically when validation data is available.
 
@@ -201,6 +204,7 @@ clf.predict(X)          # class labels
 clf.predict_proba(X)    # shape (n, n_classes)
 
 # NNRegressor
+reg = NNRegressor(epochs=5).fit(X, y)
 reg.predict(X)          # shape (n,)
 ```
 

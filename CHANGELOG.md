@@ -5,6 +5,59 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+`Project` covers the stretch between running Trials and training the chosen
+one: reading results, finding and filling gaps, promotion and status (#156).
+
+### Added
+
+- `project.analysis.metric(experimenter, collector)` — a read-only
+  `MetricAnalyzer` over a `MetricCollector`'s stored results: `folds()`,
+  `summary()` and `leaderboard()`. The leaderboard joins scores with each
+  Trial's definition and data version, and ranks Trials with missing folds
+  last whatever the sort order. `MetricAnalyzer` also works on an
+  Experimenter opened without a Project
+- `Project.promote(trainer, trials, experimenter)` registers evaluated Trials
+  as Predictors, by name and with their source recorded. Every name is checked
+  before any is written; it trains nothing
+- `Project.train(trainer, ...)`, matching the `build`/`exp` proxies, including
+  `os_log=True`
+- `Experimenter.recollect()`/`Project.recollect(experimenter, ...)` re-fit
+  finished Trials to fill in missing or failed collection only, leaving
+  `experiment_hist` and what other Collectors gathered alone
+- `Project.status()` — versions held against the latest, and node, Trial and
+  Predictor counts per Experimenter and Trainer, as plain dicts
+- `Project.mismatched_trials(experimenter)` lists unfinished Trials defined
+  against another pipeline version
+- `Trainer` gains `open_os_log`/`close_os_log`/`os_log`/`get_worker_logs`,
+  shared with `Experimenter`
+
+### Changed
+
+- `Project.pending_trials(experimenter)` returns exactly what `exp()` would
+  run: Trials interrupted partway are included, and ones defined against
+  another pipeline version are not
+- `MetricCollector.get_metrics` columns are `(outer, inner, split)`, numbered
+  by the stored folds, so a missing fold stays visibly missing
+
+### Removed
+
+- `MetricCollector.get_metrics_agg` — use
+  `project.analysis.metric(experimenter, collector).summary()` or
+  `.leaderboard()`
+
+### Fixed
+
+- `exp()` clears an outer fold before re-running it, so a re-run interrupted
+  partway no longer reads as complete or mixes old inner results with new ones
+- `Trainer.process` and `ProcessCollector` no longer need the target columns
+  in the data they predict on; `ProcessCollector` used to fail the Trial itself
+- `Inferencer` resolves the input of a node that takes only `y` (e.g.
+  `LabelEncoder`) instead of raising `KeyError`
+- README and docs examples run as written, and descriptions of the adapter
+  interface, GPU settings and Collector registration match the code
+
 ## [0.11.0] - 2026-12-24
 
 Data gets the version control a Pipeline already had (#151). Datasets live in

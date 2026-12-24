@@ -22,8 +22,10 @@ No splitter means one fold over the whole dataset — the usual choice for a fin
 Like an Experimenter, a Trainer owns its directory and reopens from it:
 
 ```python
+from mllabs import Trainer
+
 t = project.trainers['final']
-t = Trainer.load_trainer('trainers/final', project.datasets)   # no Project needed — just a DataStore
+t = Trainer.load_trainer(project.trainer_path('final'), project.datasets)   # a path and a DataStore
 ```
 
 Reopening replays the **stored split indices** rather than recomputing them, so the folds are exactly the ones that were trained — which also lets a Trainer with no splitter reopen at all.
@@ -42,7 +44,22 @@ t.rebind_data()
 
 ## Predictors
 
-A `Predictor` has the same execution definition as a Trial. What it adds is provenance:
+Inside a project, promote evaluated Trials by name and train them:
+
+```python
+project.promote('final', ['lgb1', 'xgb1'], experimenter='cv5')   # registers, returns the names
+project.train('final', n_jobs=2)                                 # trains whatever is unfinished
+```
+
+`promote` trains nothing. It checks every name first and registers none of them if one is refused:
+
+- the Trial has folds not built on that Experimenter, so naming it as the source would be untrue
+- the Trainer has adopted another pipeline version
+- the Trainer already holds a retired Predictor of that name, or one trained from a different definition — clear it with `t.remove_predictor(name)`
+
+Promoting the same definition again keeps what was trained. `project.train` captures native library output to `trainers/{name}/__worker_logs/`; pass `os_log=False` to leave it on the console.
+
+Without a project, build the Predictor yourself. It has the same execution definition as a Trial; what it adds is provenance:
 
 ```python
 from mllabs import Predictor
@@ -70,16 +87,19 @@ pred = Predictor('lgb_final', 'lightgbm.LGBMClassifier',
 ## Training
 
 ```python
-t.train([pred], n_jobs=2, gpu_id_list=[0], logger=logger)
+t.train([pred], n_jobs=2, logger=logger)
 ```
+
+`gpu_id_list=[0]` hands out GPUs — see [GPU Settings](adapters.md#gpu-settings).
 
 `train()` runs the Pipeline nodes those Predictors read — in topological order — and then the Predictors themselves. Only what is not already built on disk runs, so calling it again after adding a Predictor trains just that one.
 
 Registration is an **upsert**, so a second call is additive: previously trained Predictors keep their definitions and their artifacts.
 
 ```python
-t.train([pred_a])
-t.train([pred_b])          # pred_a stays trained and registered
+other = Predictor.from_trial(project.trials.get_by_name('xgb1'), experimenter=e.name)
+
+t.train([other])           # pred stays trained and registered
 t.train()                  # resume whatever is registered
 ```
 
@@ -144,6 +164,8 @@ for split_output in t.process(test_df, v='1:'):   # drop the first output column
 
 `v` is a [DSL string](edges-dsl.md) filtering the Predictor output columns. With several Predictors, their outputs are concatenated column-wise.
 
+Only `X` is read, so the data needs no target columns.
+
 ## Exporting an Inferencer
 
 ```python
@@ -170,7 +192,7 @@ Downstream nodes go with it, and so does any Predictor reading one of them. The 
 **Retiring** is what a version switch does:
 
 ```python
-t.set_pipeline(project.load_pipeline(3))
+t.set_pipeline(project.load_pipeline())     # the latest
 ```
 
 Here the definitions really did change. A Predictor whose inputs are gone cannot be trained back to the model it held, so it is retired rather than reset: terminal, skipped by `train()`, and refused if you name it explicitly. Wanting the same specification again means registering it under another name, against the version that can serve it.
@@ -178,6 +200,8 @@ Here the definitions really did change. A Predictor whose inputs are gone cannot
 Ask before you commit to it:
 
 ```python
+candidate = project.pipeline.draft()
+
 t.stale_nodes(candidate)            # nodes that would be reset
 t.retiring_predictors(candidate)    # Predictors that would end
 ```
@@ -197,19 +221,22 @@ t.purge_retired()                   # every retired one; returns the names
 
 A sampler resamples the training data before each `fit()` — for class imbalance, typically. Set it as the `mllab_sampler` param, which `_node_processor` strips before the remaining params reach the estimator.
 
-Because node params reject live objects, give it as a reference spec:
+Because params reject live objects, give it as a reference spec — on a Predictor, a Trial or a node alike:
 
 ```python
-p.set_node('lgb_smote', grp='model', params={
-    'n_estimators': 300,
-    'mllab_sampler': {
-        '__ref__': 'mllabs.sampler.ImbLearnSampler',
-        '__params__': {
-            'sampler': {'__ref__': 'imblearn.over_sampling.SMOTE',
-                        '__params__': {'random_state': 42}},
-        },
-    },
-})
+Predictor('lgb_smote', 'lightgbm.LGBMClassifier',
+          edges={'X': 'scale:(*)', 'y': '{target}'},
+          method='predict_proba',
+          params={
+              'n_estimators': 300,
+              'mllab_sampler': {
+                  '__ref__': 'mllabs.sampler.ImbLearnSampler',
+                  '__params__': {
+                      'sampler': {'__ref__': 'imblearn.over_sampling.SMOTE',
+                                  '__params__': {'random_state': 42}},
+                  },
+              },
+          })
 ```
 
 Nested `__ref__` specs resolve recursively, and none of it is instantiated until the processor is constructed.

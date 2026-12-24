@@ -32,8 +32,9 @@ class CollectHist:
     here needs an ``experimenter`` column, the same way ``node_hist`` needs no
     ``run_name``.
 
-    It is a log, not a gate: nothing is skipped on the strength of a row here.
-    What it does make visible is a fold recorded 'built' before a Collector
+    To ``exp()`` it is a log, not a gate: nothing is skipped on the strength of
+    a row here. Only ``recollect()`` reads it to decide what to run. What it
+    does make visible is a fold recorded 'built' before a Collector
     was attached — that fold is skipped without dispatch, so it collects
     nothing, and the absence of a row is the only trace of it.
     """
@@ -106,10 +107,11 @@ class CollectHist:
     def get_errors(self, collector_name=None):
         return self.get_hist(collector_name=collector_name, status='error')
 
-    def remove_hist(self, collector_name=None, node_name=None):
+    def remove_hist(self, collector_name=None, node_name=None, outer_idx=None):
         where, params = [], []
         for column, value in (('collector_name', collector_name),
-                              ('node_name', node_name)):
+                              ('node_name', node_name),
+                              ('outer_idx', outer_idx)):
             if value is not None:
                 where.append(f"{column} = ?")
                 params.append(value)

@@ -1,3 +1,6 @@
+from ._common import error_payload
+
+
 class ExecuteTracker:
     def __init__(self, total, n_workers=1):
         self.total = total
@@ -219,6 +222,25 @@ class TrialHistTracker(ExecuteTracker):
 
     def close(self):
         self._tracker.close()
+
+
+class RecollectTracker(TrialHistTracker):
+    def __init__(self, tracker, collectors, pipeline_version, collect_hist, data_version=None):
+        super().__init__(tracker, None, None, pipeline_version,
+                         collect_hist=collect_hist, data_version=data_version)
+        self._collectors = list(collectors)
+
+    def _record(self, node_name, outer_idx, inner_idx, status, info=None):
+        if status != 'error':
+            return
+        self._collect_hist.record_all([
+            dict(collector_name=name, node_name=node_name,
+                 outer_idx=outer_idx, inner_idx=inner_idx,
+                 pipeline_version=self._pipeline_version,
+                 data_version=self._data_version,
+                 status='error', info={'phase': 'run', **error_payload(info)})
+            for name in self._collectors
+        ])
 
 
 class NodeInfoTracker(ExecuteTracker):

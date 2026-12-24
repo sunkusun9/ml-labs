@@ -9,6 +9,7 @@ from ._trainer_store import TrainerStore
 from ._trial import Trial
 from ._edge_dsl import parse, eval_expr, referenced_nodes
 from ._logger import resolve_logger
+from ._os_log import OsLogMixin
 from ._pipeline import Pipeline, data_edges_stale, split_inputs_changed
 from ._serialize import _obj_to_ref, serialize_value
 from ._common import (resolve_common_status, require_built_pipeline,
@@ -43,7 +44,7 @@ class TrainFold:
         return None
 
 
-class Trainer:
+class Trainer(OsLogMixin):
     """Runs cross-validation training on a subset of Pipeline nodes.
 
     No ``Project`` dependency, and nothing to inject but a ``datastore`` and a
@@ -427,6 +428,10 @@ class Trainer:
     def _has_pending(self, name):
         """Whether any split of *name* still needs training."""
         return any(self.predictor_store.status(name, i, 0) != 'built'
+                   for i in range(len(self.train_folds)))
+
+    def _has_built(self, name):
+        return any(self.predictor_store.status(name, i, 0) == 'built'
                    for i in range(len(self.train_folds)))
 
     def _nodes_for(self, predictors):

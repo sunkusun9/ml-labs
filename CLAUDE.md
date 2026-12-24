@@ -29,6 +29,7 @@ Project(path, cache_maxsize)         경로·데이터·캐시 소유 + 관리 �
   ├─ datasets ──DataStore──►          이름별 버전 데이터셋 (data/). Experimenter/Trainer/Collector가 이름+버전으로 바인딩
   ├─ pipeline ──build()──► Pipeline 프로젝트당 하나. 빌더가 워킹카피, build가 publish
   │              draft()──► Pipeline 같은 스냅샷, 등록 안 함 (채택 불가)
+  ├─ analysis ──metric(exp, col)──► MetricAnalyzer  수집된 결과를 읽어 요약·비교 (저장 없음)
   ├─ TrialStore                     Trial 정의 + 실행 이력 (프로젝트 전역 — 결과 비교가 목적)
   ├─ ProjectStore                   이름 목록만 (experimenters / trainers)
   ├─ experimenters{name: Experimenter}   CV 실험 (exp/{name}/) — Trial을 평가
@@ -248,12 +249,22 @@ PipelineBuilder  — 가변. grps 계층, SQLite(pipeline.db), set_grp/set_node
 - **`make_trials(name, generator, pipeline_version=None)`**: `generator.combos()`(예: `GridTrials`/`ListTrials`)가 내놓은 각 combo에 `self.trials.next_name(name)`으로 이름을 채번해 `Trial`을 만들고 `self.set_trials(...)`로 등록까지 한 호출로. `pipeline_version`은 배치 전체에 동일 적용(안 주면 combo마다 `set_trial`이 최신 published로 채움). `chain_trial`과 같은 자리 — "채번 + 구성 + 등록"을 한데 묶어서, 스윕을 키워도 이미 등록된 이름은 절대 안 건드린다(매 호출이 항상 새 이름만 만들어내므로)
 - **`chain_trial(src_name, name=None, pipeline_version=None, **overrides)`**: 등록된 Trial 하나에서 파생시켜 바로 등록. `self.trials.get_by_name(src_name)`으로 원본을 찾고(없으면 `KeyError`), `name`이 없으면 `self.trials.next_name(src_name)`으로 채운 뒤 `Trial.chain(...)` → `self.set_trial(...)`로 넘긴다 — freeze gate와 버전 스탬핑이 여느 저작과 똑같이 적용됨. 이름 충돌을 막는 별도 로직은 없다: `next_name`이 이미 등록된 걸 피해가지 않고, `set_trial`의 freeze gate가 유일한 안전망(성공 이력 없는 이름끼리 겹치면 조용히 덮어써진다 — 손으로 지은 이름이 겹칠 때와 같은 리스크)
 - **`error_trials(experimenter=None)`**: Trial 실행 실패를 fold당 dict 하나로 — `trial_name`/`experimenter`/`outer_idx`/`inner_idx`/`pipeline_version`/`data_version` + 평탄화된 `type`/`message`/`traceback`. `Experimenter.error_nodes`의 Trial판이고 **여기 있는 이유는 이력의 주인이 여기라서**(노드 이력은 Experimenter, Trial 이력은 프로젝트). 깨끗하면 `[]`
-- **`pending_trials(experimenter=None)`**: 등록된 Trial 중 **에러났거나 이력이 아예 없는** 이름 목록. 둘 다 "아직 돌려야 할 것"이라 한 목록으로 낸다 — 손으로 쓰면 후자만 잡아서 실패한 게 조용히 빠진다(#130이 노트북에서 지목한 실제 버그)
-  - **일부러 거칠다**: fold 일부만 돌다 끊긴 건 안 잡는다 — 그걸 판정하려면 fold 그리드와 대조해야 하는데 이 store는 그걸 모른다. 반환된 이름을 그냥 돌려도 안전하다(`exp()`가 끝난 fold를 건너뜀)
+- **`status()`**: 프로젝트 현황을 순수 dict로 — `pipeline`(`latest`/`unpublished`), `datasets`(이름별 최신 버전), `experimenters`/`trainers`(이름별 평평한 dict라 `pd.DataFrame(...).T`로 바로 표가 됨). 각 행은 바인딩된 버전과 최신 버전, 노드·Trial·Predictor **개수만** 담는다 — 이름은 아래 목록 메소드들의 몫
+  - 조회만 한다: `unpublished`는 `draft()`와 최신 published를 `_same_definition`으로 비교. 단 fold 그리드가 필요해서 모든 Experimenter/Trainer를 연다
+  - Trial은 `done`/`error`/`partial`/`not_started`/`mismatched` 중 정확히 하나. `error + partial + not_started` = `pending_trials(name)`, `mismatched` = `mismatched_trials(name)` — 판정이 `_pending_folds` 하나라 갈라질 수 없다
+  - `trials_uncollected`는 이와 별개로 `recollect()`가 채울 Trial 수(`_collect_gaps`, 버전이 맞는 것만)
+  - Trainer의 노드 수는 `train()`이 만들 노드 기준(`retired` Predictor는 제외)
+- **`pending_trials(experimenter=None)`**: 아직 돌려야 할 등록된 Trial 이름 목록
+  - **이름을 주면 그 Experimenter의 `exp()`가 실제로 돌릴 것과 정확히 같다** — 에러·미실행·중단을 다 잡고, 채택 버전과 다른 Trial은 `exp()`가 거부하므로 뺀다. fold 판정은 `Experimenter._pending_folds(trial_name)` 하나를 `_make_jobs`와 공유해서 둘이 갈라질 수 없다. 관리하지 않는 이름은 `KeyError`
+  - **`None`이면 어디선가 에러났거나 이력이 아예 없는 것만** — Trial이 모든 Experimenter에서 돌아야 하는 건 아니라서 대조할 fold 그리드도 채택 버전도 하나로 정해지지 않는다
+- **`mismatched_trials(experimenter)`**: 안 끝났는데 채택 버전과 달라서 `pending_trials`에서 빠진 이름 목록. 말없이 빼면 publish 뒤에 남은 작업이 없는 것처럼 보이므로 따로 낸다. 전 fold가 built면 버전이 달라도 안 나온다(돌릴 게 없음)
 - **`set_collector(experimenter, name, collector, connector, path=None, params=None, exist='skip')`**: 지정한 Experimenter의 `collectors`(`Collectors.set_collector`)에 그대로 위임하는 얇은 대행 메소드. **소유가 아니다** — Project는 여전히 Collector 레지스트리를 안 갖는다(#136, "Project owns no collector registry" 그대로 유지). `project.experimenters[experimenter].collectors.set_collector(...)`를 손으로 안 써도 되게 해주는 편의일 뿐, `chain_trial`이 `self.trials`를 대신 만져주는 것과 같은 자리
 - **`get_collector(experimenter, name)` / `get_collect_hist(experimenter, collector_name=, node_name=, status=, pipeline_version=, data_version=)` / `build(experimenter, ..., os_log=True)` / `exp(experimenter, trials, ..., os_log=True)`**: 같은 자리의 대행 메소드 셋 — 각각 `Experimenter.collectors.get_collector`/`Experimenter.collectors.hist.get_hist`/`Experimenter.build`/`Experimenter.exp`에 인자 그대로 위임. `set_collector`처럼 소유권은 없고 `project.experimenters[experimenter].X(...)`(`get_collect_hist`는 3단: `.collectors.hist.get_hist(...)`)의 반복 접근을 줄여주는 편의일 뿐이라, Experimenter를 여러 개 관리할 때 이름 하나로 조회/빌드/실행을 바로 걸 수 있다. 게이트를 추가하는 게 아니므로 `Experimenter.exp`/`build`가 이미 언제나 호출 가능하다는 성질(상태 게이트 없음)은 그대로 유지
   - **`get_collect_hist`는 `collect_errors`와 다르다** — `collect_errors`는 여러 Experimenter를 팬아웃해 `experimenter` 키를 붙여 합치지만(`status='error'`로 고정), `get_collect_hist`는 이름 하나로 좁혀 `CollectHist.get_hist`가 내놓는 걸 그대로 돌려준다(필터 전부 그대로 통과, `status` 고정 없음). 여러 Experimenter를 가로지르는 질문이 아니라 하나의 이력을 있는 그대로 보고 싶을 때 씀
-  - **`os_log`는 `build`/`exp`에만 있다** (`get_collector`엔 없음) — 실제로 native 라이브러리(TensorFlow/LightGBM/CatBoost/cuDNN 등)가 fd 1/2에 직접 뭔가를 쓸 수 있는 자리는 이 둘뿐이라서. 기본 `True`: `with e.os_log(): e.build(...)`/`e.exp(...)`로 감싸 그 잡음을 콘솔 대신 `{exp_path}/__worker_logs/`로 보낸다. `False`를 주면 감싸지 않고 예전처럼 직접 호출 — 호출자가 이미 `with e.os_log():` 블록 안에서 여러 호출을 묶어 쓰는 경우(`open_os_log`는 이미 열려 있으면 `RuntimeError`) 이 자리에서 쓸 옵션. 대행이 게이트를 만드는 게 아니라 `open_os_log`가 이미 갖고 있던 제약을 그대로 물려받는 것뿐
+  - **`os_log`는 `build`/`exp`/`train`에만 있다** (`get_collector`엔 없음) — 실제로 native 라이브러리(TensorFlow/LightGBM/CatBoost/cuDNN 등)가 fd 1/2에 직접 뭔가를 쓸 수 있는 자리는 이 셋뿐이라서. 기본 `True`: `with e.os_log(): e.build(...)`/`e.exp(...)`로 감싸 그 잡음을 콘솔 대신 `{exp_path}/__worker_logs/`로 보낸다. `False`를 주면 감싸지 않고 예전처럼 직접 호출 — 호출자가 이미 `with e.os_log():` 블록 안에서 여러 호출을 묶어 쓰는 경우(`open_os_log`는 이미 열려 있으면 `RuntimeError`) 이 자리에서 쓸 옵션. 대행이 게이트를 만드는 게 아니라 `open_os_log`가 이미 갖고 있던 제약을 그대로 물려받는 것뿐
+- **`promote(trainer, trials, experimenter)`**: 평가가 끝난 Trial을 이름으로 받아 `Predictor.from_trial`로 승격하고 그 Trainer의 `predictor_defs`에 **등록만** 한다(학습 안 함 — `train()`이 등록된 것 중 남은 걸 집어간다). 반환은 승격된 이름. **전부 검사한 뒤에 쓴다**
+  - 거부: 그 Experimenter에 안 끝난 fold가 있음(`_pending_folds` — 출처가 거짓이 됨) / Trainer 채택 버전과 다름(자동 채택은 기존 Predictor를 폐기할 수 있어 안 함) / 같은 이름이 `retired`이거나 다른 정의로 이미 built(정의만 덮이고 재학습은 스킵돼 저장된 정의와 모델이 어긋남). 같은 정의의 재승격은 학습된 것을 그대로 둔다
+- **`train(trainer, predictors=None, n_jobs=1, gpu_id_list=None, logger=None, os_log=True)`**: `Trainer.train` 대행 — `build`/`exp`와 같은 자리
 - **`collect_errors(experimenter=None, collectors=None)`**: 수집 실패를 fold당 dict 하나로. 세 번째 에러 읽기이고(노드는 `Experimenter.error_nodes`, Trial은 위 `error_trials`), **유일하게 Experimenter를 거쳐야 읽는다** — Collector 이력은 레지스트리 소유고 레지스트리는 Experimenter별이라, 자기 store가 없어 `Experimenter.collect_errors`에 묻는다
   - 팬아웃하면서 **`experimenter` 키를 얹는다** — `collect_hist`엔 그 컬럼이 일부러 없고(어느 것이냐는 db가 어디 있느냐로 답한다), 여러 레지스트리를 가로지를 때만 필요해지는 값이라
 - **`stale_nodes(pipeline=None, experimenter=None, trainer=None)`**: 그 정의를 채택하면 어느 노드의 아티팩트가 날아가는지를 **채택 전에** 본다 → `{'experimenters': {name: [노드...]}, 'trainers': {name: [노드...]}}`. `Experimenter.stale_nodes`/`Trainer.stale_nodes` 위임
@@ -325,6 +336,12 @@ trial_seq(id)  -- 오토인크리먼트뿐, next_name()의 전역 카운터
   - **`'built'`인 fold만 본다**: 안 돌아간 Trial은 수집 문제가 아니라 `Project.pending_trials`의 몫이고, 그걸 섞으면 `remove_trial_result`가 멀쩡한 이력을 지운다
   - **행의 부재 / `'error'` / `'empty'`가 전부 같은 쪽**이다 — 셋 다 남은 게 없다는 뜻. 손으로 쓰면 부재만 잡혀서 실패가 조용히 빠진다(#130이 지목한 cell 51의 실제 버그)
   - fold 하나라도 빠지면 보고한다 — `StackingCollector`처럼 outer 전체가 한 번에 차야 저장되는 Collector가 있어서 부분 수집도 실패다
+- **`recollect(collectors=None, trials=None, n_jobs=1, gpu_id_list=None, logger=None)`**: 끝난 fold에서 빠진 수집만 채운다(`Project.recollect(experimenter, ..., os_log=True)`가 대행). 모델이 없으니 재학습은 하지만 **`experiment_hist`는 안 건드린다**
+  - 대상은 `_collect_gaps`가 `collect_hist`로 고른다 — 행이 없거나 `'error'`인 inner가 있는 outer를 통째로. `'empty'`는 같은 설정이면 또 비므로 제외(그래서 `uncollected_trials`보다 좁다, `exist='replace'`가 이력을 지우면 다시 대상). 안 끝난 outer(`_pending_folds`)는 `exp()`의 몫
+  - **빠진 Collector 조합별로 묶어 따로 실행한다** — job에 이미 수집한 Collector를 붙이면 다시 학습한 모델의 결과로 덮어쓴다
+  - 시작 전에 대상 outer의 버퍼(`abort_node`)와 `collect_hist` 행을 비운다 — 도중에 끊겨도 옛 `'collected'` 행 때문에 다 찬 것처럼 보이지 않게
+  - 재학습 실패는 `RecollectTracker`가 붙였던 Collector들의 `'error'` 행(`phase='run'`)으로 남긴다 → 다음 호출이 다시 시도
+  - 버전이 다른 Trial은 이름을 지정했으면 `ValueError`, 아니면 로그만 남기고 건너뜀
 - **`remove_trial_result(name)`**: 이 Experimenter가 가진 Trial *결과*를 지운다 — `self.collectors.remove_results(name)`(수집 데이터 + `CollectHist` 행) + 이 Experimenter의 `experiment_hist` 행 → **다음 `exp()`가 그 Trial을 다시 돌린다**(fold 스킵의 유일한 근거가 이력이므로). 다른 Experimenter의 기록도, 정의(프로젝트 소유)도 안 건드림. `trial_store`가 없으면 이력 절반은 건너뜀
 - **pipeline을 쓰는 것들** (미채택이면 빈 Pipeline이라 에러가 아니라 무동작):
   - `build(nodes=None, rebuild=False, n_jobs=1, gpu_id_list=None, logger=None)` — 노드 빌드
@@ -338,6 +355,7 @@ trial_seq(id)  -- 오토인크리먼트뿐, next_name()의 전역 카운터
       - **단, job이 생길 자리에서만 따진다** — fold 상태를 먼저 보고 남은 게 없으면 버전 대조 없이 넘어간다. 쓸 결과가 없으면 잘못 쌓일 것도 없고, "같은 이름을 다시 넘기면 이어진다"가 완료된 라운드에 대해서도 참이어야 한다(안 그러면 노트북을 위에서부터 다시 돌리는 게 에러가 된다). 일부 fold만 남았으면 그대로 거부 — 거기가 정확히 새 결과가 옛 결과 옆에 붙는 자리다
     - **`_make_jobs(trials)`가 fold 조합을 만든다** — 이름마다 `(outer_idx, inner_idx)` 전 조합을 돌며 `Job(name, spec, outer_idx, inner_idx, flow, need_gpu)` 생성. skip 판정은 `trial_store.get_status(name, self.name)`의 fold별 status로만 하므로, **같은 이름을 다시 넘기면 중단된 실행이 이어진다**(반복이 아니라). 정의 조회·spec·GPU 판정은 fold당이 아니라 이름당 1회
       - **재실행 단위는 outer fold다** — outer 하나에 `'built'`가 아닌 inner가 하나라도 있으면 그 outer의 inner를 전부 다시 돈다. inner를 모아 집계하는 Collector(Stacking/ModelAttr/Process)는 outer가 찰 때까지 inner를 메모리에 들고 있어서, 끝난 inner가 `'built'`로 스킵되면 그 outer는 영영 안 찬다(실패 후 재실행, 다른 세션에서 이어 돌리기 둘 다). 판정은 이력만 보고 하고 실패 시점엔 아무것도 안 지운다 — 멀티워커에서 늦게 끝난 형제 fold가 `'built'`를 다시 쓰는 경합이 없다. 다시 수집돼도 덮어쓰기라 중복이 없다. 대가는 실패한 outer의 나머지 inner 재실행뿐
+      - **다시 돌 outer는 시작 전에 비운다**(`_reopen_outers`) — 그 outer의 `'built'` 행과 Collector 버퍼. 안 비우면 재실행이 도중에 끊겼을 때 옛 `'built'` 행과 새 행이 합쳐져 다 끝난 outer로 보이고, 버퍼에 남은 옛 inner가 새 inner와 섞여 저장된다. `'error'` 행은 남긴다 — 어차피 미완성으로 판정되고, 아직 다시 안 돈 실패의 기록이라서
     - `TrialHistTracker`가 fold별 done/error를 이력에 기록(등록은 안 함)
   - `n_jobs`는 실제 작업 수로 상한 처리 (`min(n_jobs, len(jobs))`) — 유휴 워커/progress bar 방지
   - `get_node_info()`: 노드 요약 Markdown
@@ -346,7 +364,8 @@ trial_seq(id)  -- 오토인크리먼트뿐, next_name()의 전역 카운터
   - **넷 다 Pipeline 노드 전용.** Trial은 디스크에 아무것도 안 남기므로 `get_status`는 몇 번을 돌렸든 `None`, `reset_nodes`는 지울 게 없고, `get_objs`는 `FileNotFoundError`. Trial 쪽 대응물은 `trial_store.get_status(name, exp.name)` / `Project.error_trials(experimenter=)` / `remove_trial_result(name)` / (모델 대신) Collector가 모은 결과
   - **에러 보고가 갈리는 기준은 이력의 주인이다** — 노드 이력은 Experimenter의 `node_hist`, Trial 이력은 프로젝트의 `experiment_hist`. 예전엔 한 메소드가 둘을 합쳐 내놨는데 노드인지 Trial인지 구분이 안 됐다
   - **셋 다 문자열이 아니라 dict 리스트를 낸다**(`error_nodes`/`error_trials`/`collect_errors`) — 사람이 볼 땐 호출부가 `pd.DataFrame(...)`으로 감싸고, 코드가 먹을 땐 파싱이 없다. 그래서 `show_` 접두사도 없다. 에러 페이로드를 파내는 건 `_common.error_payload`가 공유(노드·Trial은 `info['error']` 아래, 수집은 최상위 + `phase`라 병합)
-- **OS log capture** (`open_os_log`/`close_os_log`/`os_log`):
+- **OS log capture** (`open_os_log`/`close_os_log`/`os_log`/`get_worker_logs`): `OsLogMixin`(`_os_log.py`) — Trainer와 공용. 쓰는 건 `self.path`와 `self._os_log_state`(클래스 속성 기본값 `None`)뿐이다
+  - **워커 로그 조건은 둘이 다르다** — Experimenter는 capture가 open일 때만, Trainer는 `n_jobs>1`이면 항상 워커 로그를 파일로 보낸다
   - `open_os_log(log_path=None)`: 이 프로세스의 OS-level stdout/stderr(fd 1/2)를 `{path}/__worker_logs/master.log`(기본값)로 dup2 리다이렉트 — `self._os_log_state`에 원본 fd/`sys.stdout`·`stderr` 백업 보관. 이미 open이면 에러
   - `close_os_log()`: 리다이렉트 원복. open 안 된 상태에서 호출하면 no-op
   - `os_log(log_path=None)`: 위 둘을 감싼 컨텍스트 매니저 — `with e.os_log(): e.build(n_jobs=1); e.exp(n_jobs=4)`
@@ -406,6 +425,7 @@ columns(name, version, col, pos, dtype, since)                  PK(name, version
   - `_fold_edges(name)`: `edges`는 두 pkl 어디에도 없어서 `store.get_fold_info(...)`(fold당 쿼리 1회, 아티팩트 안 건드림)에서 온다. **미스면 재조회** — 빌드 전에 이미 fold 스냅샷을 읽어둔 flow가 있고, 빌드는 flow에 아무것도 안 건네므로 옛 스냅샷으로 답하면 안 된다
   - 여기 올라오는 건 Pipeline 노드뿐이다 — Trial은 애초에 아무것도 안 남기고 Trainer의 Predictor는 자기 store에 있어서, 둘 다 이 store에 아티팩트를 두지 않는다(학습된 모델이 메모리로 딸려 들어오지 않음). 다른 데서 들고 온 걸 쓰려면 `node_objs`에 직접 넣으면 된다(`Trainer.process`) — store보다 먼저 조회된다
   - `get_data(source_data, edges)` → `{key: data}`
+  - **`process`에 먹일 입력은 `X`만 푼다**(`_process_edges` — `X`가 없는 X-less 노드만 edges 그대로). `y`/`sample_weight`는 fit 전용이라, 타깃이 없는 새 데이터/외부 데이터도 `Trainer.process`와 `ProcessCollector`(`get_ext`)로 예측할 수 있다. `InferenceDataFlow`도 같은 함수를 쓴다
 - **TrainDataFlow** (DataFlow 상속): 노드 빌드 기능 추가. `store`를 그대로 받아 `super().__init__(store, outer_idx=, inner_idx=)`로 넘김 — fold별로 자기 NodeStore를 새로 만들지 않음
   - `data_source`: DataWrapperProvider (train/valid/**test** 제공 — `test_idx` 보유). 셋 다 복사본이 아니라 **`RowSlice`**(`_data_wrapper.py`)를 낸다 — `get_columns`/`select_by_dtype`는 전체 데이터에서 답하고(컬럼·dtype이 같으므로), 행 복사는 `select_columns`에서 컬럼을 좁힌 **뒤에만** 한다. 세그먼트가 500개 중 3개 컬럼을 읽으면 3개만 복사
   - `outer_idx`/`inner_idx`는 NodeStore 키(아티팩트 경로, history row) 전용 — DataCache 키에는 안 들어감(`self.scope`가 대신함). **Trainer도 자연스러운 `(split_idx, 0)`을 그대로 쓴다**
@@ -534,12 +554,12 @@ predictors(name PK, desc, processor, method, adapter, params, edges, tag,
   - **`experimenter` 컬럼이 없는 이유**: 레지스트리가 이미 Experimenter 하나에 스코프돼 있어 어느 것인지는 **db가 어디 있느냐**로 답한다 — `node_hist`에 이름 컬럼이 없는 것과 같다
   - **키가 fold 단위인 이유**: Collector가 자기 상태를 다루는 단위는 노드/outer(`has_node`/`abort_node`/`reset_nodes`/`_flush_outer`)지만, 실패는 fold 하나에서 나고 그게 어느 fold였는지가 분석의 시작점. 노드로 접으면 그 정보가 사라짐
   - `status`: `'collected'`(결과 반환) / `'empty'`(예외 없이 `None`) / `'error'`. **`empty`를 따로 가르는 게 핵심** — 실패와 "수집할 게 없음"이 둘 다 `None`이면 구분이 안 된다(보통 `output_var` 설정 실수)
-  - `info`(에러 시 JSON): `{phase, type, message, traceback}`. `phase`는 `'output'`(공용 `obj.process` 준비) / `'ext'`(ProcessCollector의 `output_ext`) / `'collect'` / `'push'`
+  - `info`(에러 시 JSON): `{phase, type, message, traceback}`. `phase`는 `'output'`(공용 `obj.process` 준비) / `'ext'`(ProcessCollector의 `output_ext`) / `'collect'` / `'push'` / `'run'`(`recollect`의 재학습 실패)
   - `elapsed`는 **`collect()` 호출 시간만** — 단일/멀티 워커에서 같은 의미가 되도록(멀티에선 push가 부모에서 돎)
   - `record_all(rows)`가 커넥션 하나 + `executemany`로 쓴다(`record`는 한 행짜리 위임). `TrialHistTracker`가 fold 하나의 outcome을 한 번에 넘긴다
-  - `record`/`record_all`/`get_hist(collector_name=, node_name=, status=, pipeline_version=, data_version=)`/`get_status(collector_name, node_name=)`/`get_info`/`get_errors(collector_name=)`/`remove_hist(collector_name=, node_name=)`
+  - `record`/`record_all`/`get_hist(collector_name=, node_name=, status=, pipeline_version=, data_version=)`/`get_status(collector_name, node_name=)`/`get_info`/`get_errors(collector_name=)`/`remove_hist(collector_name=, node_name=, outer_idx=)`
   - `get_status`/`get_info`의 키는 `(node_name, outer_idx, inner_idx)`
-  - **게이트가 아니라 로그** — `experiment_hist`와 달리 이걸 보고 뭘 스킵하지 않는다. 다만 "`'built'`로 스킵된 fold엔 수집 기록이 없다"가 조회로 드러나서, 이미 다 돌린 실험에 collector를 새로 붙여 `exp()`를 다시 불렀을 때 아무것도 수집 안 되는 상황이 무증상으로 지나가지 않는다
+  - **`exp()`에겐 게이트가 아니라 로그** — `experiment_hist`와 달리 이걸 보고 뭘 스킵하지 않는다(이걸로 대상을 고르는 건 `recollect`뿐). 다만 "`'built'`로 스킵된 fold엔 수집 기록이 없다"가 조회로 드러나서, 이미 다 돌린 실험에 collector를 새로 붙여 `exp()`를 다시 불렀을 때 아무것도 수집 안 되는 상황이 무증상으로 지나가지 않는다
 
 - **CollectorStore / CollectorEntity** (`collector/_store.py`): Collector 정의 저장소
   - `collectors(name PK, collector TEXT, connector TEXT, params TEXT, path TEXT, data_version INTEGER)` — `params`는 파일이 아니라 `TEXT` 컬럼(`serialize_to_json`/`deserialize_from_json`), `PipelineBuilder`가 노드/그룹 params에 쓰는 것과 같은 메커니즘
@@ -569,7 +589,7 @@ predictors(name PK, desc, processor, method, adapter, params, edges, tag,
   - target: `context['input'][2]['y']`(test), 예측값: `eval_expr(parse(output_var), output_test, processor=context['processor'])`로 컬럼 선택. `include_train`이면 train/valid도
   - `_on_attach`: `metric_func`에 `on_attach`가 있으면 자동 전파
   - 저장: `push()` 오버라이드로 inner fold 결과 발생 시 즉시 `metrics.db` INSERT. 테이블은 db 파일이 없을 때만 만든다(push마다 `mkdir`+`CREATE` 안 함). `get_metrics`는 노드 전체를 쿼리 하나로 읽는다
-  - 쿼리: `get_metric(node)`, `get_metrics(nodes)`, `get_metrics_agg(nodes, inner_fold, outer_fold, include_std)`
+  - 쿼리: `get_metric(node)`, `get_metrics(nodes)` — **fold별 원본만** 준다. 컬럼은 `(outer, inner, split)` MultiIndex이고 번호는 저장된 fold 번호 그대로(빠진 fold는 빠진 채). 집계는 `MetricAnalyzer`의 몫("분석기" 섹션)
 
 - **ProbToLabel** (`_metric.py`): predict_proba → label 변환 후 metric 적용
   - `__init__(metric_func, var, thresholds=None)` — `metric_func`를 래핑하는 callable class
@@ -613,6 +633,19 @@ predictors(name PK, desc, processor, method, adapter, params, edges, tag,
   - 쿼리: `get_output(nodes=None, agg='mean')` — nodes 필터(None/list/regex) + outer fold 집계 후 column-wise concat 반환
   - `ext_data`는 데이터 또는 인자 없는 로더 — `get_ext_data()`가 처음 불릴 때 읽어 `_ext_data`에 두고 로더는 버린다. `_data_cls`도 거기서 나오는 property. Connector가 아무 Trial에도 안 맞으면 끝까지 안 읽힌다
   - `_ext_data`/`_ext_source`는 pickle에서 빠진다(워커로 보낼 때) — 워커엔 부모가 준비한 `output_ext` 입력이 job 메시지로 간다
+
+### 분석기 (`analysis/` 패키지)
+**Collector는 실행 중에 fold별 원본을 남기고, 분석기는 끝난 뒤 그걸 읽어 요약·비교한다.** 읽기 전용이라 등록도 저장도 없다.
+Collector가 요약하지 않는 이유: 저장된 fold만 보여서 빠진 fold를 모른 채 평균을 낸다. 전체 fold 구성과 Trial 정의까지 보는 자리가 필요하다.
+Stacking/ProcessCollector의 합치기는 요약이 아니라 메타 모델 입력 조립/앙상블이라 Collector에 있다.
+
+- **`Project.analysis`** (`ProjectAnalysis`, `_entry.py`): 이름을 객체로 바꾸는 얇은 입구. `metric(experimenter, collector)`가 부를 때마다 새 `MetricAnalyzer`를 만든다
+- **`MetricAnalyzer(experimenter, collector)`** (`_metric.py`): Experimenter 객체 + Collector 이름을 받는다 → Project 없이 연 Experimenter에서도 쓴다. `MetricCollector`가 아니면 `TypeError`, 미등록이면 `KeyError`
+  - `folds(trials=None)` / `summary(trials=None, inner='mean', outer='mean')` — `trials`는 이름 하나 또는 리스트(정규식 아님)
+  - **`leaderboard(trials=None, sort='test', ascending=False, include_std=False)`**: 점수 + `missing_folds` + Trial 정의(`processor`/`desc`/`tag`/`pipeline_version`) + `data_version`(`collect_hist`에서). **빠진 fold가 있는 Trial은 정렬 방향과 무관하게 항상 아래** — 적은 fold의 평균은 비교 대상이 아니라서. 지정한 이름은 점수가 없어도 나오고, 모르는 이름은 `KeyError`. metric의 좋은 방향은 알 수 없으므로 `ascending`으로 받는다
+  - Experimenter 하나씩만 — split이 다르면 점수를 비교할 수 없다
+- **`agg_folds(folds, inner='mean', outer='mean')`** (`_folds.py`): inner 먼저, 그다음 outer. `None`이면 그 단계를 접지 않는다(inner만 `None`은 `ValueError`)
+- 공통 기반 클래스는 없다
 
 ## edges 구조 — DSL 문자열 (`_edge_dsl.py`)
 - dict 형태: `{key: dsl_string}` — key는 변수 집합 이름(예: 'X', 'y', 'sample_weight'), 값은 **항상 순수 문자열**

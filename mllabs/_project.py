@@ -15,10 +15,13 @@ from pathlib import Path
 from ._cache import DataCache
 from ._data_store import DataStore
 from ._data_wrapper import wrap
+from ._predictor import Predictor
+from ._predictor_store import ERROR, INIT, RETIRED, TRAINED
 from ._trial import Trial
 from ._trial_store import TrialStore
 from ._project_store import ProjectStore
 from ._common import error_payload
+from .analysis import ProjectAnalysis
 
 
 class Project:
@@ -64,6 +67,7 @@ class Project:
         self.trials = TrialStore(self.path)
         self.store = ProjectStore(self.path)
         self.datasets = DataStore(self.path / 'data')
+        self.analysis = ProjectAnalysis(self)
         self._pipeline = None
         self._experimenters = {}
         self._trainers = {}
@@ -553,34 +557,130 @@ class Project:
         ]
 
     def pending_trials(self, experimenter=None):
-        """Registered Trials that errored or have not run.
+        """Registered Trials that still have to be executed.
 
-        The work list: a Trial with an ``'error'`` fold, and one with no
-        history at all, both still have to be executed and are indistinguishable
-        in what they need. Written by hand this filter tends to catch only the
-        second — the notebook's version did, so an errored Trial silently
-        dropped out of the list of things left to do.
+        With *experimenter* given, exactly what its ``exp()`` would run: every
+        Trial with a fold not recorded ``'built'`` — errored, never run, or
+        interrupted partway. Trials defined against another pipeline version
+        are left out, since ``exp()`` refuses them; :meth:`mismatched_trials`
+        names those.
 
-        Deliberately coarse: a Trial interrupted partway through
-        the folds is *not* reported, because deciding that means comparing
-        history against a fold grid this store does not know. Running the
-        returned names is safe either way — ``exp()`` skips the folds that
-        are done.
+        With ``None``, only Trials that errored somewhere or have no history
+        anywhere. A Trial is not meant to run in every Experimenter, so there
+        is no one fold grid or adopted version to judge against.
 
         Args:
-            experimenter (str, optional): Judge against this Experimenter's history.
-                ``None`` asks whether a Trial ran anywhere in the project.
+            experimenter (str, optional): Judge against this Experimenter's
+                folds and adopted pipeline version. ``KeyError`` if the project
+                does not manage it.
 
         Returns:
-            list[str]: Trial names, in registration order.
+            list[str]: Trial names.
         """
+        if experimenter is not None:
+            version = self.experimenters[experimenter].pipeline_version
+            return [t.name for t in self._unfinished_trials(experimenter)
+                    if t.pipeline_version == version]
         pending = []
         for trial in self.trials.list_trials():
-            rows = self.trials.get_hist(trial_name=trial.name,
-                                        experimenter=experimenter)
+            rows = self.trials.get_hist(trial_name=trial.name)
             if not rows or any(r['status'] == 'error' for r in rows):
                 pending.append(trial.name)
         return pending
+
+    def mismatched_trials(self, experimenter):
+        version = self.experimenters[experimenter].pipeline_version
+        return [t.name for t in self._unfinished_trials(experimenter)
+                if t.pipeline_version != version]
+
+    def _unfinished_trials(self, experimenter):
+        e = self.experimenters[experimenter]
+        return [t for t in self.trials.list_trials() if e._pending_folds(t.name)]
+
+    def status(self):
+        from ._pipeline import _same_definition
+        published = self.load_pipeline()
+        latest = {name: self.datasets.latest(name) for name in self.datasets.names()}
+
+        def bindings(run):
+            return {
+                'data': run.data_name,
+                'data_version': run.data_version,
+                'data_latest': latest.get(run.data_name),
+                'pipeline_version': run.pipeline_version,
+                'pipeline_latest': published.version,
+            }
+
+        experimenters = {}
+        for name in self.list_experimenters():
+            e = self.experimenters[name]
+            folds = [(o, i) for o, fold in enumerate(e.outer_folds)
+                     for i in range(len(fold.train_data_flows))]
+            experimenters[name] = {
+                **bindings(e),
+                **self._node_counts(e.node_store, e.pipeline.topo_order(), folds),
+                **self._trial_counts(e),
+            }
+
+        trainers = {}
+        for name in self.list_trainers():
+            t = self.trainers[name]
+            statuses = t.predictor_statuses()
+            nodes = t._nodes_for([p for p in t.predictors if statuses[p.name] != RETIRED])
+            folds = [(i, 0) for i in range(len(t.train_folds))]
+            counts = dict.fromkeys((TRAINED, INIT, ERROR, RETIRED), 0)
+            for status in statuses.values():
+                counts[status] += 1
+            trainers[name] = {
+                **bindings(t),
+                **self._node_counts(t.node_store, nodes, folds),
+                **{f'predictors_{status}': n for status, n in counts.items()},
+            }
+
+        return {
+            'pipeline': {
+                'latest': published.version,
+                'unpublished': not _same_definition(self.pipeline.draft(), published),
+            },
+            'datasets': latest,
+            'experimenters': experimenters,
+            'trainers': trainers,
+        }
+
+    @staticmethod
+    def _node_counts(store, names, folds):
+        counts = {'nodes_built': 0, 'nodes_error': 0, 'nodes_pending': 0}
+        for name in names:
+            if all(store.status(name, o, i) == 'built' for o, i in folds):
+                counts['nodes_built'] += 1
+            elif 'error' in store.get_status(name).values():
+                counts['nodes_error'] += 1
+            else:
+                counts['nodes_pending'] += 1
+        return counts
+
+    def _trial_counts(self, e):
+        counts = dict.fromkeys(
+            ('trials_done', 'trials_error', 'trials_partial', 'trials_not_started',
+             'trials_mismatched', 'trials_uncollected'), 0)
+        collectors = e.collectors.names()
+        for trial in self.trials.list_trials():
+            matches = trial.pipeline_version == e.pipeline_version
+            if not e._pending_folds(trial.name):
+                counts['trials_done'] += 1
+            elif not matches:
+                counts['trials_mismatched'] += 1
+            else:
+                recorded = self.trials.get_status(trial.name, e.name).values()
+                if 'error' in recorded:
+                    counts['trials_error'] += 1
+                elif recorded:
+                    counts['trials_partial'] += 1
+                else:
+                    counts['trials_not_started'] += 1
+            if matches and e._collect_gaps(trial, collectors):
+                counts['trials_uncollected'] += 1
+        return counts
 
     def set_collector(self, experimenter, name, collector, connector, path=None,
                       params=None, data_version=None, exist='skip'):
@@ -729,6 +829,72 @@ class Project:
                             gpu_id_list=gpu_id_list, logger=logger)
         return e.exp(trials, collectors=collectors, n_jobs=n_jobs,
                      gpu_id_list=gpu_id_list, logger=logger)
+
+    def recollect(self, experimenter, collectors=None, trials=None, n_jobs=1,
+                  gpu_id_list=None, logger=None, os_log=True):
+        e = self.experimenters[experimenter]
+        if os_log:
+            with e.os_log():
+                return e.recollect(collectors=collectors, trials=trials, n_jobs=n_jobs,
+                                   gpu_id_list=gpu_id_list, logger=logger)
+        return e.recollect(collectors=collectors, trials=trials, n_jobs=n_jobs,
+                           gpu_id_list=gpu_id_list, logger=logger)
+
+    def promote(self, trainer, trials, experimenter):
+        t = self.trainers[trainer]
+        e = self.experimenters[experimenter]
+        names = [trials] if isinstance(trials, str) else list(trials)
+
+        predictors = []
+        for name in names:
+            if not isinstance(name, str):
+                raise TypeError(
+                    f"promote(trials=): expected Trial names, got "
+                    f"{type(name).__name__}."
+                )
+            trial = self.trials.get_by_name(name)
+            if trial is None:
+                raise KeyError(f"Trial '{name}' is not registered in this project.")
+            if e._pending_folds(name):
+                raise ValueError(
+                    f"Trial '{name}' has folds not built on Experimenter "
+                    f"'{experimenter}', so it was not evaluated there. Finish it "
+                    f"with exp() first."
+                )
+            if trial.pipeline_version != t.pipeline_version:
+                raise ValueError(
+                    f"Trial '{name}' was evaluated on pipeline version "
+                    f"{trial.pipeline_version}, and Trainer '{trainer}' has "
+                    f"adopted version {t.pipeline_version}. Use a Trainer on "
+                    f"version {trial.pipeline_version}, or evaluate the "
+                    f"definition again under a new name."
+                )
+            predictor = Predictor.from_trial(trial, experimenter=experimenter)
+            if t.predictor_status(name) == RETIRED:
+                raise ValueError(
+                    f"Predictor '{name}' is retired on Trainer '{trainer}'. "
+                    f"Clear it with remove_predictor('{name}') first."
+                )
+            if t._has_built(name) and not t.predictor_defs.has(predictor):
+                raise ValueError(
+                    f"Predictor '{name}' is already trained on Trainer "
+                    f"'{trainer}' from a different definition. Clear it with "
+                    f"remove_predictor('{name}') first."
+                )
+            predictors.append(predictor)
+
+        t.predictor_defs.register_all(predictors)
+        return names
+
+    def train(self, trainer, predictors=None, n_jobs=1, gpu_id_list=None,
+              logger=None, os_log=True):
+        t = self.trainers[trainer]
+        if os_log:
+            with t.os_log():
+                return t.train(predictors, n_jobs=n_jobs, gpu_id_list=gpu_id_list,
+                               logger=logger)
+        return t.train(predictors, n_jobs=n_jobs, gpu_id_list=gpu_id_list,
+                       logger=logger)
 
     def collect_errors(self, experimenter=None, collectors=None):
         """Collection failures across the project, one dict each.

@@ -1,8 +1,3 @@
-import os
-import sys
-import pickle as pkl
-import traceback
-import contextlib
 from pathlib import Path
 
 from sklearn.model_selection import ShuffleSplit
@@ -14,57 +9,7 @@ from ._experimenter_store import ExperimenterStore
 from ._describer import desc_spec
 from ._logger import resolve_logger
 from .collector import Collectors
-
-
-def _start_native_redirect(log_path):
-    """Redirect the calling process's OS-level stdout/stderr (fd 1/2) to
-    *log_path*, capturing native library chatter (TensorFlow, LightGBM,
-    CatBoost, cuDNN/XLA) written directly to the fd. Split into start/stop so
-    ``Experimenter.open_os_log``/``close_os_log`` can hold the state open
-    across multiple separate ``build``/``exp`` calls, rather than scoping a
-    redirect to a single call.
-
-    The calling process may also write progress/log output the user is meant
-    to see over real stdout (e.g. ``DefaultLogger``'s progress bars via
-    ``sys.stdout.write``/``print``). So before fd 1/2 are redirected to the
-    log file, ``sys.stdout``/``sys.stderr`` are rebound to a duplicate of the
-    original fd — Python-level output keeps reaching the real console, while
-    only native C-level writes (which bypass those Python objects and hit fd
-    1/2 directly) land in the log file.
-
-    Returns:
-        dict: Opaque state to pass to :func:`_stop_native_redirect`.
-    """
-    log_path = str(log_path)
-    log_dir = os.path.dirname(log_path)
-    if log_dir:
-        os.makedirs(log_dir, exist_ok=True)
-
-    saved_out_fd = os.dup(1)
-    saved_err_fd = os.dup(2)
-    orig_stdout, orig_stderr = sys.stdout, sys.stderr
-    sys.stdout = os.fdopen(saved_out_fd, 'w')
-    sys.stderr = os.fdopen(saved_err_fd, 'w')
-    with  open(log_path, 'w') as log_f:
-        os.dup2(log_f.fileno(), 1)
-        os.dup2(log_f.fileno(), 2)
-    return {
-        'saved_out_fd': saved_out_fd, 'saved_err_fd': saved_err_fd,
-        'orig_stdout': orig_stdout, 'orig_stderr': orig_stderr, 'log_f': log_f,
-    }
-
-
-def _stop_native_redirect(state):
-    """Undo :func:`_start_native_redirect` — restore fd 1/2 and sys.stdout/stderr."""
-    sys.stdout.flush()
-    sys.stderr.flush()
-    os.dup2(state['saved_out_fd'], 1)
-    os.dup2(state['saved_err_fd'], 2)
-    sys.stdout.close()  # closes saved_out_fd
-    sys.stderr.close()  # closes saved_err_fd
-    sys.stdout = state['orig_stdout']
-    sys.stderr = state['orig_stderr']
-    state['log_f'].close()
+from ._os_log import OsLogMixin
 from ._common import (resolve_common_status, require_built_pipeline,
                       require_published_pipeline, error_payload)
 from ._pipeline import Pipeline, data_edges_stale, split_inputs_changed
@@ -106,7 +51,7 @@ class OuterFold:
 
 
 
-class Experimenter():
+class Experimenter(OsLogMixin):
     """Executes and manages a Pipeline experiment on a single dataset.
 
     Splits data using *sp* (outer) and optionally *sp_v* (inner), then runs
@@ -197,7 +142,6 @@ class Experimenter():
 
         self.outer_folds = self._make_outer_folds(self._compute_splits())
         self.pipeline = Pipeline.empty()
-        self._os_log_state = None
         self._save()
 
     def _compute_splits(self):
@@ -298,58 +242,6 @@ class Experimenter():
         if pipeline is not None:
             exp.set_pipeline(pipeline)
         return exp
-
-    def open_os_log(self, log_path=None):
-        """Start capturing this process's OS-level stdout/stderr — native
-        library chatter (TensorFlow, LightGBM, CatBoost, cuDNN/XLA) written
-        directly to fd 1/2, which would otherwise pollute the console.
-
-        This only toggles OS-level log capture, independent of anything else
-        on the Experimenter. While open:
-
-        - ``build``/``exp`` with ``n_jobs=1`` run in this same process, so
-          their native chatter is captured directly by this redirect — no
-          separate handling needed per call.
-        - ``build``/``exp`` with ``n_jobs>1`` additionally redirect each
-          worker's own native chatter to ``{path}/__worker_logs/worker_{i}.log``
-          for the duration of that call. When log capture is *not* open,
-          workers do not redirect at all (matches pre-existing behavior).
-
-        Call :meth:`close_os_log` to stop and restore the console. See also
-        :meth:`os_log` for a context-manager form.
-
-        Args:
-            log_path: File to write to. Default:
-                ``{path}/__worker_logs/master.log``.
-        """
-        if self._os_log_state is not None:
-            raise RuntimeError("OS log capture is already open")
-        if log_path is None:
-            log_path = self.path / '__worker_logs' / 'master.log'
-        self._os_log_state = _start_native_redirect(log_path)
-
-    def close_os_log(self):
-        """Stop OS-level stdout/stderr capture started by :meth:`open_os_log`."""
-        if self._os_log_state is None:
-            return
-        _stop_native_redirect(self._os_log_state)
-        self._os_log_state = None
-
-    @contextlib.contextmanager
-    def os_log(self, log_path=None):
-        """Context manager form of :meth:`open_os_log`/:meth:`close_os_log`.
-
-        Usage::
-
-            with e.os_log():
-                e.build(n_jobs=1)
-                e.exp(n_jobs=4)
-        """
-        self.open_os_log(log_path)
-        try:
-            yield
-        finally:
-            self.close_os_log()
 
     def set_pipeline(self, pipeline):
         """Adopt an already-loaded Pipeline. It must be a published version.
@@ -882,8 +774,7 @@ class Experimenter():
             RuntimeError: If this Experimenter has no ``trial_store``.
             KeyError: If a name is not registered in it.
         """
-        from ._executor import _execute_single, _execute_multi
-        from ._tracker import LoggerExecuteTracker, TrialHistTracker
+        from ._tracker import TrialHistTracker
         logger = resolve_logger(logger)
         pipeline = self.pipeline
         pipeline.check_data_compatibility(self.data)
@@ -896,15 +787,140 @@ class Experimenter():
             return
 
         logger.info(f"Experimenting {len(jobs)} job(s)")
+        self._reopen_outers({(j.name, j.outer_idx) for j in jobs})
+        errors = self._run_trial_jobs(
+            jobs, collectors,
+            lambda base: TrialHistTracker(
+                base, trial_store, self.name, self.pipeline_version,
+                collect_hist=self.collectors.hist, data_version=self.data_version),
+            n_jobs, gpu_id_list, logger)
+
+        error_names = sorted({n for _, _, n in errors})
+        n_ok = len(jobs) - len(errors)
+        if errors:
+            logger.info(f"Exp complete: {n_ok}/{len(jobs)} job(s), "
+                        f"{len(errors)} error(s): {error_names}")
+        else:
+            logger.info(f"Exp complete: {len(jobs)} job(s)")
+
+    def _reopen_outers(self, outers):
+        built = {(r['trial_name'], r['outer_idx'])
+                 for r in self.trial_store.get_hist(experimenter=self.name, status='built')}
+        for name, outer_idx in outers & built:
+            self.trial_store.remove_hist(name, self.name, outer_idx, status='built')
+        for c in self.collectors:
+            for name, outer_idx in outers:
+                c.abort_node(name, outer_idx)
+
+    def recollect(self, collectors=None, trials=None, n_jobs=1, gpu_id_list=None,
+                  logger=None):
+        from ._tracker import RecollectTracker
+        logger = resolve_logger(logger)
+        self.pipeline.check_data_compatibility(self.data)
+        trial_store = self._require_trial_store()
+        targets = {c.name: c for c in self._collectors_named(collectors)}
+
+        explicit = trials is not None
+        if isinstance(trials, str):
+            trials = [trials]
+        if explicit:
+            found = []
+            for name in dict.fromkeys(trials):
+                if not isinstance(name, str):
+                    raise TypeError(
+                        f"recollect(trials=): expected Trial names, got "
+                        f"{type(name).__name__}."
+                    )
+                trial = trial_store.get_by_name(name)
+                if trial is None:
+                    raise KeyError(f"Trial '{name}' is not registered.")
+                found.append(trial)
+        else:
+            found = trial_store.list_trials()
+
+        gaps, skipped = {}, []
+        for trial in found:
+            trial_gaps = self._collect_gaps(trial, targets)
+            if not trial_gaps:
+                continue
+            if trial.pipeline_version != self.pipeline_version:
+                if explicit:
+                    raise ValueError(
+                        f"Trial '{trial.name}' is defined against pipeline version "
+                        f"{trial.pipeline_version}, and this Experimenter has "
+                        f"adopted version {self.pipeline_version}. Adopt that "
+                        f"version here to collect from it again."
+                    )
+                skipped.append(trial.name)
+                continue
+            for outer_idx, names in trial_gaps.items():
+                by_trial = gaps.setdefault(names, {})
+                by_trial.setdefault(trial.name, (trial, []))[1].append(outer_idx)
+
+        if skipped:
+            logger.info(f"Skipped {len(skipped)} trial(s) defined against another "
+                        f"pipeline version: {skipped}")
+        if not gaps:
+            logger.info("Nothing to recollect")
+            return
+
+        n_total = 0
+        errors = {}
+        for names, by_trial in gaps.items():
+            group = [targets[n] for n in names]
+            jobs = []
+            for trial, outers in by_trial.values():
+                folds = [(o, i) for o in outers
+                         for i in range(len(self.outer_folds[o].train_data_flows))]
+                jobs.extend(self._trial_jobs(trial, folds))
+                for c in group:
+                    for o in outers:
+                        c.abort_node(trial.name, o)
+                        self.collectors.hist.remove_hist(c.name, trial.name, o)
+            logger.info(f"Recollecting {len(jobs)} job(s) for {list(names)}")
+            n_total += len(jobs)
+            errors.update(self._run_trial_jobs(
+                jobs, group,
+                lambda base: RecollectTracker(
+                    base, names, self.pipeline_version,
+                    collect_hist=self.collectors.hist, data_version=self.data_version),
+                n_jobs, gpu_id_list, logger))
+
+        if errors:
+            logger.info(f"Recollect complete: {n_total - len(errors)}/{n_total} job(s), "
+                        f"{len(errors)} error(s): {sorted({n for _, _, n in errors})}")
+        else:
+            logger.info(f"Recollect complete: {n_total} job(s)")
+
+    def _collect_gaps(self, trial, names):
+        matched = [c.name for c in self.collectors.match(trial.get_spec(), list(names))]
+        if not matched:
+            return {}
+        settled = {(r['collector_name'], r['outer_idx'], r['inner_idx'])
+                   for r in self.collectors.hist.get_hist(node_name=trial.name)
+                   if r['status'] in ('collected', 'empty')}
+        unfinished = {o for o, _ in self._pending_folds(trial.name)}
+        gaps = {}
+        for o, fold in enumerate(self.outer_folds):
+            if o in unfinished:
+                continue
+            missing = tuple(sorted(
+                n for n in matched
+                if any((n, o, i) not in settled for i in range(len(fold.train_data_flows)))))
+            if missing:
+                gaps[o] = missing
+        return gaps
+
+    def _run_trial_jobs(self, jobs, collectors, make_tracker, n_jobs, gpu_id_list, logger):
+        from ._executor import _execute_single, _execute_multi
+        from ._tracker import LoggerExecuteTracker
+
+        trial_store = self._require_trial_store()
         for c in collectors:
             c.on_attach(self)
             c._setup(len(self.outer_folds), len(self.outer_folds[0].train_data_flows))
         n_jobs = min(n_jobs, len(jobs))
-        tracker = TrialHistTracker(
-            LoggerExecuteTracker(len(jobs), n_jobs, logger),
-            trial_store, self.name, self.pipeline_version,
-            collect_hist=self.collectors.hist, data_version=self.data_version,
-        )
+        tracker = make_tracker(LoggerExecuteTracker(len(jobs), n_jobs, logger))
 
         try:
             if n_jobs > 1:
@@ -917,14 +933,7 @@ class Experimenter():
                                          collectors=collectors, tracker=tracker)
         finally:
             tracker.close()
-
-        error_names = sorted({n for _, _, n in errors})
-        n_ok = len(jobs) - len(errors)
-        if errors:
-            logger.info(f"Exp complete: {n_ok}/{len(jobs)} job(s), "
-                        f"{len(errors)} error(s): {error_names}")
-        else:
-            logger.info(f"Exp complete: {len(jobs)} job(s)")
+        return errors
 
     def _resolve_collectors(self, names):
         """Collector instances for *names*, out of this Experimenter's own registry.
@@ -946,6 +955,14 @@ class Experimenter():
                     f"pass the name."
                 )
         return self.collectors.resolve(names)
+
+    def _pending_folds(self, trial_name):
+        status = self._require_trial_store().get_status(trial_name, self.name)
+        folds = [(o, i)
+                 for o in range(len(self.outer_folds))
+                 for i in range(len(self.outer_folds[o].train_data_flows))]
+        open_outers = {o for o, i in folds if status.get((o, i)) != 'built'}
+        return [f for f in folds if f[0] in open_outers]
 
     def _make_jobs(self, trials):
         """Expand Trial names into one Job per fold that still needs running.
@@ -987,15 +1004,7 @@ class Experimenter():
         name, not once per fold — and not at all for a name with nothing left
         to run.
         """
-        from ._executor import Job
-        from .adapter import resolve_node_adapter
-        from .adapter._base import GPU_NO
-
         trial_store = self._require_trial_store()
-        folds = [(o, i)
-                 for o in range(len(self.outer_folds))
-                 for i in range(len(self.outer_folds[o].train_data_flows))]
-
         jobs = []
         for name in trials:
             if not isinstance(name, str):
@@ -1010,9 +1019,7 @@ class Experimenter():
                     f"Trial '{name}' is not registered. Add it with "
                     f"project.set_trial(trial) before running it."
                 )
-            status = trial_store.get_status(name, self.name)
-            open_outers = {o for o, i in folds if status.get((o, i)) != 'built'}
-            pending = [f for f in folds if f[0] in open_outers]
+            pending = self._pending_folds(name)
             if not pending:
                 continue
             if trial.pipeline_version != self.pipeline_version:
@@ -1024,15 +1031,20 @@ class Experimenter():
                     f"that version here, or author the Trial under a new name "
                     f"against this one."
                 )
-            spec = trial.get_spec()
-            adapter = resolve_node_adapter(spec.processor, spec.adapter)
-            need_gpu = adapter.get_gpu_usage(spec.params) != GPU_NO
-
-            for outer_idx, inner_idx in pending:
-                flow = self.outer_folds[outer_idx].train_data_flows[inner_idx]
-                jobs.append(Job(name, spec, outer_idx, inner_idx, flow,
-                                need_gpu=need_gpu))
+            jobs.extend(self._trial_jobs(trial, pending))
         return jobs
+
+    def _trial_jobs(self, trial, folds):
+        from ._executor import Job
+        from .adapter import resolve_node_adapter
+        from .adapter._base import GPU_NO
+
+        spec = trial.get_spec()
+        adapter = resolve_node_adapter(spec.processor, spec.adapter)
+        need_gpu = adapter.get_gpu_usage(spec.params) != GPU_NO
+        return [Job(trial.name, spec, o, i, self.outer_folds[o].train_data_flows[i],
+                    need_gpu=need_gpu)
+                for o, i in folds]
 
     def get_train_data(self, edges, o_idx=0, i_idx=0):
         return self.outer_folds[o_idx].train_data_flows[i_idx].get_train(edges)
@@ -1077,42 +1089,6 @@ class Experimenter():
         is whatever its Collectors kept.
         """
         return self.outer_folds[outer_idx].train_data_flows[inner_idx].get_objs(node_name)
-
-    def get_worker_logs(self, worker=None):
-        """Native (OS-level stdout/stderr) output captured while OS log
-        capture was open (see :meth:`open_os_log`/:meth:`os_log`).
-
-        Multi-worker ``build``/``exp`` (``n_jobs > 1``) redirect each worker's
-        stdout/stderr to ``{path}/__worker_logs/worker_{i}.log``, capturing
-        native library chatter (TensorFlow, LightGBM, CatBoost, cuDNN/XLA) that
-        would otherwise pollute the console. This process's own (master)
-        output goes to ``worker_logs/master.log``. Each execution overwrites
-        the previous.
-
-        Args:
-            worker: ``int`` for a per-worker log, ``'master'`` for this
-                process's own log, or ``None`` for all.
-
-        Returns:
-            dict mapping worker index (``int``) / ``'master'`` to captured
-            text, or a single string if *worker* is given. Empty if nothing
-            was captured.
-        """
-        log_dir = self.path / '__worker_logs'
-        if worker is not None:
-            fname = 'master.log' if worker == 'master' else f'worker_{worker}.log'
-            f = log_dir / fname
-            return f.read_text() if f.exists() else ''
-        if not log_dir.exists():
-            return {}
-        logs = {
-            int(f.stem.split('_')[1]): f.read_text()
-            for f in sorted(log_dir.glob('worker_*.log'))
-        }
-        master_f = log_dir / 'master.log'
-        if master_f.exists():
-            logs['master'] = master_f.read_text()
-        return logs
 
     def _save(self):
         self._store.save({

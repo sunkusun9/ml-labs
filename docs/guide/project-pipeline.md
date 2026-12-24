@@ -22,6 +22,8 @@ project.list_experimenters()           # names only
 project.experimenters                  # the objects, opened on demand
 ```
 
+Collectors are not among them — a registry belongs to the Experimenter that writes into it, as `e.collectors`. See [Collectors](collectors.md).
+
 ## Datasets
 
 `project.datasets` is a `DataStore`: every dataset has a name and numbered versions, and an Experimenter, Trainer or Collector refers to one by name and version instead of holding a dataframe. That is what lets a run reopen from its own directory — it records `(name, version)` and reads the data back from the store.
@@ -44,14 +46,15 @@ project.datasets.diff('train', 1, 2)   # {'rows_changed', 'added', 'removed', 'c
 
 `project.data_bindings()` lists who uses which version — `{(kind, name): (dataset, version)}` for every Experimenter, Trainer and Collector, read from their metadata without opening them. `project.remove_data_version(name, version)` refuses a version that appears there, and the latest one (the next `set` compares against it); any other version can go.
 
-Collectors are not among them — a registry belongs to the Experimenter that writes into it, as `e.collectors`. See [Collectors](collectors.md).
-
 **One pipeline per project.** What you actually want from several is to refer back to an earlier definition, and that is a version's job rather than a name's — so `pipeline/` holds one builder and its numbered versions.
 
 ## Adding and removing Experimenters and Trainers
 
 ```python
-project.set_experimenter('cv5', 'train', sp=..., splitter_params={'y': 'target'})
+from sklearn.model_selection import StratifiedKFold
+
+project.set_experimenter('cv5', 'train', sp=StratifiedKFold(5),
+                         splitter_params={'y': 'target'})
 project.set_trainer('final', 'train')
 
 e = project.experimenters['cv5']       # reach an existing one
@@ -71,11 +74,37 @@ Two different questions decide whether a name is free. `ProjectStore` says what 
 The registries open only names they are not already holding, so what `set_*` returned is what comes back:
 
 ```python
-e = project.set_experimenter('cv5', ...)
+e = project.set_experimenter('cv5', 'train')
 project.experimenters['cv5'] is e      # True
 ```
 
 `list_experimenters()` answers the cheaper question — which names exist — without opening anything.
+
+## Where the project stands
+
+```python
+st = project.status()
+pd.DataFrame(st['experimenters']).T    # one row per Experimenter
+pd.DataFrame(st['trainers']).T
+st['pipeline']                         # {'latest': 2, 'unpublished': True}
+st['datasets']                         # {'train': 3, 'test': 1}
+```
+
+A read, returned as plain dicts. Each Experimenter and Trainer reports its dataset and pipeline version next to the latest, and how many nodes are built, failed or pending. `unpublished` means the working copy has edits that no version holds yet; asking does not publish them.
+
+An Experimenter counts every registered Trial in exactly one of:
+
+| Key | Meaning |
+|-----|---------|
+| `trials_done` | every fold built |
+| `trials_error` | unfinished, with a failed fold |
+| `trials_partial` | some folds built, none failed |
+| `trials_not_started` | never run here — Trials are project-wide, so this includes any not meant for this Experimenter |
+| `trials_mismatched` | unfinished, but defined against another pipeline version |
+
+`error`, `partial` and `not_started` together are what `pending_trials(name)` lists. `trials_uncollected` is a separate count: the Trials `recollect(name)` would fill. A Trainer counts its Predictors by status: `trained`, `init`, `error`, `retired`.
+
+The first call opens every Experimenter and Trainer, which loads their data.
 
 ## Declaring the DataSource
 
@@ -98,27 +127,28 @@ The schema is what `check_data_compatibility()` verifies a dataset against, and 
 ## Nodes
 
 ```python
-p.set_node('scale',
+p.set_grp('prep', method='fit_transform')
+
+p.set_node('scale', grp='prep',
            processor='sklearn.preprocessing.StandardScaler',
-           method='fit_transform',
            edges={'X': '{age, income}'},
            desc='scale the numeric block')
 ```
+
+Every node belongs to a [group](#groups), which has to exist first. Here it only supplies the `method`.
 
 `processor` is a **string**, never a class object. Nothing is imported until the node runs — see [Pipeline](../concepts/pipeline.md) for why that matters. `edges` is a [DSL string](edges-dsl.md).
 
 Nodes can read other nodes:
 
 ```python
-p.set_node('ohe',
+p.set_node('ohe', grp='prep',
            processor='sklearn.preprocessing.OneHotEncoder',
-           method='fit_transform',
            edges={'X': '{city}'},
            params={'sparse_output': False, 'handle_unknown': 'ignore'})
 
-p.set_node('poly',
+p.set_node('poly', grp='prep',
            processor='sklearn.preprocessing.PolynomialFeatures',
-           method='fit_transform',
            edges={'X': 'scale:(*)'})
 ```
 
@@ -160,15 +190,18 @@ Groups do not survive `build()` — the inheritance is resolved and the original
 
 ## Parameters
 
-`params` holds plain data — scalars, lists, dicts — or a reference spec. Live objects are rejected at definition time, and the error message shows the form to use instead.
+`params` holds plain data — scalars, lists, dicts — or a reference spec. Live objects are rejected at definition time, and the error message shows the form to use instead. The same rule covers a Trial's `params`:
 
 ```python
-p.set_node('cat', processor='catboost.CatBoostClassifier',
-           params={
-               'n_estimators': 1000,
-               'cat_features': {'__ref__': 'mllabs.ColSelector',
-                                '__params__': {'dsl_string': '*@categorical'}},
-           })
+from mllabs import Trial
+
+Trial('cat', 'catboost.CatBoostClassifier',
+      edges={'X': '{age, city}', 'y': '{target}'}, method='predict',
+      params={
+          'n_estimators': 1000,
+          'cat_features': {'__ref__': 'mllabs.ColSelector',
+                           '__params__': {'dsl_string': '*@categorical'}},
+      })
 ```
 
 Two spec forms are understood, both resolved only when the processor is constructed:
@@ -200,8 +233,8 @@ Being stored *is* what publishing means, so the `versions` table has no status c
 ```python
 project.list_pipeline_versions()
 project.load_pipeline()          # the latest — a read, never a write
-project.load_pipeline(2)         # a specific version
-project.remove_pipeline_version(1)   # any but the latest
+project.load_pipeline(1)         # a specific version
+project.remove_pipeline_version(0)   # any but the latest
 ```
 
 The latest is what an omitted version number resolves to, so it cannot be removed — deleting it would silently change what the next `set_experimenter` adopts. Removing an older one breaks nothing that ran against it: every Experimenter and Trainer keeps its own Pipeline copy. What is lost is what a provenance pointer refers to.
@@ -251,12 +284,12 @@ The two sides answer under separate keys because `exp/{name}` and `trainers/{nam
 ## Inspecting
 
 ```python
-p.get_node_names()                   # every node
+p.get_node_names(None)               # every node
 p.get_node_names('tgt_.*')           # by regex
 p.get_node_spec('scale')             # the resolved ProcessorSpec
 
 from mllabs import compare_specs
-compare_specs({n: p.get_node_spec(n) for n in ['n1', 'n2']})  # common vs. differing, per processor
+compare_specs({n: p.get_node_spec(n) for n in ['scale', 'ohe']})  # common vs. differing, per processor
 
 from IPython.display import Markdown, display
 display(Markdown(p.desc_pipeline()))     # Mermaid diagram of the graph

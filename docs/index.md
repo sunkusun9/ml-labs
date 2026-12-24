@@ -24,8 +24,9 @@ project.datasets.set('train', df)
 
 p = project.pipeline
 p.set_datasource({'age': 'numerical', 'city': 'nominal', 'target': 'binary'})
-p.set_node('scale', processor='sklearn.preprocessing.StandardScaler',
-           method='fit_transform', edges={'X': '{age}'})
+p.set_grp('num', method='fit_transform')
+p.set_node('scale', grp='num', processor='sklearn.preprocessing.StandardScaler',
+           edges={'X': '{age}'})
 
 e = project.set_experimenter('cv', 'train', pipeline_version=p.build().version)
 e.build()

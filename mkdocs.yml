@@ -33,6 +33,7 @@ nav:
     - guide/edges-dsl.md
     - guide/experimenter-trials.md
     - guide/collectors.md
+    - guide/analysis.md
     - guide/trainer-predictors.md
     - guide/adapters.md
     - guide/processors.md
@@ -48,6 +49,7 @@ nav:
     - reference/trainer.md
     - reference/inferencer.md
     - reference/collectors.md
+    - reference/analysis.md
     - reference/connector.md
     - reference/adapters.md
     - reference/processors.md

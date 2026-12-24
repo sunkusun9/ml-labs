@@ -132,9 +132,9 @@ Column names are accessible via `get_feature_names_out()`.
 **Usage as a node:**
 
 ```python
-p.set_node('meta_lgbm',
+p.set_grp('oof', method='fit_transform')
+p.set_node('meta_lgbm', grp='oof',
            processor='mllabs.processor.CrossFitTransformer',
-           method='fit_transform',
            edges={'X': 'scale:(*)', 'y': '{target}'},
            params={'estimator': {'__ref__': 'lightgbm.LGBMClassifier',
                                  '__params__': {'n_estimators': 100}},
@@ -154,6 +154,7 @@ Available only when `polars` is installed (`pip install ml-labs[polars]`).
 Reads one or more CSV files into a Polars DataFrame with automatically optimized dtypes. Uses `get_type_df` internally to analyze data ranges.
 
 ```python
+import polars as pl
 from mllabs.processor import PolarsLoader
 
 PolarsLoader(
@@ -201,7 +202,7 @@ PandasConverter(index_col=None)   # optionally set a column as the DataFrame ind
 Utilities for analyzing column types and generating optimal dtype mappings. Useful for preprocessing pipelines that need to minimize memory usage.
 
 ```python
-from mllabs.processor import get_type_df, get_type_pl, get_type_pd, merge_type_df
+from mllabs.processor._dproc import get_type_df, get_type_pl, get_type_pd, merge_type_df
 ```
 
 ### get_type_df(df)

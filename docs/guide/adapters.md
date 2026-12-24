@@ -6,20 +6,20 @@ Adapters bridge the gap between ml-labs' unified interface and each ML framework
 
 All adapters extend `ModelAdapter` and may implement three members:
 
-### get_params(params, logger)
+### get_params(params, gpu_id_list, monitor, single_worker)
 
-Adjusts or filters constructor parameters before the model is instantiated. The default implementation returns `params` unchanged.
+Adjusts or filters constructor parameters before the model is instantiated. `gpu_id_list` holds the GPUs given to the running process, and `monitor.report(current, total, text)` reports progress.
 
-LightGBM example — strips `early_stopping` and `eval_metric` from constructor params (they belong in `fit()`):
+For example, an adapter whose `early_stopping` belongs in `fit()` keeps it out of the constructor:
 
 ```python
-def get_params(self, params, logger=None):
-    return {k: v for k, v in params.items() if k not in ['early_stopping', 'eval_metric']}
+def get_params(self, params, gpu_id_list=None, monitor=None, single_worker=True):
+    return {k: v for k, v in params.items() if k not in ['early_stopping', 'gpu']}
 ```
 
-### get_fit_params(data_dict, params, logger)
+### get_fit_params(train_data, valid_data, params, monitor, single_worker)
 
-Builds the keyword arguments passed to `model.fit()`. Receives a `data_dict` with `(train, train_v)` tuples per key.
+Builds the keyword arguments passed to `model.fit()`. `train_data` and `valid_data` are `{key: data}` dicts keyed like the edges (`'X'`, `'y'`, `'sample_weight'`), holding wrapped data; `valid_data` is empty when there is no validation split. The base implementation turns `train_data` into native `X`, `y` and `sample_weight` arguments, so an override normally starts from `super()`.
 
 Behaviour is controlled by two constructor parameters shared by all adapters:
 
@@ -122,25 +122,24 @@ The `gpu` key in node `params` controls GPU routing and injection. It is strippe
 | `'yes'` | Enable GPU: node is routed to a GPU worker and the adapter injects GPU device params |
 | `None` | Disable GPU explicitly |
 
-**Adapters inject GPU device params automatically when `'gpu': 'yes'` and a `gpu_id` is assigned by the worker:**
+**Adapters inject GPU device params whenever the process running the job was given a GPU, unless `'gpu'` is `None`.** That includes `'auto'`: with `gpu_id_list=[0]`, a job that did not ask for a GPU can still land on a process that has one. Set `'gpu': None` on a model that must stay on the CPU.
 
 | Adapter | Injected params |
 |---------|----------------|
 | `XGBoostAdapter` | `device='cuda:{gpu_id}'` |
 | `CatBoostAdapter` | `task_type='GPU'`, `devices='{gpu_id}'` |
 | `NNAdapter` | `device='/GPU:{gpu_id}'` |
-| `LightGBMAdapter` | _(no injection — set `device='gpu'` or `device='cuda'` directly in params)_ |
+| `LightGBMAdapter` | `device='gpu'`, `gpu_device_id={gpu_id}` |
 
 ### LightGBM
-
-LightGBM uses its own `device` param. To enable GPU:
 
 ```python
 Trial('lgbm_gpu', 'lightgbm.LGBMClassifier', edges, method='predict',
       params={'n_estimators': 5000,
-              'device': 'cuda',   # or 'gpu'
-              'gpu': 'yes'})      # routes to a GPU worker
+              'gpu': 'yes'})   # injects device='gpu', gpu_device_id={gpu_id}
 ```
+
+This needs a LightGBM built with GPU support. The injected `device` replaces one given in `params`, so `device='cuda'` does not survive it.
 
 ### XGBoost
 
@@ -174,12 +173,15 @@ Trial('nn_gpu', 'mllabs.nn.NNClassifier', edges, method='predict',
 from mllabs.adapter import ModelAdapter, register_adapter
 
 class MyAdapter(ModelAdapter):
-    def get_fit_params(self, data_dict, params=None, logger=None):
-        train_X, train_v_X = data_dict['X']
-        train_y, train_v_y = data_dict['y']
-        return {
-            'eval_set': [(train_v_X.values, train_v_y.values)],
-        }
+    def get_fit_params(self, train_data, valid_data=None, params=None,
+                       monitor=None, single_worker=False):
+        fit_params = super().get_fit_params(train_data, valid_data, params, monitor, single_worker)
+        if self.eval_mode == 'valid' and valid_data:
+            fit_params['eval_set'] = [(
+                self.get_process_data(valid_data['X']),            # unwrap to the native type
+                self.get_process_data(valid_data['y'].squeeze()),
+            )]
+        return fit_params
 
 register_adapter('MyModel', MyAdapter(eval_mode='valid', verbose=0))
 ```

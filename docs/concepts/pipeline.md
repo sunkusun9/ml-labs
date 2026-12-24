@@ -16,14 +16,15 @@ Pipeline         ── immutable snapshot. group inheritance already resolved
 
 ```python
 p = project.pipeline
-p.set_node('scale', processor='sklearn.preprocessing.StandardScaler',
-           method='fit_transform', edges={'X': '{age, income}'})
+p.set_grp('num', method='fit_transform')
+p.set_node('scale', grp='num', processor='sklearn.preprocessing.StandardScaler',
+           edges={'X': '{age, income}'})
 
 pipeline = p.build()                   # published as the next version
 e.set_pipeline(pipeline)
 ```
 
-**Building publishes.** A builder with a database mints a version here, which makes a version appear exactly when the definition changes — build it again unchanged and you get the same number back rather than a duplicate. There is no separate publish step and no unnumbered snapshot to run against, so every history row can name the definition it ran on. A builder with no database (constructed without a path) has nowhere to mint from and stays `open` with `version = None`. See [Project & Pipeline](../guide/project-pipeline.md#building-a-version) for the version lifecycle.
+**Building publishes.** A builder with a database mints a version here, which makes a version appear exactly when the definition changes — build it again unchanged and you get the same number back rather than a duplicate. There is no separate publish step and no unnumbered snapshot to run against, so every history row can name the definition it ran on. A builder with no database (constructed without a path) has nowhere to mint from, so `build()` raises there; `draft()` gives the snapshot without a version. See [Project & Pipeline](../guide/project-pipeline.md#building-a-version) for the version lifecycle.
 
 ## Nodes
 
@@ -44,13 +45,13 @@ The **DataSource** is the raw input, addressed as the key `None` in the node tab
 
 ## Groups
 
-A group lets nodes share configuration. Node values override group values; group values override the parent group's.
+A group lets nodes share configuration, and every node belongs to one. Node values override group values; group values override the parent group's. Groups and nodes share one namespace, so a group cannot take a node's name.
 
 ```python
-p.set_grp('scale', processor='sklearn.preprocessing.StandardScaler',
+p.set_grp('scaling', processor='sklearn.preprocessing.StandardScaler',
           method='fit_transform')
-p.set_node('scale_num', grp='scale', edges={'X': '{age, income}'})
-p.set_node('scale_geo', grp='scale', edges={'X': '{lat, lon}'})
+p.set_node('scale_num', grp='scaling', edges={'X': '{age, income}'})
+p.set_node('scale_geo', grp='scaling', edges={'X': '{lat, lon}'})
 ```
 
 Groups exist only in the builder. `build()` resolves the inheritance and drops the hierarchy — the original group name survives on the built node as `label`, for display.
@@ -60,10 +61,10 @@ Groups exist only in the builder. `build()` resolves the inheritance and drops t
 
     ```python
     # wrong — processor/method are wiped
-    p.set_grp('scale', params={'with_std': False})
+    p.set_grp('scaling', params={'with_std': False})
 
     # right
-    p.set_grp('scale', processor='sklearn.preprocessing.StandardScaler',
+    p.set_grp('scaling', processor='sklearn.preprocessing.StandardScaler',
               method='fit_transform', params={'with_std': False})
     ```
 
@@ -72,7 +73,9 @@ Groups exist only in the builder. `build()` resolves the inheritance and drops t
 `processor`, `adapter` and `params` are stored exactly as given and resolved only when a processor is constructed, at execution time. Passing a live class or instance raises `TypeError` at definition time.
 
 ```python
-p.set_node('lda', processor='sklearn.discriminant_analysis.LinearDiscriminantAnalysis')
+p.set_node('lda', grp='num',
+           processor='sklearn.discriminant_analysis.LinearDiscriminantAnalysis',
+           edges={'X': '{age, income}', 'y': '{target}'})
 ```
 
 This keeps a definition serializable and stops a heavyweight import from firing when you merely *describe* a pipeline. It also matters for matching: `Connector` compares `processor` as a plain string, so a node defined with a class object would silently never match a Connector configured with a string.

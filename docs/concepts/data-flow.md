@@ -30,22 +30,16 @@ See the [edges DSL](../guide/edges-dsl.md) for the grammar.
 
 ## What a processor receives
 
-Each execution unit gets a `data_dict` keyed by its edge keys.
-
-In an Experimenter, each key carries the training fold, its inner-validation slice, and the validation fold:
+Each execution unit gets two dicts keyed by its edge keys — what it fits on, and what it may monitor while fitting:
 
 ```python
-data_dict = {
-    'X': ((X_train, X_train_v), X_valid),
-    'y': ((y_train, y_train_v), y_valid),
-}
+train_data = {'X': X_train, 'y': y_train}
+valid_data = {'X': X_valid, 'y': y_valid}     # for early stopping and the like
 ```
 
-In a Trainer there is no inner fold, so each key is a pair:
+In an Experimenter, both come out of the outer fold's training part, divided by the inner splitter `sp_v`; without one there is no validation data. The outer fold's held-out part is never among them: it is what the fitted Trial is scored on, and goes only to the Collectors that ask for test output.
 
-```python
-data_dict = {'X': (X_train, X_valid), 'y': (y_train, y_valid)}
-```
+In a Trainer there is no inner fold, so `valid_data` is the held-out part of the split itself.
 
 ## X-less nodes
 
