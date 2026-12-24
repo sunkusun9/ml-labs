@@ -46,6 +46,8 @@ one: reading results, finding and filling gaps, promotion and status (#156).
 - `MetricCollector.get_metrics_agg` — use
   `project.analysis.metric(experimenter, collector).summary()` or
   `.leaderboard()`
+- `PipelineStore.load_builder`, which nothing used and whose result wrote to
+  the original database when edited. `v{n}_builder.pkl` is still written (#158)
 
 ### Fixed
 
@@ -55,6 +57,15 @@ one: reading results, finding and filling gaps, promotion and status (#156).
   in the data they predict on; `ProcessCollector` used to fail the Trial itself
 - `Inferencer` resolves the input of a node that takes only `y` (e.g.
   `LabelEncoder`) instead of raising `KeyError`
+- A Collector's default storage location follows its registry instead of being
+  stored as a path. A project opened from another working directory found no
+  collected results, and `remove_collector`/`exist='replace'` on a copied
+  project deleted the original's. An explicit `path=` is stored as an absolute
+  path. Collectors registered earlier keep their stored path (#158)
+- Pipeline version files are located from the project's own `pipeline/`
+  directory. A moved or renamed project could not load or build a Pipeline, and
+  `remove_pipeline_version` on a copied project deleted the original's files.
+  Existing projects work without changes (#158)
 - README and docs examples run as written, and descriptions of the adapter
   interface, GPU settings and Collector registration match the code
 

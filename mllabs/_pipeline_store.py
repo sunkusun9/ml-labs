@@ -210,7 +210,7 @@ class PipelineStore:
                 pkl.dump(builder, f)
             conn.execute(
                 "INSERT INTO versions (version, path, builder_path) VALUES (?, ?, ?)",
-                (version, str(version_path), str(builder_path)),
+                (version, version_path.name, builder_path.name),
             )
         return version
 
@@ -218,12 +218,6 @@ class PipelineStore:
         """A stored Pipeline by number, or the latest one if *version* is omitted."""
         row = self._version_row(version)
         with open(row['path'], 'rb') as f:
-            return pkl.load(f)
-
-    def load_builder(self, version=None):
-        """The PipelineBuilder a version was published from."""
-        row = self._version_row(version)
-        with open(row['builder_path'], 'rb') as f:
             return pkl.load(f)
 
     def get_status(self, version):
@@ -272,7 +266,11 @@ class PipelineStore:
         with sqlite3.connect(str(self.db_path)) as conn:
             conn.row_factory = sqlite3.Row
             rows = conn.execute("SELECT * FROM versions ORDER BY version").fetchall()
-        return [dict(r) for r in rows]
+        return [self._located(r) for r in rows]
+
+    def _located(self, row):
+        return {**row, **{key: str(self.db_path.parent / Path(row[key]).name)
+                          for key in ('path', 'builder_path')}}
 
     def _version_row(self, version=None):
         if not self.exists():
@@ -292,4 +290,4 @@ class PipelineStore:
                 f"No pipeline version in {self.db_path}" if version is None
                 else f"No pipeline version {version!r} in {self.db_path}"
             )
-        return row
+        return self._located(row)

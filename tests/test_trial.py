@@ -645,7 +645,14 @@ class TestCollectorStore:
         self._reg(tmp_path)
         entity = CollectorStore(tmp_path).get_entity('m')
         assert entity.collector == 'mllabs.MetricCollector'
-        assert entity.path == str(tmp_path / 'm')
+        assert entity.path is None
+
+    def test_only_an_explicit_path_is_stored(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        Collectors(tmp_path / 'reg').set_collector(
+            'm', 'mllabs.MetricCollector', 'mllabs._connector.Connector', path='elsewhere',
+            params={'metric_func': {'__callable__': 'sklearn.metrics.accuracy_score'}, 'output_var': '*'})
+        assert CollectorStore(tmp_path / 'reg').get_entity('m').path == str(tmp_path / 'elsewhere')
 
     def test_entity_describes_the_connector(self, tmp_path):
         """The spec is recorded exactly as given — no more auto-populating
