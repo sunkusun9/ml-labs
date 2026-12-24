@@ -787,6 +787,7 @@ class Experimenter(OsLogMixin):
             return
 
         logger.info(f"Experimenting {len(jobs)} job(s)")
+        self._reopen_outers({(j.name, j.outer_idx) for j in jobs})
         errors = self._run_trial_jobs(
             jobs, collectors,
             lambda base: TrialHistTracker(
@@ -801,6 +802,15 @@ class Experimenter(OsLogMixin):
                         f"{len(errors)} error(s): {error_names}")
         else:
             logger.info(f"Exp complete: {len(jobs)} job(s)")
+
+    def _reopen_outers(self, outers):
+        built = {(r['trial_name'], r['outer_idx'])
+                 for r in self.trial_store.get_hist(experimenter=self.name, status='built')}
+        for name, outer_idx in outers & built:
+            self.trial_store.remove_hist(name, self.name, outer_idx, status='built')
+        for c in self.collectors:
+            for name, outer_idx in outers:
+                c.abort_node(name, outer_idx)
 
     def recollect(self, collectors=None, trials=None, n_jobs=1, gpu_id_list=None,
                   logger=None):

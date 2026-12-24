@@ -926,6 +926,54 @@ class TestOuterFoldIsTheRerunUnit:
         ds = e.collectors.get_collector('stk').get_dataset(e)
         assert len(ds) == int(len(e.data.data) * 0.2) * 2
 
+    def _interrupt_at(self, monkeypatch, n):
+        import mock
+        fit = mock.FlakyPredictor.fit
+
+        def interrupted(self, X, y=None):
+            if mock.FlakyPredictor.fits == n:
+                raise KeyboardInterrupt
+            return fit(self, X, y)
+        monkeypatch.setattr(mock.FlakyPredictor, 'fit', interrupted)
+
+    def test_an_interrupted_rerun_still_owes_its_outer(self, built_exp_inner, monkeypatch):
+        import mock
+        mock.FlakyPredictor.fits = 0
+        first_inner_fails = Trial('flaky', 'mock.FlakyPredictor', EDGES, params={'fail_at': 3})
+        self._stacking(built_exp_inner.e)
+        _run(built_exp_inner, first_inner_fails)
+
+        with monkeypatch.context() as m:
+            self._interrupt_at(m, 7)
+            with pytest.raises(KeyboardInterrupt):
+                self._reopen(built_exp_inner).exp(['flaky'])
+
+        e = self._reopen(built_exp_inner)
+        assert e._pending_folds('flaky') == [(1, 0), (1, 1), (1, 2)]
+        e.exp(['flaky'])
+        assert e._pending_folds('flaky') == []
+        assert len(e.collectors.get_collector('stk').get_dataset(e)) == 40
+
+    def test_an_interrupted_rerun_keeps_errors_not_reached(self, built_exp_inner, flaky, monkeypatch):
+        import mock
+        e = built_exp_inner.e
+        _run(built_exp_inner, flaky, collectors=[])
+        with monkeypatch.context() as m:
+            self._interrupt_at(m, mock.FlakyPredictor.fits)
+            with pytest.raises(KeyboardInterrupt):
+                e.exp(['flaky'])
+        status = e.trial_store.get_status('flaky', e.name)
+        assert status == {(0, 0): 'built', (0, 1): 'built', (0, 2): 'built', (1, 1): 'error'}
+
+    def test_a_rerun_does_not_mix_in_the_failed_pass(self, built_exp_inner):
+        import mock
+        mock.FlakyPredictor.fits = 0
+        first_inner_fails = Trial('flaky', 'mock.FlakyPredictor', EDGES, params={'fail_at': 3})
+        sc = self._stacking(built_exp_inner.e)
+        _run(built_exp_inner, first_inner_fails)
+        _run(built_exp_inner, first_inner_fails)
+        assert not any(sc._buf.get('flaky', {}).values())
+
     def test_model_attr_partial_outer_survives_a_restart(self, built_exp_inner, flaky):
         mac = self._model_attr(built_exp_inner.e)
         _run(built_exp_inner, flaky, collectors=[mac.name])

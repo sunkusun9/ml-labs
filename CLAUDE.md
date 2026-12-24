@@ -349,6 +349,7 @@ trial_seq(id)  -- 오토인크리먼트뿐, next_name()의 전역 카운터
       - **단, job이 생길 자리에서만 따진다** — fold 상태를 먼저 보고 남은 게 없으면 버전 대조 없이 넘어간다. 쓸 결과가 없으면 잘못 쌓일 것도 없고, "같은 이름을 다시 넘기면 이어진다"가 완료된 라운드에 대해서도 참이어야 한다(안 그러면 노트북을 위에서부터 다시 돌리는 게 에러가 된다). 일부 fold만 남았으면 그대로 거부 — 거기가 정확히 새 결과가 옛 결과 옆에 붙는 자리다
     - **`_make_jobs(trials)`가 fold 조합을 만든다** — 이름마다 `(outer_idx, inner_idx)` 전 조합을 돌며 `Job(name, spec, outer_idx, inner_idx, flow, need_gpu)` 생성. skip 판정은 `trial_store.get_status(name, self.name)`의 fold별 status로만 하므로, **같은 이름을 다시 넘기면 중단된 실행이 이어진다**(반복이 아니라). 정의 조회·spec·GPU 판정은 fold당이 아니라 이름당 1회
       - **재실행 단위는 outer fold다** — outer 하나에 `'built'`가 아닌 inner가 하나라도 있으면 그 outer의 inner를 전부 다시 돈다. inner를 모아 집계하는 Collector(Stacking/ModelAttr/Process)는 outer가 찰 때까지 inner를 메모리에 들고 있어서, 끝난 inner가 `'built'`로 스킵되면 그 outer는 영영 안 찬다(실패 후 재실행, 다른 세션에서 이어 돌리기 둘 다). 판정은 이력만 보고 하고 실패 시점엔 아무것도 안 지운다 — 멀티워커에서 늦게 끝난 형제 fold가 `'built'`를 다시 쓰는 경합이 없다. 다시 수집돼도 덮어쓰기라 중복이 없다. 대가는 실패한 outer의 나머지 inner 재실행뿐
+      - **다시 돌 outer는 시작 전에 비운다**(`_reopen_outers`) — 그 outer의 `'built'` 행과 Collector 버퍼. 안 비우면 재실행이 도중에 끊겼을 때 옛 `'built'` 행과 새 행이 합쳐져 다 끝난 outer로 보이고, 버퍼에 남은 옛 inner가 새 inner와 섞여 저장된다. `'error'` 행은 남긴다 — 어차피 미완성으로 판정되고, 아직 다시 안 돈 실패의 기록이라서
     - `TrialHistTracker`가 fold별 done/error를 이력에 기록(등록은 안 함)
   - `n_jobs`는 실제 작업 수로 상한 처리 (`min(n_jobs, len(jobs))`) — 유휴 워커/progress bar 방지
   - `get_node_info()`: 노드 요약 Markdown

@@ -352,9 +352,10 @@ class TrialStore(ArtifactStore):
             for r in self.get_hist(trial_name=trial_name, experimenter=experimenter)
         }
 
-    def remove_hist(self, trial_name=None, experimenter=None):
+    def remove_hist(self, trial_name=None, experimenter=None, outer_idx=None, status=None):
         where, params = [], []
-        for column, value in (('trial_name', trial_name), ('experimenter', experimenter)):
+        for column, value in (('trial_name', trial_name), ('experimenter', experimenter),
+                              ('outer_idx', outer_idx), ('status', status)):
             if value is not None:
                 where.append(f"{column} = ?")
                 params.append(value)
