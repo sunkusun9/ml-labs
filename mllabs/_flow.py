@@ -331,16 +331,17 @@ class InferenceDataFlow:
     """In-memory graph traversal for Inferencer. No disk or cache dependency.
 
     Holds one processor per node (single split). Only 'X' edges are resolved —
-    'y' / 'sample_weight' edges are training-only and ignored at inference time.
+    'y' / 'sample_weight' edges are training-only and ignored at inference
+    time, except on an X-less node, whose 'y' is its input.
     """
 
     def __init__(self):
         self.node_objs = {}    # {name: obj}
-        self._node_edges = {}  # {name: X-only edges}
+        self._node_edges = {}  # {name: edges process() needs}
 
     def add_node(self, name, obj, edges):
         self.node_objs[name] = obj
-        self._node_edges[name] = {k: v for k, v in edges.items() if k == 'X'}
+        self._node_edges[name] = _process_edges(edges)
 
     def get_data(self, source_data, edges, memo=None):
         """Resolve edges against source_data through the node graph.

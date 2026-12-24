@@ -175,6 +175,25 @@ class TestProcess:
             inf.process(sample_data, nodes='nope')
 
 
+    def test_x_less_node_matches_the_trainer(self, tmp_path, pipeline, sample_data):
+        data = sample_data.assign(cat=np.where(sample_data['f1'] > 0, 'a', 'b'))
+        pipeline.set_grp('label', processor='sklearn.preprocessing.LabelEncoder',
+                         method='transform', edges={'y': '{cat}'})
+        pipeline.set_node('le', grp='label')
+        trainer = _make_trainer(pipeline, 't_le', data, tmp_path / 'trainer_t_le',
+                                splitter=KFold(n_splits=2, shuffle=True, random_state=0))
+        trainer.set_pipeline(pipeline.build())
+        trainer.train([Predictor('dt_le', DT, {'X': 'scaler:(*) + le:(*)', 'y': '{target}'},
+                                 params={'random_state': 42})])
+
+        new_data = data.drop(columns='target')
+        expected = [unwrap(o) for o in trainer.process(new_data)]
+        result = trainer.to_inferencer().process(new_data, agg=None)
+        assert len(result) == len(expected) == 2
+        for a, b in zip(result, expected):
+            pd.testing.assert_frame_equal(a, b)
+
+
 class TestSaveLoad:
     def test_save_load_roundtrip(self, trained_trainer, tmp_path):
         inf = trained_trainer.to_inferencer()

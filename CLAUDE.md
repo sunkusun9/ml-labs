@@ -425,7 +425,7 @@ columns(name, version, col, pos, dtype, since)                  PK(name, version
   - `_fold_edges(name)`: `edges`는 두 pkl 어디에도 없어서 `store.get_fold_info(...)`(fold당 쿼리 1회, 아티팩트 안 건드림)에서 온다. **미스면 재조회** — 빌드 전에 이미 fold 스냅샷을 읽어둔 flow가 있고, 빌드는 flow에 아무것도 안 건네므로 옛 스냅샷으로 답하면 안 된다
   - 여기 올라오는 건 Pipeline 노드뿐이다 — Trial은 애초에 아무것도 안 남기고 Trainer의 Predictor는 자기 store에 있어서, 둘 다 이 store에 아티팩트를 두지 않는다(학습된 모델이 메모리로 딸려 들어오지 않음). 다른 데서 들고 온 걸 쓰려면 `node_objs`에 직접 넣으면 된다(`Trainer.process`) — store보다 먼저 조회된다
   - `get_data(source_data, edges)` → `{key: data}`
-  - **`process`에 먹일 입력은 `X`만 푼다**(`_process_edges` — `X`가 없는 X-less 노드만 edges 그대로). `y`/`sample_weight`는 fit 전용이라, 타깃이 없는 새 데이터/외부 데이터도 `Trainer.process`와 `ProcessCollector`(`get_ext`)로 예측할 수 있다
+  - **`process`에 먹일 입력은 `X`만 푼다**(`_process_edges` — `X`가 없는 X-less 노드만 edges 그대로). `y`/`sample_weight`는 fit 전용이라, 타깃이 없는 새 데이터/외부 데이터도 `Trainer.process`와 `ProcessCollector`(`get_ext`)로 예측할 수 있다. `InferenceDataFlow`도 같은 함수를 쓴다
 - **TrainDataFlow** (DataFlow 상속): 노드 빌드 기능 추가. `store`를 그대로 받아 `super().__init__(store, outer_idx=, inner_idx=)`로 넘김 — fold별로 자기 NodeStore를 새로 만들지 않음
   - `data_source`: DataWrapperProvider (train/valid/**test** 제공 — `test_idx` 보유). 셋 다 복사본이 아니라 **`RowSlice`**(`_data_wrapper.py`)를 낸다 — `get_columns`/`select_by_dtype`는 전체 데이터에서 답하고(컬럼·dtype이 같으므로), 행 복사는 `select_columns`에서 컬럼을 좁힌 **뒤에만** 한다. 세그먼트가 500개 중 3개 컬럼을 읽으면 3개만 복사
   - `outer_idx`/`inner_idx`는 NodeStore 키(아티팩트 경로, history row) 전용 — DataCache 키에는 안 들어감(`self.scope`가 대신함). **Trainer도 자연스러운 `(split_idx, 0)`을 그대로 쓴다**
