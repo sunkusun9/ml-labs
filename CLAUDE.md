@@ -853,6 +853,7 @@ published라서 `versions` 테이블에 status 컬럼도 없다(행의 존재가
   - `resolve_node_adapter(processor, adapter_spec)`: `adapter_spec` 있으면 `resolve_instance(adapter_spec)`, 없으면 `get_adapter(processor)`(processor 클래스명 기반 디폴트 — 문자열이면 `rpartition('.')[-1]`로 bare/`"module.ClassName"` 둘 다 처리, 클래스/인스턴스면 `.__name__`/`.__class__.__name__`)
   - GPU 판정(`need_gpu`)도 이 함수로 resolve — Trial은 `_make_jobs`가, 노드는 `_make_node_jobs`가 job 생성 시점에 이름당 1회 resolve해 `Job.need_gpu`에 박아 넣는다(executor 쪽엔 GPU 판정 캐시가 없다 — job 리스트가 이미 분류돼 있음)
   - **GPU 파라미터 주입도 같은 판정을 쓴다** — 각 어댑터의 `get_params`는 `gpu_id_list`가 있고 `get_gpu_usage(params) != GPU_NO`일 때만 `inject_gpu_id`를 부른다. CPU로 판정된 job도 GPU를 가진 프로세스에서 돌 수 있어서(단일 프로세스, 유휴 GPU 워커) 프로세스에 GPU가 있다는 것만으로는 근거가 안 된다
+- **CPU 스레드 분배(`n_threads`)**: `_execute_multi`가 `가용 코어 // 워커 수`(최소 1)를 `ProcessWorker`에 넘기고, `get_params(..., n_threads=)`로 어댑터에 닿는다. LightGBM/XGBoost는 `n_jobs`, CatBoost는 `thread_count`에 넣되 **사용자가 스레드 수를 (별칭으로라도) 지정했으면 안 건드린다**. 워커마다 전 코어를 잡으면 서로 밀어내 수십 배 느려지기 때문. 단일 프로세스는 `None` — 라이브러리 기본값 그대로. `get_fit_params`에는 안 넘어간다
 - **레지스트리** (`adapter/__init__.py`): `MODEL_ADAPTERS`(모델명→인스턴스), `get_adapter(model_or_name)`. `NNAdapter`는 TF를 top-level import하므로 **지연 로드** — `_LAZY_ADAPTERS`(`NNClassifier`/`NNRegressor`)로 first-use 시 인스턴스화·캐시, 모듈 `__getattr__`로 `NNAdapter` 심볼 노출 → `import mllabs`가 TF를 끌어오지 않음
 
 ## Sampler (`sampler/` 패키지)

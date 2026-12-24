@@ -42,12 +42,13 @@ class LightGBMAdapter(ModelAdapter):
         params['gpu_device_id'] = gpu_id
         return params
 
-    def get_params(self, params, gpu_id_list=None, monitor=None, single_worker=True):
+    def get_params(self, params, gpu_id_list=None, monitor=None, n_threads=None):
         if gpu_id_list and self.get_gpu_usage(params) != GPU_NO:
             params = self.inject_gpu_id(params, gpu_id_list[0])
         params = {k: v for k, v in params.items() if k not in ['early_stopping', 'eval_metric', 'gpu']}
-        if not single_worker:
-            params['n_jobs'] = 1
+        chosen = {'n_jobs', 'num_threads', 'num_thread', 'nthread', 'nthreads'} & params.keys()
+        if n_threads is not None and not chosen:
+            params['n_jobs'] = n_threads
         return params
 
     def get_process_data(self, data):
@@ -57,7 +58,7 @@ class LightGBMAdapter(ModelAdapter):
             return x.to_pandas()
         return x
 
-    def get_fit_params(self, train_data, valid_data=None, params=None, monitor=None, single_worker=True):
+    def get_fit_params(self, train_data, valid_data=None, params=None, monitor=None):
         from .._data_wrapper import unwrap
 
         fit_params = super().get_fit_params(train_data, valid_data, params, monitor)

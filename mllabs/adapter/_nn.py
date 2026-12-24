@@ -52,7 +52,7 @@ class NNAdapter(ModelAdapter):
         params['device'] = f'/GPU:{gpu_id}'
         return params
 
-    def get_params(self, params, gpu_id_list=None, monitor=None, single_worker=False):
+    def get_params(self, params, gpu_id_list=None, monitor=None, n_threads=None):
         if params is None:
             return {}
         params = params.copy()
@@ -61,7 +61,7 @@ class NNAdapter(ModelAdapter):
         params.pop('gpu', None)
         return params
 
-    def get_fit_params(self, train_data, valid_data=None, params=None, monitor=None, single_worker=False):
+    def get_fit_params(self, train_data, valid_data=None, params=None, monitor=None):
         from .._data_wrapper import unwrap
 
         fit_params = super().get_fit_params(train_data, valid_data, params, monitor)

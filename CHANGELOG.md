@@ -43,6 +43,12 @@ one: reading results, finding and filling gaps, promotion and status (#156).
 - A model that did not ask for a GPU no longer gets GPU params just because
   `gpu_id_list` was given. LightGBM, XGBoost and CatBoost models that relied on
   it now run on the CPU; set `'gpu': 'yes'` to keep them on the GPU (#158)
+- With `n_jobs > 1`, LightGBM, XGBoost and CatBoost models each get the
+  available cores divided by the number of workers. XGBoost and CatBoost used
+  to claim every core in every worker, and LightGBM was fixed at one thread
+  even when `n_jobs` was given; a thread count set in `params` is now kept.
+  A custom adapter's `get_params` takes `n_threads` in place of
+  `single_worker`, and `get_fit_params` no longer receives either (#158)
 - Projects created by earlier releases are not migrated: publishing a new
   Pipeline version in one fails, and its Collectors keep the paths they were
   stored with. Create the project again (#158)

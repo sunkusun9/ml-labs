@@ -303,7 +303,7 @@ class TestGpuInjectionFollowsTheVerdict:
         adapter = _gpu_adapter(name)
         before = dict(params)
         assert adapter.get_gpu_usage(params) != 'no'
-        given = adapter.get_params(params, gpu_id_list=[1], single_worker=True)
+        given = adapter.get_params(params, gpu_id_list=[1])
         assert {k: v for k, v in given.items() if k != 'callbacks'} == injected
         assert params == before
 
@@ -321,3 +321,52 @@ class TestGpuInjectionFollowsTheVerdict:
                                 params={'n_estimators': 2, 'verbosity': -1}))
         project.exp('cv', ['lgb'], gpu_id_list=[0])
         assert project.error_trials() == []
+
+
+_THREAD_MODELS = {
+    'LightGBM': ('lightgbm.LGBMClassifier', 'n_jobs', {'n_estimators': 2, 'verbosity': -1}),
+    'XGBoost': ('xgboost.XGBClassifier', 'n_jobs', {'n_estimators': 2}),
+    'CatBoost': ('catboost.CatBoostClassifier', 'thread_count',
+                 {'n_estimators': 2, 'verbose': 0, 'allow_writing_files': False}),
+}
+
+
+class TestWorkersShareTheCores:
+    def _threads(self, tmp_path, name, n_jobs):
+        pytest.importorskip(name.lower())
+        from mllabs import Predictor, Project
+        processor, key, params = _THREAD_MODELS[name]
+        rng = np.random.default_rng(0)
+        project = Project(tmp_path / 'proj')
+        project.datasets.set('train', pd.DataFrame({
+            'f1': rng.normal(size=60), 'target': rng.integers(0, 2, 60)}))
+        trainer = project.set_trainer('final', 'train')
+        edges = {'X': '{f1}', 'y': '{target}'}
+        trainer.train([
+            Predictor('free', processor, edges, method='predict', params=params),
+            Predictor('fixed', processor, edges, method='predict', params={**params, key: 3}),
+        ], n_jobs=n_jobs)
+        assert trainer.predictor_statuses() == {'free': 'trained', 'fixed': 'trained'}
+        return {p: trainer.predictor_store.get_obj(p, 0, 0).obj.get_params().get(key)
+                for p in ('free', 'fixed')}
+
+    @pytest.mark.parametrize('name', list(_THREAD_MODELS))
+    def test_each_worker_gets_its_share(self, tmp_path, name):
+        import os
+        share = max(1, len(os.sched_getaffinity(0)) // 2)
+        assert self._threads(tmp_path, name, n_jobs=2) == {'free': share, 'fixed': 3}
+
+    @pytest.mark.parametrize('name', list(_THREAD_MODELS))
+    def test_a_single_process_is_not_limited(self, tmp_path, name):
+        threads = self._threads(tmp_path, name, n_jobs=1)
+        assert threads['free'] in (None, -1)
+        assert threads['fixed'] == 3
+
+    @pytest.mark.parametrize('name, params', [
+        ('LightGBM', {'num_threads': 3}),
+        ('LightGBM', {'nthread': 3}),
+        ('XGBoost', {'nthread': 3}),
+    ])
+    def test_an_alias_counts_as_a_chosen_thread_count(self, name, params):
+        given = _gpu_adapter(name).get_params(params, n_threads=8)
+        assert {k: v for k, v in given.items() if k != 'callbacks'} == params

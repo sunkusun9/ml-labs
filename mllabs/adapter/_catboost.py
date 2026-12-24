@@ -34,17 +34,13 @@ class CatBoostAdapter(ModelAdapter):
         params['devices'] = str(gpu_id)
         return params
 
-    def get_params(self, params, gpu_id_list=None, monitor=None, single_worker=False):
-        if params is None:
-            return {}
-        params = params.copy()
+    def get_params(self, params, gpu_id_list=None, monitor=None, n_threads=None):
+        params = dict(params or {})
         if gpu_id_list and self.get_gpu_usage(params) != GPU_NO:
             params = self.inject_gpu_id(params, gpu_id_list[0])
         params.pop('gpu', None)
-        """
-        if not single_worker:
-            params['thread_count'] = 1
-        """
+        if n_threads is not None and 'thread_count' not in params:
+            params['thread_count'] = n_threads
         return params
 
     def get_process_data(self, data):
@@ -54,7 +50,7 @@ class CatBoostAdapter(ModelAdapter):
             return x.to_pandas()
         return x
 
-    def get_fit_params(self, train_data, valid_data=None, params=None, monitor=None, single_worker=False):
+    def get_fit_params(self, train_data, valid_data=None, params=None, monitor=None):
         """CatBoost의 fit 파라미터 구성"""
         from .._data_wrapper import unwrap
 
