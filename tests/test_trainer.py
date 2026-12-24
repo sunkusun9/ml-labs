@@ -705,3 +705,41 @@ class TestSaveLoad:
         assert loaded.get_n_splits() == trainer.get_n_splits()
         loaded.reset_nodes(['scaler'])  # uses the restored pipeline
         assert loaded.get_status('scaler') is None
+
+
+class TestTrainerOsLog:
+    def _chatty(self, pipeline, sample_data, sp_v):
+        pipeline.set_grp('nc', processor='mock.NativeChatterStage',
+                         method='transform', edges={'X': '{f1}'})
+        pipeline.set_node('nc_node', grp='nc')
+        trainer = _make_trainer(pipeline, sample_data, sp_v)
+        trainer.set_pipeline(pipeline.build())
+        return trainer
+
+    def test_single_worker_goes_to_the_master_log(self, pipeline, sample_data, sp_v, capfd):
+        trainer = self._chatty(pipeline, sample_data, sp_v)
+        with trainer.os_log():
+            trainer.train(n_jobs=1)
+        out, err = capfd.readouterr()
+        assert 'NATIVE_STDOUT_XYZ' not in out
+        assert 'NATIVE_STDERR_XYZ' not in err
+        master = trainer.get_worker_logs('master')
+        assert 'NATIVE_STDOUT_XYZ' in master
+        assert 'NATIVE_STDERR_XYZ' in master
+
+    def test_workers_are_captured_without_opening(self, pipeline, sample_data, sp_v, capfd):
+        trainer = self._chatty(pipeline, sample_data, sp_v)
+        trainer.train(n_jobs=2)
+        out, _ = capfd.readouterr()
+        assert 'NATIVE_STDOUT_XYZ' not in out
+        logs = trainer.get_worker_logs()
+        assert 'master' not in logs
+        assert 'NATIVE_STDOUT_XYZ' in '\n'.join(logs.values())
+
+    def test_a_reopened_trainer_can_capture(self, pipeline, sample_data, sp_v):
+        trainer = self._chatty(pipeline, sample_data, sp_v)
+        loaded = Trainer.load_trainer(trainer.path, trainer.datastore)
+        with loaded.os_log():
+            with pytest.raises(RuntimeError, match='already open'):
+                loaded.open_os_log()
+        assert 'master' in loaded.get_worker_logs()
