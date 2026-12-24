@@ -256,3 +256,68 @@ class TestEarlyStoppingWatchesValid:
         model = CatBoostRegressor(iterations=self.N_ROUNDS, early_stopping_rounds=10, verbose=False)
         model.fit(**fit_params)
         assert model.get_best_iteration() < self.N_ROUNDS // 2
+
+
+def _gpu_adapter(name):
+    pytest.importorskip({'LightGBM': 'lightgbm', 'XGBoost': 'xgboost',
+                         'CatBoost': 'catboost', 'NN': 'tensorflow'}[name])
+    from mllabs import adapter
+    return getattr(adapter, f'{name}Adapter')()
+
+
+class TestGpuInjectionFollowsTheVerdict:
+    @pytest.mark.parametrize('name, params', [
+        ('LightGBM', {}),
+        ('LightGBM', {'device': 'cpu'}),
+        ('LightGBM', {'gpu': None, 'device': 'gpu'}),
+        ('XGBoost', {}),
+        ('XGBoost', {'device': 'cpu'}),
+        ('XGBoost', {'gpu': None}),
+        ('CatBoost', {}),
+        ('CatBoost', {'task_type': 'CPU'}),
+        ('CatBoost', {'gpu': None}),
+        ('NN', {'gpu': None}),
+        ('NN', {'device': '/CPU:0'}),
+    ])
+    def test_a_cpu_job_keeps_its_params(self, name, params):
+        adapter = _gpu_adapter(name)
+        assert adapter.get_gpu_usage(params) == 'no'
+        given = adapter.get_params(params, gpu_id_list=[1])
+        assert given == adapter.get_params(params)
+
+    @pytest.mark.parametrize('name, params, injected', [
+        ('LightGBM', {'gpu': 'yes'}, {'device': 'gpu', 'gpu_device_id': 1}),
+        ('LightGBM', {'device': 'gpu'}, {'device': 'gpu', 'gpu_device_id': 1}),
+        ('LightGBM', {'device': 'cuda'}, {'device': 'cuda', 'gpu_device_id': 1}),
+        ('LightGBM', {'device_type': 'cuda'}, {'device_type': 'cuda', 'gpu_device_id': 1}),
+        ('LightGBM', {'gpu': 'yes', 'device': 'cuda'}, {'device': 'cuda', 'gpu_device_id': 1}),
+        ('XGBoost', {'gpu': 'yes'}, {'device': 'cuda:1'}),
+        ('XGBoost', {'device': 'cuda'}, {'device': 'cuda:1'}),
+        ('XGBoost', {'device': 'gpu'}, {'device': 'cuda:1'}),
+        ('CatBoost', {'gpu': 'yes'}, {'task_type': 'GPU', 'devices': '1'}),
+        ('CatBoost', {'task_type': 'GPU'}, {'task_type': 'GPU', 'devices': '1'}),
+        ('NN', {}, {'device': '/GPU:1'}),
+        ('NN', {'gpu': 'yes'}, {'device': '/GPU:1'}),
+    ])
+    def test_a_gpu_job_gets_the_id_it_was_handed(self, name, params, injected):
+        adapter = _gpu_adapter(name)
+        before = dict(params)
+        assert adapter.get_gpu_usage(params) != 'no'
+        given = adapter.get_params(params, gpu_id_list=[1], single_worker=True)
+        assert {k: v for k, v in given.items() if k != 'callbacks'} == injected
+        assert params == before
+
+    def test_an_auto_trial_runs_on_the_cpu_when_a_gpu_is_handed_out(self, tmp_path):
+        pytest.importorskip('lightgbm')
+        from sklearn.model_selection import KFold
+        from mllabs import Project, Trial
+        rng = np.random.default_rng(0)
+        project = Project(tmp_path / 'proj')
+        project.datasets.set('train', pd.DataFrame({
+            'f1': rng.normal(size=60), 'target': rng.integers(0, 2, 60)}))
+        project.set_experimenter('cv', 'train', sp=KFold(2))
+        project.set_trial(Trial('lgb', 'lightgbm.LGBMClassifier',
+                                {'X': '{f1}', 'y': '{target}'}, method='predict',
+                                params={'n_estimators': 2, 'verbosity': -1}))
+        project.exp('cv', ['lgb'], gpu_id_list=[0])
+        assert project.error_trials() == []

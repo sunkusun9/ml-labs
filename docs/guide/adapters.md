@@ -122,14 +122,23 @@ The `gpu` key in node `params` controls GPU routing and injection. It is strippe
 | `'yes'` | Enable GPU: node is routed to a GPU worker and the adapter injects GPU device params |
 | `None` | Disable GPU explicitly |
 
-**Adapters inject GPU device params whenever the process running the job was given a GPU, unless `'gpu'` is `None`.** That includes `'auto'`: with `gpu_id_list=[0]`, a job that did not ask for a GPU can still land on a process that has one. Set `'gpu': None` on a model that must stay on the CPU.
+Routing and injection use the same decision, so a model that did not ask for a GPU keeps its params even when `gpu_id_list` is given. With `'auto'`, these count as asking for one:
+
+| Adapter | Uses a GPU under `'auto'` when |
+|---------|--------------------------------|
+| `XGBoostAdapter` | `device` starts with `'cuda'` or `'gpu'` |
+| `CatBoostAdapter` | `task_type='GPU'` |
+| `LightGBMAdapter` | `device` (or `device_type`) is `'gpu'` or `'cuda'` |
+| `NNAdapter` | always, unless `device` names a CPU |
+
+TensorFlow picks a visible GPU by itself, so for an NN model `'gpu': None` only stops the routing and injection. Set `'device': '/CPU:0'` to keep one on the CPU.
 
 | Adapter | Injected params |
 |---------|----------------|
 | `XGBoostAdapter` | `device='cuda:{gpu_id}'` |
 | `CatBoostAdapter` | `task_type='GPU'`, `devices='{gpu_id}'` |
 | `NNAdapter` | `device='/GPU:{gpu_id}'` |
-| `LightGBMAdapter` | `device='gpu'`, `gpu_device_id={gpu_id}` |
+| `LightGBMAdapter` | `device='gpu'` (a given `'cuda'` is kept), `gpu_device_id={gpu_id}` |
 
 ### LightGBM
 
@@ -139,7 +148,7 @@ Trial('lgbm_gpu', 'lightgbm.LGBMClassifier', edges, method='predict',
               'gpu': 'yes'})   # injects device='gpu', gpu_device_id={gpu_id}
 ```
 
-This needs a LightGBM built with GPU support. The injected `device` replaces one given in `params`, so `device='cuda'` does not survive it.
+This needs a LightGBM built with GPU support. For a CUDA build, give `'device': 'cuda'`.
 
 ### XGBoost
 

@@ -40,6 +40,9 @@ one: reading results, finding and filling gaps, promotion and status (#156).
   another pipeline version are not
 - `MetricCollector.get_metrics` columns are `(outer, inner, split)`, numbered
   by the stored folds, so a missing fold stays visibly missing
+- A model that did not ask for a GPU no longer gets GPU params just because
+  `gpu_id_list` was given. LightGBM, XGBoost and CatBoost models that relied on
+  it now run on the CPU; set `'gpu': 'yes'` to keep them on the GPU (#158)
 - Projects created by earlier releases are not migrated: publishing a new
   Pipeline version in one fails, and its Collectors keep the paths they were
   stored with. Create the project again (#158)
@@ -73,6 +76,9 @@ one: reading results, finding and filling gaps, promotion and status (#156).
   trained. It used to store the new definition and keep the old model, and
   `to_inferencer()` shipped that pair. A refused call no longer registers any
   of the Predictors it was given (#158)
+- GPU detection recognises LightGBM's `device='cuda'` and `device_type`, and
+  XGBoost's `device='gpu'`; LightGBM's `'cuda'` is no longer replaced by
+  `'gpu'`. NN models follow `'gpu': None` and a CPU `device` (#158)
 - README and docs examples run as written, and descriptions of the adapter
   interface, GPU settings and Collector registration match the code
 

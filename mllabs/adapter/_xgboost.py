@@ -47,7 +47,7 @@ class XGBoostAdapter(ModelAdapter):
             return GPU_NO
         if gpu == 'auto':
             device = (params or {}).get('device', '')
-            return GPU_YES if isinstance(device, str) and 'cuda' in device else GPU_NO
+            return GPU_YES if str(device).startswith(('cuda', 'gpu')) else GPU_NO
         return GPU_YES
 
     def inject_gpu_id(self, params, gpu_id):
@@ -61,9 +61,9 @@ class XGBoostAdapter(ModelAdapter):
         else:
             params = params.copy()
 
-        gpu = params.pop('gpu', 'auto')
-        if gpu is not None and gpu_id_list:
-            params['device'] = f'cuda:{gpu_id_list[0]}'
+        if gpu_id_list and self.get_gpu_usage(params) != GPU_NO:
+            params = self.inject_gpu_id(params, gpu_id_list[0])
+        params.pop('gpu', None)
 
         if self.verbose > 0 and self.verbose < 1:
             n_estimators = params.get('n_estimators', 100)

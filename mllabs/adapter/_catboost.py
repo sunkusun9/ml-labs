@@ -37,12 +37,10 @@ class CatBoostAdapter(ModelAdapter):
     def get_params(self, params, gpu_id_list=None, monitor=None, single_worker=False):
         if params is None:
             return {}
-        gpu = params.get('gpu', 'auto')
         params = params.copy()
+        if gpu_id_list and self.get_gpu_usage(params) != GPU_NO:
+            params = self.inject_gpu_id(params, gpu_id_list[0])
         params.pop('gpu', None)
-        if gpu is not None and gpu_id_list:
-            params['task_type'] = 'GPU'
-            params['devices'] = str(gpu_id_list[0])
         """
         if not single_worker:
             params['thread_count'] = 1
