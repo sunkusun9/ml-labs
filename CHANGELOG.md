@@ -40,6 +40,9 @@ one: reading results, finding and filling gaps, promotion and status (#156).
   another pipeline version are not
 - `MetricCollector.get_metrics` columns are `(outer, inner, split)`, numbered
   by the stored folds, so a missing fold stays visibly missing
+- Projects created by earlier releases are not migrated: publishing a new
+  Pipeline version in one fails, and its Collectors keep the paths they were
+  stored with. Create the project again (#158)
 
 ### Removed
 
@@ -61,11 +64,11 @@ one: reading results, finding and filling gaps, promotion and status (#156).
   stored as a path. A project opened from another working directory found no
   collected results, and `remove_collector`/`exist='replace'` on a copied
   project deleted the original's. An explicit `path=` is stored as an absolute
-  path. Collectors registered earlier keep their stored path (#158)
+  path (#158)
 - Pipeline version files are located from the project's own `pipeline/`
   directory. A moved or renamed project could not load or build a Pipeline, and
-  `remove_pipeline_version` on a copied project deleted the original's files.
-  Existing projects work without changes (#158)
+  `remove_pipeline_version` on a copied project deleted the original's files
+  (#158)
 - README and docs examples run as written, and descriptions of the adapter
   interface, GPU settings and Collector registration match the code
 

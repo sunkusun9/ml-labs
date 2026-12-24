@@ -727,7 +727,7 @@ published라서 `versions` 테이블에 status 컬럼도 없다(행의 존재가
 - **강등이 없어서 pickle된 status가 영구히 정확하다.** `publish()`가 pickle 뜨기 전에 `status = PUBLISHED`를 박고, 그걸 뒤집는 호출이 없다 — 이미 내준 사본을 갱신할 방법이 없으므로 강등 가능한 상태를 두면 객체가 거짓말을 하게 된다. 상태를 둘로 줄인 이유 중 하나가 이것
 - **삭제는 최신만 불가**(`Project.remove_pipeline_version`). 최신이 곧 "번호를 안 주면 이것"이라, 지우면 다음 `set_experimenter`가 조용히 다른 정의를 채택한다. 그 외 버전은 자유 — 지워도 그걸로 돌린 것은 안 깨진다(각자 `pipeline.pkl` 사본을 가짐)
 - **publish는 built Pipeline과 빌더를 둘 다 저장**한다(`v{n}.pkl` / `v{n}_builder.pkl`). `build()`가 grp 상속을 해소해버려서 built 스냅샷은 편집 가능한 정의로 되돌아올 수 없기 때문 — 되돌리기 기능도, 빌더 스냅샷을 읽는 메소드도 아직 없고 파일만 남겨 그 문을 열어둔 것(피클된 빌더는 원래 db 경로를 들고 있으므로, 읽는 기능을 만들 땐 그 연결부터 끊어야 한다)
-  - `versions`의 `path`/`builder_path`엔 **파일 이름만** 저장하고, 읽을 때 `pipeline.db`가 있는 디렉토리와 합친다(`_located` — 전체 경로가 저장된 행도 이름만 쓴다). 그래서 프로젝트를 옮기거나 복사해도 자기 파일만 읽고 지운다
+  - `versions`엔 **번호만** 있다. 파일 위치는 번호와 `pipeline.db`가 있는 디렉토리로 계산한다(`_version_files`) — 그래서 프로젝트를 옮기거나 복사해도 자기 파일만 읽고 지운다
 
 **게이트는 두 층이다.**
 - **채택**: `Experimenter.set_pipeline`/`Trainer.set_pipeline` 둘 다 `require_published_pipeline` —
@@ -958,7 +958,7 @@ published라서 `versions` 테이블에 status 컬럼도 없다(행의 존재가
 
   pipeline/                         # 프로젝트당 하나
     pipeline.db                     # PipelineBuilder 노드/그룹 정의(= open 버전)
-                                    #   + versions(version PK, path, builder_path)
+                                    #   + versions(version PK)
                                     #   status 컬럼 없음 — 행이 있으면 published,
                                     #   draft는 여기 안 온다
     v{n}.pkl                        # 버전별 빌드 결과 Pipeline — 채택용

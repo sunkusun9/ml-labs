@@ -1,6 +1,6 @@
 import shutil
-import sqlite3
 from datetime import datetime
+from pathlib import Path
 
 import pytest
 import numpy as np
@@ -330,15 +330,11 @@ class TestPipelineVersionLocation:
             assert (tmp_path / 'proj' / 'pipeline' / name).exists()
             assert not (tmp_path / 'copy' / 'pipeline' / name).exists()
 
-    def test_rows_holding_a_full_path_follow_the_project(self, tmp_path):
+    def test_listed_paths_exist(self, tmp_path):
         self._two_versions(tmp_path / 'proj')
-        with sqlite3.connect(str(tmp_path / 'proj' / 'pipeline' / 'pipeline.db')) as conn:
-            conn.execute("UPDATE versions SET path = 'gone/pipeline/v' || version || '.pkl', "
-                         "builder_path = 'gone/pipeline/v' || version || '_builder.pkl'")
-        project = Project(tmp_path / 'proj')
-        row = project.list_pipeline_versions()[1]
-        assert row['path'] == str(tmp_path / 'proj' / 'pipeline' / 'v1.pkl')
-        self._assert_usable(project)
+        rows = Project(tmp_path / 'proj').list_pipeline_versions()
+        assert [r['version'] for r in rows] == [0, 1, 2]
+        assert all(Path(r[key]).exists() for r in rows for key in ('path', 'builder_path'))
 
 
 class TestSetTrialStampsTheVersion:
