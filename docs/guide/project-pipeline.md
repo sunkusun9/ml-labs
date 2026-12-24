@@ -77,6 +77,32 @@ project.experimenters['cv5'] is e      # True
 
 `list_experimenters()` answers the cheaper question — which names exist — without opening anything.
 
+## Where the project stands
+
+```python
+st = project.status()
+pd.DataFrame(st['experimenters']).T    # one row per Experimenter
+pd.DataFrame(st['trainers']).T
+st['pipeline']                         # {'latest': 2, 'unpublished': True}
+st['datasets']                         # {'train': 3, 'test': 1}
+```
+
+A read, returned as plain dicts. Each Experimenter and Trainer reports its dataset and pipeline version next to the latest, and how many nodes are built, failed or pending. `unpublished` means the working copy has edits that no version holds yet; asking does not publish them.
+
+An Experimenter counts every registered Trial in exactly one of:
+
+| Key | Meaning |
+|-----|---------|
+| `trials_done` | every fold built |
+| `trials_error` | unfinished, with a failed fold |
+| `trials_partial` | some folds built, none failed |
+| `trials_not_started` | never run here — Trials are project-wide, so this includes any not meant for this Experimenter |
+| `trials_mismatched` | unfinished, but defined against another pipeline version |
+
+`error`, `partial` and `not_started` together are what `pending_trials(name)` lists. `trials_uncollected` is a separate count: the Trials `recollect(name)` would fill. A Trainer counts its Predictors by status: `trained`, `init`, `error`, `retired`.
+
+The first call opens every Experimenter and Trainer, which loads their data.
+
 ## Declaring the DataSource
 
 The DataSource describes the raw input: a variable type per column, and which columns are targets.

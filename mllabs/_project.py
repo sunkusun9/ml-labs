@@ -16,7 +16,7 @@ from ._cache import DataCache
 from ._data_store import DataStore
 from ._data_wrapper import wrap
 from ._predictor import Predictor
-from ._predictor_store import RETIRED
+from ._predictor_store import ERROR, INIT, RETIRED, TRAINED
 from ._trial import Trial
 from ._trial_store import TrialStore
 from ._project_store import ProjectStore
@@ -596,6 +596,91 @@ class Project:
     def _unfinished_trials(self, experimenter):
         e = self.experimenters[experimenter]
         return [t for t in self.trials.list_trials() if e._pending_folds(t.name)]
+
+    def status(self):
+        from ._pipeline import _same_definition
+        published = self.load_pipeline()
+        latest = {name: self.datasets.latest(name) for name in self.datasets.names()}
+
+        def bindings(run):
+            return {
+                'data': run.data_name,
+                'data_version': run.data_version,
+                'data_latest': latest.get(run.data_name),
+                'pipeline_version': run.pipeline_version,
+                'pipeline_latest': published.version,
+            }
+
+        experimenters = {}
+        for name in self.list_experimenters():
+            e = self.experimenters[name]
+            folds = [(o, i) for o, fold in enumerate(e.outer_folds)
+                     for i in range(len(fold.train_data_flows))]
+            experimenters[name] = {
+                **bindings(e),
+                **self._node_counts(e.node_store, e.pipeline.topo_order(), folds),
+                **self._trial_counts(e),
+            }
+
+        trainers = {}
+        for name in self.list_trainers():
+            t = self.trainers[name]
+            statuses = t.predictor_statuses()
+            nodes = t._nodes_for([p for p in t.predictors if statuses[p.name] != RETIRED])
+            folds = [(i, 0) for i in range(len(t.train_folds))]
+            counts = dict.fromkeys((TRAINED, INIT, ERROR, RETIRED), 0)
+            for status in statuses.values():
+                counts[status] += 1
+            trainers[name] = {
+                **bindings(t),
+                **self._node_counts(t.node_store, nodes, folds),
+                **{f'predictors_{status}': n for status, n in counts.items()},
+            }
+
+        return {
+            'pipeline': {
+                'latest': published.version,
+                'unpublished': not _same_definition(self.pipeline.draft(), published),
+            },
+            'datasets': latest,
+            'experimenters': experimenters,
+            'trainers': trainers,
+        }
+
+    @staticmethod
+    def _node_counts(store, names, folds):
+        counts = {'nodes_built': 0, 'nodes_error': 0, 'nodes_pending': 0}
+        for name in names:
+            if all(store.status(name, o, i) == 'built' for o, i in folds):
+                counts['nodes_built'] += 1
+            elif 'error' in store.get_status(name).values():
+                counts['nodes_error'] += 1
+            else:
+                counts['nodes_pending'] += 1
+        return counts
+
+    def _trial_counts(self, e):
+        counts = dict.fromkeys(
+            ('trials_done', 'trials_error', 'trials_partial', 'trials_not_started',
+             'trials_mismatched', 'trials_uncollected'), 0)
+        collectors = e.collectors.names()
+        for trial in self.trials.list_trials():
+            matches = trial.pipeline_version == e.pipeline_version
+            if not e._pending_folds(trial.name):
+                counts['trials_done'] += 1
+            elif not matches:
+                counts['trials_mismatched'] += 1
+            else:
+                recorded = self.trials.get_status(trial.name, e.name).values()
+                if 'error' in recorded:
+                    counts['trials_error'] += 1
+                elif recorded:
+                    counts['trials_partial'] += 1
+                else:
+                    counts['trials_not_started'] += 1
+            if matches and e._collect_gaps(trial, collectors):
+                counts['trials_uncollected'] += 1
+        return counts
 
     def set_collector(self, experimenter, name, collector, connector, path=None,
                       params=None, data_version=None, exist='skip'):

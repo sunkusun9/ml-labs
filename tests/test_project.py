@@ -1680,6 +1680,120 @@ class TestPendingTrials:
         assert project.pending_trials(experimenter='run_a') == []
 
 
+class TestStatus:
+    SP = ShuffleSplit(n_splits=2, test_size=0.2, random_state=0)
+    ACC = {'output_var': None, 'metric_func': {'__callable__': 'test_project.dummy_metric'}}
+
+    def _trials(self, status, name='run_a'):
+        row = status['experimenters'][name]
+        return {k[len('trials_'):]: v for k, v in row.items()
+                if k.startswith('trials_') and v}
+
+    def test_an_empty_project(self, project):
+        assert project.status() == {
+            'pipeline': {'latest': 0, 'unpublished': False},
+            'datasets': {'train': 1}, 'experimenters': {}, 'trainers': {}}
+
+    def test_unpublished_edits_show_without_being_published(self, project, builder):
+        assert project.status()['pipeline'] == {'latest': 0, 'unpublished': True}
+        assert project.status()['pipeline'] == {'latest': 0, 'unpublished': True}
+        project.publish_pipeline()
+        assert project.status()['pipeline'] == {'latest': 1, 'unpublished': False}
+
+    def test_versions_behind_the_latest(self, project, builder, sample_data):
+        project.set_experimenter('run_a', 'train', sp=self.SP)
+        project.set_trainer('final', 'train')
+        project.publish_pipeline(experimenters=False)
+        project.datasets.set('train', sample_data.assign(f1=0.0))
+        status = project.status()
+        for row in (status['experimenters']['run_a'], status['trainers']['final']):
+            assert (row['data'], row['data_version'], row['data_latest']) == ('train', 1, 2)
+            assert (row['pipeline_version'], row['pipeline_latest']) == (0, 1)
+
+    def test_nodes(self, project, builder):
+        builder.set_grp('broken', processor='mock.FlakyPredictor', method='fit',
+                        edges={'X': '{f1}', 'y': '{target}'}, params={'fail_at': 1})
+        builder.set_node('broken_node', grp='broken')
+        project.publish_pipeline()
+        project.set_experimenter('run_a', 'train', sp=self.SP)
+        project.set_trainer('final', 'train')
+        nodes = {'nodes_built': 0, 'nodes_error': 0, 'nodes_pending': 2}
+        status = project.status()
+        assert nodes.items() <= status['experimenters']['run_a'].items()
+        assert nodes.items() <= status['trainers']['final'].items()
+
+        import mock
+        mock.FlakyPredictor.fits = 0
+        project.build('run_a', os_log=False)
+        row = project.status()['experimenters']['run_a']
+        assert (row['nodes_built'], row['nodes_error'], row['nodes_pending']) == (1, 1, 0)
+
+    def test_each_trial_counts_once_and_agrees_with_the_lists(self, project, builder):
+        project.publish_pipeline()
+        project.set_experimenter('run_a', 'train', sp=self.SP)
+        project.set_trials([_trial('old_done'), _trial('old_open')])
+        project.build('run_a', os_log=False)
+        project.exp('run_a', ['old_done'], os_log=False)
+        builder.set_node('scaler', grp='scale', exist='replace', params={'with_std': False})
+        project.publish_pipeline()
+        project.set_trials([_trial(n) for n in ('done', 'bad', 'part', 'fresh')])
+        for name, folds in {'done': ['built', 'built'], 'bad': ['built', 'error'],
+                            'part': ['built']}.items():
+            for outer, status in enumerate(folds):
+                project.trials.record(name, 'run_a', outer, 0, status=status)
+
+        counts = self._trials(project.status())
+        assert counts == {'done': 2, 'error': 1, 'partial': 1, 'not_started': 1, 'mismatched': 1}
+        assert len(project.pending_trials('run_a')) == 3
+        assert project.mismatched_trials('run_a') == ['old_open']
+
+    def test_uncollected_is_what_recollect_fills(self, project, builder):
+        project.publish_pipeline()
+        project.set_experimenter('run_a', 'train', sp=self.SP)
+        project.set_trials([_trial('ran'), _trial('waiting')])
+        project.build('run_a', os_log=False)
+        project.exp('run_a', ['ran'], os_log=False)
+        project.set_collector('run_a', 'acc', 'mllabs.MetricCollector',
+                              'mllabs.Connector', params=self.ACC)
+        assert self._trials(project.status()) == {'done': 1, 'not_started': 1, 'uncollected': 1}
+        project.recollect('run_a', os_log=False)
+        assert self._trials(project.status()) == {'done': 1, 'not_started': 1}
+
+    def test_predictors(self, project, builder):
+        project.publish_pipeline()
+        project.set_experimenter('run_a', 'train', sp=self.SP)
+        project.set_trainer('final', 'train')
+        project.set_trials([_trial('dt1'), _trial('dt2')])
+        project.build('run_a', os_log=False)
+        project.exp('run_a', ['dt1', 'dt2'], os_log=False)
+        project.promote('final', 'dt1', 'run_a')
+        project.train('final', os_log=False)
+        project.promote('final', 'dt2', 'run_a')
+
+        def predictors():
+            row = project.status()['trainers']['final']
+            return {k[len('predictors_'):]: v for k, v in row.items()
+                    if k.startswith('predictors_')}
+
+        assert predictors() == {'trained': 1, 'init': 1, 'error': 0, 'retired': 0}
+        builder.set_node('scaler', grp='scale', exist='replace', params={'with_std': False})
+        project.publish_pipeline(trainers=True)
+        retired = sum(s == 'retired' for s in
+                      project.trainers['final'].predictor_statuses().values())
+        assert retired and predictors()['retired'] == retired
+
+    def test_same_answer_after_reopening_and_plain_data(self, project, builder):
+        import json
+        project.publish_pipeline()
+        project.set_experimenter('run_a', 'train', sp=self.SP)
+        project.set_trainer('final', 'train')
+        project.set_trial(_trial())
+        project.build('run_a', os_log=False)
+        status = project.status()
+        assert Project(project.path).status() == status
+        assert json.loads(json.dumps(status)) == status
+
+
 class TestRemoveTrial:
     """A Trial leaves no artifact, so everything it produced sits in stores
     that don't know about each other — the project's TrialStore (definition +
