@@ -553,34 +553,45 @@ class Project:
         ]
 
     def pending_trials(self, experimenter=None):
-        """Registered Trials that errored or have not run.
+        """Registered Trials that still have to be executed.
 
-        The work list: a Trial with an ``'error'`` fold, and one with no
-        history at all, both still have to be executed and are indistinguishable
-        in what they need. Written by hand this filter tends to catch only the
-        second — the notebook's version did, so an errored Trial silently
-        dropped out of the list of things left to do.
+        With *experimenter* given, exactly what its ``exp()`` would run: every
+        Trial with a fold not recorded ``'built'`` — errored, never run, or
+        interrupted partway. Trials defined against another pipeline version
+        are left out, since ``exp()`` refuses them; :meth:`mismatched_trials`
+        names those.
 
-        Deliberately coarse: a Trial interrupted partway through
-        the folds is *not* reported, because deciding that means comparing
-        history against a fold grid this store does not know. Running the
-        returned names is safe either way — ``exp()`` skips the folds that
-        are done.
+        With ``None``, only Trials that errored somewhere or have no history
+        anywhere. A Trial is not meant to run in every Experimenter, so there
+        is no one fold grid or adopted version to judge against.
 
         Args:
-            experimenter (str, optional): Judge against this Experimenter's history.
-                ``None`` asks whether a Trial ran anywhere in the project.
+            experimenter (str, optional): Judge against this Experimenter's
+                folds and adopted pipeline version. ``KeyError`` if the project
+                does not manage it.
 
         Returns:
-            list[str]: Trial names, in registration order.
+            list[str]: Trial names.
         """
+        if experimenter is not None:
+            version = self.experimenters[experimenter].pipeline_version
+            return [t.name for t in self._unfinished_trials(experimenter)
+                    if t.pipeline_version == version]
         pending = []
         for trial in self.trials.list_trials():
-            rows = self.trials.get_hist(trial_name=trial.name,
-                                        experimenter=experimenter)
+            rows = self.trials.get_hist(trial_name=trial.name)
             if not rows or any(r['status'] == 'error' for r in rows):
                 pending.append(trial.name)
         return pending
+
+    def mismatched_trials(self, experimenter):
+        version = self.experimenters[experimenter].pipeline_version
+        return [t.name for t in self._unfinished_trials(experimenter)
+                if t.pipeline_version != version]
+
+    def _unfinished_trials(self, experimenter):
+        e = self.experimenters[experimenter]
+        return [t for t in self.trials.list_trials() if e._pending_folds(t.name)]
 
     def set_collector(self, experimenter, name, collector, connector, path=None,
                       params=None, data_version=None, exist='skip'):

@@ -947,6 +947,14 @@ class Experimenter():
                 )
         return self.collectors.resolve(names)
 
+    def _pending_folds(self, trial_name):
+        status = self._require_trial_store().get_status(trial_name, self.name)
+        folds = [(o, i)
+                 for o in range(len(self.outer_folds))
+                 for i in range(len(self.outer_folds[o].train_data_flows))]
+        open_outers = {o for o, i in folds if status.get((o, i)) != 'built'}
+        return [f for f in folds if f[0] in open_outers]
+
     def _make_jobs(self, trials):
         """Expand Trial names into one Job per fold that still needs running.
 
@@ -992,10 +1000,6 @@ class Experimenter():
         from .adapter._base import GPU_NO
 
         trial_store = self._require_trial_store()
-        folds = [(o, i)
-                 for o in range(len(self.outer_folds))
-                 for i in range(len(self.outer_folds[o].train_data_flows))]
-
         jobs = []
         for name in trials:
             if not isinstance(name, str):
@@ -1010,9 +1014,7 @@ class Experimenter():
                     f"Trial '{name}' is not registered. Add it with "
                     f"project.set_trial(trial) before running it."
                 )
-            status = trial_store.get_status(name, self.name)
-            open_outers = {o for o, i in folds if status.get((o, i)) != 'built'}
-            pending = [f for f in folds if f[0] in open_outers]
+            pending = self._pending_folds(name)
             if not pending:
                 continue
             if trial.pipeline_version != self.pipeline_version:

@@ -1524,11 +1524,58 @@ class TestPendingTrials:
         project.trials.record('dt', 'run_a', 0, 0, status='built')
         assert project.pending_trials() == []
 
+    def _exp(self, project, name='run_a', n_splits=2, sp_v=None):
+        return project.set_experimenter(
+            name, 'train', sp_v=sp_v,
+            sp=ShuffleSplit(n_splits=n_splits, test_size=0.2, random_state=0))
+
     def test_scoped_to_one_run(self, project):
+        self._exp(project, 'run_a', n_splits=1)
+        self._exp(project, 'run_b', n_splits=1)
         project.set_trial(_trial())
         project.trials.record('dt', 'run_a', 0, 0, status='built')
         assert project.pending_trials(experimenter='run_a') == []
         assert project.pending_trials(experimenter='run_b') == ['dt']
+
+    def test_an_interrupted_trial_is_pending(self, project):
+        self._exp(project)
+        project.set_trial(_trial())
+        project.trials.record('dt', 'run_a', 0, 0, status='built')
+        assert project.pending_trials(experimenter='run_a') == ['dt']
+        project.trials.record('dt', 'run_a', 1, 0, status='built')
+        assert project.pending_trials(experimenter='run_a') == []
+
+    def test_a_missing_inner_fold_is_pending(self, project):
+        self._exp(project, n_splits=1,
+                  sp_v=ShuffleSplit(n_splits=2, test_size=0.2, random_state=0))
+        project.set_trial(_trial())
+        project.trials.record('dt', 'run_a', 0, 0, status='built')
+        assert project.pending_trials(experimenter='run_a') == ['dt']
+
+    def test_an_unknown_experimenter_is_refused(self, project):
+        with pytest.raises(KeyError):
+            project.pending_trials(experimenter='nope')
+        with pytest.raises(KeyError):
+            project.mismatched_trials('nope')
+
+    def test_another_version_is_reported_apart(self, project, builder):
+        project.publish_pipeline()
+        e = self._exp(project)
+        project.set_trials([_trial('done'), _trial('old')])
+        e.build()
+        e.exp(['done'])
+        assert project.mismatched_trials('run_a') == []
+
+        builder.set_node('scaler', grp='scale', exist='replace', params={'with_std': False})
+        project.publish_pipeline()
+        project.set_trial(_trial('new'))
+
+        assert project.pending_trials(experimenter='run_a') == ['new']
+        assert project.mismatched_trials('run_a') == ['old']
+        e.build()
+        e.exp(project.pending_trials(experimenter='run_a'))
+        assert project.pending_trials(experimenter='run_a') == []
+        assert project.error_trials('run_a') == []
 
     def test_only_registered_trials_are_considered(self, project):
         """History alone does not make a Trial — a removed definition is not

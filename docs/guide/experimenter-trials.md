@@ -199,10 +199,13 @@ Only the search is narrowed by `experimenter=`. Each Trial found is removed with
 To ask what is still owed a run:
 
 ```python
-project.pending_trials(experimenter=e.name)       # errored, or never run
+project.pending_trials(experimenter=e.name)       # errored, never run, or interrupted
+project.mismatched_trials(e.name)                 # unfinished, but for another pipeline version
 ```
 
-Both cases need the same thing, so they come back as one list — a filter written by hand usually catches only the second and quietly drops the ones that failed. It is deliberately coarse: a Trial interrupted partway through its folds is not reported, since judging that means comparing history against a fold grid the store does not know. Running the names anyway is safe — `exp()` skips the folds that are done.
+The first list is exactly what `exp()` would run, so it can be passed straight in. Trials defined against a pipeline version this Experimenter has not adopted would be refused there, so they are reported by the second call instead. A Trial with every fold built appears in neither, whatever its version.
+
+Without `experimenter=`, `pending_trials()` returns only Trials that errored somewhere or never ran anywhere. A Trial is not meant to run in every Experimenter, so there is no single fold grid to judge an interruption against.
 
 To pull data out at a fold:
 
