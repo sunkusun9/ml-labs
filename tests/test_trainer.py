@@ -333,24 +333,57 @@ class TestTrain:
             for row in store.get_hist():
                 assert row['pipeline_version'] == built.version
 
-    def test_redefining_a_predictor_does_not_retrain_it(self, pipeline, sample_data, sp_v):
-        """Skipping is disk-based: a built split is a built split, whatever the
-        definition now says. Redefining updates the stored definition but does
-        not by itself discard the artifact — reset_nodes() is the explicit
-        way to force the rerun."""
+    @pytest.mark.parametrize('redefined', [
+        Predictor('dt', DT, DT_EDGES, params={'max_depth': 5, 'random_state': 42}),
+        Predictor('dt', DT, {**DT_EDGES, 'X': '{f1}'}, params={'max_depth': 3, 'random_state': 42}),
+    ], ids=['params', 'edges'])
+    def test_redefining_a_trained_predictor_is_refused(
+            self, pipeline, sample_data, sp_v, redefined):
         trainer = _make_trainer(pipeline, sample_data, sp_v)
         trainer.set_pipeline(pipeline.build())
         trainer.train(_predictors())
         before = _build_ids(trainer, 'dt')
+        spec = trainer.predictor_defs.get_by_name('dt').get_spec()
 
-        redefined = _dt(params={'max_depth': 5, 'random_state': 42})
-        trainer.train([redefined])
+        with pytest.raises(ValueError, match='different definition'):
+            trainer.train([_dt('other'), redefined])
         assert _build_ids(trainer, 'dt') == before
-        assert trainer.predictor_defs.get_by_name('dt').params == redefined.params
+        assert trainer.predictor_defs.get_by_name('dt').get_spec() == spec
+        assert trainer.predictor_names() == ['dt']
 
         trainer.reset_nodes(['dt'])
         trainer.train([redefined])
         assert _build_ids(trainer, 'dt') != before
+        assert trainer.predictor_defs.get_by_name('dt').get_spec() == redefined.get_spec()
+
+    def test_redefining_a_partly_trained_predictor_is_refused(
+            self, pipeline, sample_data, sp_v):
+        trainer = _make_trainer(pipeline, sample_data, sp_v)
+        trainer.set_pipeline(pipeline.build())
+        trainer.train(_predictors())
+        trainer.predictor_store.reset_node('dt', 1, 0)
+        with pytest.raises(ValueError, match='different definition'):
+            trainer.train([_dt(params={'max_depth': 5, 'random_state': 42})])
+
+    def test_an_untrained_predictor_can_be_redefined(self, pipeline, sample_data, sp_v):
+        trainer = _make_trainer(pipeline, sample_data, sp_v)
+        trainer.set_pipeline(pipeline.build())
+        trainer.train([_dt(params={'max_depth': 'bad'})])
+        assert trainer.predictor_status('dt') == 'error'
+        trainer.train(_predictors())
+        assert trainer.predictor_status('dt') == 'trained'
+
+    def test_passing_the_same_definition_again_keeps_the_model(
+            self, pipeline, sample_data, sp_v):
+        trainer = _make_trainer(pipeline, sample_data, sp_v)
+        trainer.set_pipeline(pipeline.build())
+        trainer.train(_predictors())
+        before = _build_ids(trainer, 'dt')
+        again = _dt()
+        again.desc = 'renamed'
+        trainer.train([again])
+        assert _build_ids(trainer, 'dt') == before
+        assert trainer.predictor_defs.get_by_name('dt').desc == 'renamed'
 
     def test_node_edit_rebuilds_the_node_and_retires_the_predictor(
             self, pipeline, sample_data, sp_v):
@@ -484,6 +517,7 @@ class TestPredictorVersion:
         stale.pipeline_version = latest.version + 1
         with pytest.raises(ValueError, match='never evaluated'):
             trainer.train([stale])
+        assert trainer.predictor_names() == []
 
     def test_adopting_brings_the_survivors_along(self, pipeline, sample_data, sp_v):
         """A Predictor whose artifact came through the switch reads nodes

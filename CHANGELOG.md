@@ -69,6 +69,10 @@ one: reading results, finding and filling gaps, promotion and status (#156).
   directory. A moved or renamed project could not load or build a Pipeline, and
   `remove_pipeline_version` on a copied project deleted the original's files
   (#158)
+- `Trainer.train` refuses a different definition under a name that is already
+  trained. It used to store the new definition and keep the old model, and
+  `to_inferencer()` shipped that pair. A refused call no longer registers any
+  of the Predictors it was given (#158)
 - README and docs examples run as written, and descriptions of the adapter
   interface, GPU settings and Collector registration match the code
 

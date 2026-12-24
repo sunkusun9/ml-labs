@@ -103,8 +103,8 @@ t.train([other])           # pred stays trained and registered
 t.train()                  # resume whatever is registered
 ```
 
-!!! note "Redefining does not retrain"
-    Like Trials, a Predictor already built on disk is skipped. Force it with `t.reset_nodes(['lgb_final'])`.
+!!! note "A trained name keeps its definition"
+    Passing a different definition under a name that is already trained raises `ValueError`, even if only some splits are trained. Give the new definition another name, or drop the trained model first with `t.reset_nodes(['lgb_final'])`. The same definition can be passed again: it is skipped, and the model stays.
 
 The selection is derived, never stored:
 
