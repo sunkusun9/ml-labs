@@ -143,11 +143,10 @@ collectors.set_collector(
 mc = collectors.get_collector('logloss')
 
 mc.get_metric('lgb1')                     # per-fold Series
-mc.get_metrics(['lgb1', 'lgb2'])          # DataFrame
-
-mean, std = mc.get_metrics_agg(nodes=None, inner_fold=True,
-                               outer_fold=True, include_std=True)
+mc.get_metrics(['lgb1', 'lgb2'])          # DataFrame, columns (outer, inner, split)
 ```
+
+The Collector only returns per-fold scores. Averages, spreads and rankings come from the analyzer — `project.analysis.metric('cv', 'logloss').leaderboard()`; see [Analysis](analysis.md).
 
 ### ProbToLabel
 

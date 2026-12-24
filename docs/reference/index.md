@@ -13,6 +13,7 @@ Auto-generated from source docstrings via [mkdocstrings](https://mkdocstrings.gi
 | [Trainer](trainer.md) | `Trainer` |
 | [Inferencer](inferencer.md) | `Inferencer` |
 | [Collectors](collectors.md) | `Collectors`, `CollectHist`, `Collector` and the built-in collectors |
+| [Analysis](analysis.md) | `MetricAnalyzer`, `agg_folds` |
 | [Adapters](adapters.md) | `ModelAdapter`, `LightGBMAdapter`, `XGBoostAdapter`, `CatBoostAdapter`, `KerasAdapter`, sklearn adapters |
 | [Connector](connector.md) | `Connector` |
 | [Filters](filters.md) | `DataFilter`, `RandomFilter`, `IndexFilter` |

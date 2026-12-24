@@ -86,7 +86,7 @@ trials = [Trial(f'lr_{c}', 'sklearn.linear_model.LogisticRegression',
 names = project.set_trials(trials)
 e.exp(names)
 
-print(collectors.get_collector('acc').get_metrics_agg(None)[0])
+print(project.analysis.metric('cv', 'acc').leaderboard())
 ```
 
 ## Documentation

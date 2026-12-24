@@ -21,6 +21,7 @@ from ._trial import Trial
 from ._trial_store import TrialStore
 from ._project_store import ProjectStore
 from ._common import error_payload
+from .analysis import ProjectAnalysis
 
 
 class Project:
@@ -66,6 +67,7 @@ class Project:
         self.trials = TrialStore(self.path)
         self.store = ProjectStore(self.path)
         self.datasets = DataStore(self.path / 'data')
+        self.analysis = ProjectAnalysis(self)
         self._pipeline = None
         self._experimenters = {}
         self._trainers = {}

@@ -230,47 +230,23 @@ class TestMetricCollector:
         result = mc.get_metrics(nodes='dt1')
         assert len(result) > 0
 
-    def test_get_metrics_agg(self, built_exp):
+    def test_get_metrics_nothing_collected_is_none(self, built_exp):
         mc = built_exp.e.collectors.set_collector(
             'acc', 'mllabs.MetricCollector', 'mllabs._connector.Connector', params={'output_var': None, 'metric_func': {'__callable__': 'test_collector.accuracy_metric'}})
-        _run(built_exp, collectors=[mc.name])
-        mean, std = mc.get_metrics_agg()
-        assert isinstance(mean, pd.DataFrame)
-        assert std is None
+        assert mc.get_metrics() is None
 
-    def test_get_metrics_agg_with_std(self, built_exp):
-        mc = built_exp.e.collectors.set_collector(
-            'acc', 'mllabs.MetricCollector', 'mllabs._connector.Connector', params={'output_var': None, 'metric_func': {'__callable__': 'test_collector.accuracy_metric'}})
-        _run(built_exp, collectors=[mc.name])
-        mean, std = mc.get_metrics_agg(include_std=True)
-        assert isinstance(mean, pd.DataFrame)
-        assert isinstance(std, pd.DataFrame)
-
-    def test_get_metrics_agg_inner_only(self, built_exp_inner):
+    def test_get_metrics_keeps_the_stored_fold_numbers(self, built_exp_inner):
         mc = built_exp_inner.e.collectors.set_collector(
             'acc', 'mllabs.MetricCollector', 'mllabs._connector.Connector', params={'output_var': None, 'metric_func': {'__callable__': 'test_collector.accuracy_metric'}})
-        _run(built_exp_inner, collectors=[mc.name])
-        mean, std = mc.get_metrics_agg(inner_fold=True, outer_fold=False)
-        assert isinstance(mean, pd.DataFrame)
-
-    def test_get_metrics_agg_no_fold(self, built_exp):
-        mc = built_exp.e.collectors.set_collector(
-            'acc', 'mllabs.MetricCollector', 'mllabs._connector.Connector', params={'output_var': None, 'metric_func': {'__callable__': 'test_collector.accuracy_metric'}})
-        _run(built_exp, collectors=[mc.name])
-        result = mc.get_metrics_agg(inner_fold=False, outer_fold=False)
-        assert isinstance(result, pd.DataFrame)
-
-    def test_get_metrics_agg_invalid(self, built_exp):
-        mc = built_exp.e.collectors.set_collector(
-            'acc', 'mllabs.MetricCollector', 'mllabs._connector.Connector', params={'output_var': None, 'metric_func': {'__callable__': 'test_collector.accuracy_metric'}})
-        _run(built_exp, collectors=[mc.name])
-        with pytest.raises(ValueError, match='inner_fold'):
-            mc.get_metrics_agg(inner_fold=False, outer_fold=True)
-
-    def test_get_metrics_agg_nothing_collected_is_none(self, built_exp):
-        mc = built_exp.e.collectors.set_collector(
-            'acc', 'mllabs.MetricCollector', 'mllabs._connector.Connector', params={'output_var': None, 'metric_func': {'__callable__': 'test_collector.accuracy_metric'}})
-        assert mc.get_metrics_agg() is None
+        mc.push('a', 0, 0, {'test': 0.1})
+        mc.push('a', 0, 2, {'test': 0.3})
+        mc.push('b', 1, 1, {'test': 0.5})
+        result = mc.get_metrics()
+        assert list(result.columns.names) == ['outer', 'inner', 'split']
+        assert result.loc['a', (0, 2, 'test')] == 0.3
+        assert (0, 1, 'test') not in result.columns
+        assert pd.isna(result.loc['a', (1, 1, 'test')])
+        assert result.loc['b', (1, 1, 'test')] == 0.5
 
     def test_include_train(self, built_exp):
         mc = built_exp.e.collectors.set_collector(

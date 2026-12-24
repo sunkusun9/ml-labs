@@ -29,6 +29,7 @@ Project(path, cache_maxsize)         경로·데이터·캐시 소유 + 관리 �
   ├─ datasets ──DataStore──►          이름별 버전 데이터셋 (data/). Experimenter/Trainer/Collector가 이름+버전으로 바인딩
   ├─ pipeline ──build()──► Pipeline 프로젝트당 하나. 빌더가 워킹카피, build가 publish
   │              draft()──► Pipeline 같은 스냅샷, 등록 안 함 (채택 불가)
+  ├─ analysis ──metric(exp, col)──► MetricAnalyzer  수집된 결과를 읽어 요약·비교 (저장 없음)
   ├─ TrialStore                     Trial 정의 + 실행 이력 (프로젝트 전역 — 결과 비교가 목적)
   ├─ ProjectStore                   이름 목록만 (experimenters / trainers)
   ├─ experimenters{name: Experimenter}   CV 실험 (exp/{name}/) — Trial을 평가
@@ -582,7 +583,7 @@ predictors(name PK, desc, processor, method, adapter, params, edges, tag,
   - target: `context['input'][2]['y']`(test), 예측값: `eval_expr(parse(output_var), output_test, processor=context['processor'])`로 컬럼 선택. `include_train`이면 train/valid도
   - `_on_attach`: `metric_func`에 `on_attach`가 있으면 자동 전파
   - 저장: `push()` 오버라이드로 inner fold 결과 발생 시 즉시 `metrics.db` INSERT. 테이블은 db 파일이 없을 때만 만든다(push마다 `mkdir`+`CREATE` 안 함). `get_metrics`는 노드 전체를 쿼리 하나로 읽는다
-  - 쿼리: `get_metric(node)`, `get_metrics(nodes)`, `get_metrics_agg(nodes, inner_fold, outer_fold, include_std)`
+  - 쿼리: `get_metric(node)`, `get_metrics(nodes)` — **fold별 원본만** 준다. 컬럼은 `(outer, inner, split)` MultiIndex이고 번호는 저장된 fold 번호 그대로(빠진 fold는 빠진 채). 집계는 `MetricAnalyzer`의 몫("분석기" 섹션)
 
 - **ProbToLabel** (`_metric.py`): predict_proba → label 변환 후 metric 적용
   - `__init__(metric_func, var, thresholds=None)` — `metric_func`를 래핑하는 callable class
@@ -626,6 +627,19 @@ predictors(name PK, desc, processor, method, adapter, params, edges, tag,
   - 쿼리: `get_output(nodes=None, agg='mean')` — nodes 필터(None/list/regex) + outer fold 집계 후 column-wise concat 반환
   - `ext_data`는 데이터 또는 인자 없는 로더 — `get_ext_data()`가 처음 불릴 때 읽어 `_ext_data`에 두고 로더는 버린다. `_data_cls`도 거기서 나오는 property. Connector가 아무 Trial에도 안 맞으면 끝까지 안 읽힌다
   - `_ext_data`/`_ext_source`는 pickle에서 빠진다(워커로 보낼 때) — 워커엔 부모가 준비한 `output_ext` 입력이 job 메시지로 간다
+
+### 분석기 (`analysis/` 패키지)
+**Collector는 실행 중에 fold별 원본을 남기고, 분석기는 끝난 뒤 그걸 읽어 요약·비교한다.** 읽기 전용이라 등록도 저장도 없다.
+Collector가 요약하지 않는 이유: 저장된 fold만 보여서 빠진 fold를 모른 채 평균을 낸다. 전체 fold 구성과 Trial 정의까지 보는 자리가 필요하다.
+Stacking/ProcessCollector의 합치기는 요약이 아니라 메타 모델 입력 조립/앙상블이라 Collector에 있다.
+
+- **`Project.analysis`** (`ProjectAnalysis`, `_entry.py`): 이름을 객체로 바꾸는 얇은 입구. `metric(experimenter, collector)`가 부를 때마다 새 `MetricAnalyzer`를 만든다
+- **`MetricAnalyzer(experimenter, collector)`** (`_metric.py`): Experimenter 객체 + Collector 이름을 받는다 → Project 없이 연 Experimenter에서도 쓴다. `MetricCollector`가 아니면 `TypeError`, 미등록이면 `KeyError`
+  - `folds(trials=None)` / `summary(trials=None, inner='mean', outer='mean')` — `trials`는 이름 하나 또는 리스트(정규식 아님)
+  - **`leaderboard(trials=None, sort='test', ascending=False, include_std=False)`**: 점수 + `missing_folds` + Trial 정의(`processor`/`desc`/`tag`/`pipeline_version`) + `data_version`(`collect_hist`에서). **빠진 fold가 있는 Trial은 정렬 방향과 무관하게 항상 아래** — 적은 fold의 평균은 비교 대상이 아니라서. 지정한 이름은 점수가 없어도 나오고, 모르는 이름은 `KeyError`. metric의 좋은 방향은 알 수 없으므로 `ascending`으로 받는다
+  - Experimenter 하나씩만 — split이 다르면 점수를 비교할 수 없다
+- **`agg_folds(folds, inner='mean', outer='mean')`** (`_folds.py`): inner 먼저, 그다음 outer. `None`이면 그 단계를 접지 않는다(inner만 `None`은 `ValueError`)
+- 공통 기반 클래스는 없다
 
 ## edges 구조 — DSL 문자열 (`_edge_dsl.py`)
 - dict 형태: `{key: dsl_string}` — key는 변수 집합 이름(예: 'X', 'y', 'sample_weight'), 값은 **항상 순수 문자열**

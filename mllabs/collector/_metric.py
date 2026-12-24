@@ -159,17 +159,11 @@ class MetricCollector(Collector):
 
     @staticmethod
     def _to_series(node, data):
-        by_outer = {}
-        for (idx, inner_idx), splits in data.items():
-            by_outer.setdefault(idx, {})[inner_idx] = splits
-        l = []
-        for idx in sorted(by_outer):
-            inner = by_outer[idx]
-            sub = [inner[i] for i in sorted(inner)]
-            l.append(
-                pd.concat([pd.Series(j, name=str(no)) for no, j in enumerate(sub)], axis=1).unstack()
-            )
-        return pd.concat(l, axis=1).unstack(level=[0, 1]).rename(node)
+        values = {(outer, inner, split): value
+                  for (outer, inner), splits in data.items()
+                  for split, value in splits.items()}
+        index = pd.MultiIndex.from_tuples(values, names=['outer', 'inner', 'split'])
+        return pd.Series(list(values.values()), index=index, name=node).sort_index()
 
     def get_metric(self, node):
         data = self._load_results([node]).get(node)
@@ -183,26 +177,7 @@ class MetricCollector(Collector):
         results = [self._to_series(n, loaded[n]) for n in node_names if n in loaded]
         if not results:
             return None
-        return pd.concat(results, axis=1).T
-
-    def get_metrics_agg(self, nodes=None, inner_fold=True, outer_fold=True, include_std=False):
-        if outer_fold and not inner_fold:
-            raise ValueError("outer_fold requires inner_fold to be True")
-        df = self.get_metrics(nodes)
-        if df is None:
-            return None
-        if inner_fold:
-            df_agg_mean = df.stack(level=1, future_stack=True).groupby(level=0).mean()
-            if include_std:
-                df_agg_std = df.stack(level=1, future_stack=True).groupby(level=0).std()
-            else:
-                df_agg_std = None
-            if outer_fold:
-                if include_std:
-                    df_agg_std = df_agg_mean.stack(level=0, future_stack=True).groupby(level=0).std()
-                df_agg_mean = df_agg_mean.stack(level=0, future_stack=True).groupby(level=0).mean()
-            return df_agg_mean, df_agg_std
-        return df
+        return pd.concat(results, axis=1).sort_index().T
 
     def get_properties(self):
         return {
