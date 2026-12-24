@@ -79,6 +79,9 @@ one: reading results, finding and filling gaps, promotion and status (#156).
 - GPU detection recognises LightGBM's `device='cuda'` and `device_type`, and
   XGBoost's `device='gpu'`; LightGBM's `'cuda'` is no longer replaced by
   `'gpu'`. NN models follow `'gpu': None` and a CPU `device` (#158)
+- Training Predictors with `n_jobs > 1` no longer overwrites the native output
+  of the node workers; it goes to `predictor_{i}.log`, which
+  `get_worker_logs()` returns as `'predictor_{i}'` (#158)
 - README and docs examples run as written, and descriptions of the adapter
   interface, GPU settings and Collector registration match the code
 

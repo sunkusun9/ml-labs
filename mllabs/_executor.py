@@ -628,7 +628,7 @@ def _execute_single(jobs, store, gpu_id_list=None, collectors=None, tracker=None
 
 def _execute_multi(jobs, n_jobs, store, gpu_id_list=None, collectors=None, tracker=None,
                    gpu_fallback_cpu=True, cpu_fallback_gpu=True, log_dir=None,
-                   chained=False):
+                   chained=False, log_name='worker'):
     """Run *jobs* to completion with a worker pool.
 
     *store*, *chained* and *collectors* mean exactly what they do in
@@ -689,7 +689,7 @@ def _execute_multi(jobs, n_jobs, store, gpu_id_list=None, collectors=None, track
         # worker always gets an empty list in that case.
         w = ProcessWorker(child_conn, collectors or [], store,
                           gpu_id=gpu_id_list[i] if i < n_gpu else None,
-                          log_path=os.path.join(log_dir, f'worker_{i}.log') if log_dir else None)
+                          log_path=os.path.join(log_dir, f'{log_name}_{i}.log') if log_dir else None)
         w.start()
         child_conn.close()
         workers.append((w, parent_conn))

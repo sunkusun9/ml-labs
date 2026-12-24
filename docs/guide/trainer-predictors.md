@@ -57,7 +57,7 @@ project.train('final', n_jobs=2)                                 # trains whatev
 - the Trainer has adopted another pipeline version
 - the Trainer already holds a retired Predictor of that name, or one trained from a different definition — clear it with `t.remove_predictor(name)`
 
-Promoting the same definition again keeps what was trained. `project.train` captures native library output to `trainers/{name}/__worker_logs/`; pass `os_log=False` to leave it on the console.
+Promoting the same definition again keeps what was trained. `project.train` captures native library output to `trainers/{name}/__worker_logs/`; pass `os_log=False` to leave it on the console. With `n_jobs > 1`, node workers write `worker_{i}.log` and Predictor workers `predictor_{i}.log`; `t.get_worker_logs()` returns them under `0, 1, ...` and `'predictor_0', 'predictor_1', ...`.
 
 Without a project, build the Predictor yourself. It has the same execution definition as a Trial; what it adds is provenance:
 

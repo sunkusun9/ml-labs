@@ -917,7 +917,7 @@ class Trainer(OsLogMixin):
                     predictor_errors = _execute_multi(
                         predictor_jobs, n_jobs, self.predictor_store, gpu_id_list=gpu_id_list,
                         collectors=[], tracker=predictor_tracker,
-                        log_dir=self.path / '__worker_logs')
+                        log_dir=self.path / '__worker_logs', log_name='predictor')
                 else:
                     predictor_errors = _execute_single(
                         predictor_jobs, self.predictor_store, gpu_id_list=gpu_id_list,

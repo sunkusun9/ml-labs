@@ -371,7 +371,8 @@ trial_seq(id)  -- 오토인크리먼트뿐, next_name()의 전역 카운터
   - `os_log(log_path=None)`: 위 둘을 감싼 컨텍스트 매니저 — `with e.os_log(): e.build(n_jobs=1); e.exp(n_jobs=4)`
   - open~close 구간 동안 `n_jobs=1`인 `build`/`exp`는 같은 프로세스라 마스터 리다이렉트가 그대로 캡처하고, `n_jobs>1`이면 그 구간에 한해 `log_dir`이 전달돼 워커 stdout/stderr도 `{path}/__worker_logs/worker_{i}.log`로 리다이렉트됨
   - `sys.stdout`/`stderr`는 원본 fd의 dup으로 rebind되므로 `DefaultLogger`의 진행률 등 Python 레벨 출력은 콘솔에 그대로 보인다 — dup2로 fd 1/2만 돌리기 때문에 native(C-level) 직접 write만 잡힘
-  - `get_worker_logs(worker=None)`: 캡처된 네이티브 출력 — `{worker_idx: text, 'master': text}`. 매 실행마다 덮어씀
+  - `get_worker_logs(worker=None)`: 캡처된 네이티브 출력 — `{worker_idx: text, 'predictor_{i}': text, 'master': text}`. 매 실행마다 덮어씀
+  - Trainer의 Predictor 워커는 `predictor_{i}.log`에 쓴다(`_execute_multi(log_name='predictor')`) — `train()` 하나가 노드와 Predictor로 executor를 두 번 부르므로, 이름이 같으면 뒤가 앞을 지운다
 - `get_train_data(edges, o_idx=0, i_idx=0)` / `get_valid_data(...)` / `get_test_data(...)`: 출력 추출 헬퍼
 - 저장/로드: meta/splitter는 **그 Experimenter의 `{exp_path}/__exp.db`**(`_experimenter_store.py`) — `experimenter(name PK, data_name, data_version, title, pipeline_version, splitters BLOB)`. 프로젝트 전역 experimenter db는 없다
   - **`pipeline_version`이 NULL인 경우는 채택 전(`Pipeline.empty()`)뿐이다.** draft는 이제 채택 자체가 안 되고, 프로젝트 안에서는 `set_experimenter`가 곧바로 최신 published(아무것도 빌드 안 했으면 v0)를 채택시켜서 이 상태가 관측되지 않는다 — standalone에서 `set_pipeline` 없이 돌릴 때만 남는다(그때는 Trial 스탬프도 `None`이라 게이트가 공허 통과한다)
@@ -1000,6 +1001,7 @@ published라서 `versions` 테이블에 status 컬럼도 없다(행의 존재가
                                     #   trainer(name PK, data_name, data_version, pipeline_version,
                                     #           splits BLOB = splitter/splitter_params/split_indices)
     pipeline.pkl                    # 이 Trainer가 채택한 Pipeline 사본
+    __worker_logs/                  # worker_{i}.log(노드) / predictor_{i}.log(Predictor) / master.log
     __node_hist.db                  # 노드용 NodeStore — exp/{name}과 별개 base path
     {split_idx}/0/{name}/           # 노드 obj.pkl / result.pkl
     __predictors/                   # Predictor는 별도 디렉토리

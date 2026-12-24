@@ -796,6 +796,19 @@ class TestTrainerOsLog:
         assert 'master' not in logs
         assert 'NATIVE_STDOUT_XYZ' in '\n'.join(logs.values())
 
+    def test_predictor_logs_do_not_replace_node_logs(self, pipeline, sample_data, sp_v):
+        trainer = self._chatty(pipeline, sample_data, sp_v)
+        trainer.train([Predictor('p', 'mock.NativeChatterPredictor',
+                                 {'X': 'nc_node:(*)', 'y': '{target}'})], n_jobs=2)
+        assert trainer.predictor_status('p') == 'trained'
+        logs = trainer.get_worker_logs()
+        node_logs = '\n'.join(v for k, v in logs.items() if isinstance(k, int))
+        predictor_logs = '\n'.join(v for k, v in logs.items() if str(k).startswith('predictor_'))
+        assert node_logs.count('NATIVE_STDOUT_XYZ') == 3
+        assert 'NATIVE_PREDICTOR_XYZ' not in node_logs
+        assert predictor_logs.count('NATIVE_PREDICTOR_XYZ') == 3
+        assert trainer.get_worker_logs('predictor_0') == logs['predictor_0']
+
     def test_a_reopened_trainer_can_capture(self, pipeline, sample_data, sp_v):
         trainer = self._chatty(pipeline, sample_data, sp_v)
         loaded = Trainer.load_trainer(trainer.path, trainer.datastore)
