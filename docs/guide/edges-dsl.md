@@ -94,10 +94,11 @@ Register your own with the `col_selector` decorator; every selector has the sign
 When a node belongs to a group, an edge value starting with `+` or `-` **extends** the resolved parent value; anything else replaces it, and an absent key inherits the parent's as-is.
 
 ```python
-p.set_grp('model', edges={'X': '{age, income}', 'y': '{target}'})
-p.set_node('m1', grp='model')                            # X = '{age, income}'
-p.set_node('m2', grp='model', edges={'X': '+ scale:(*)'})  # X = '{age, income} + scale:(*)'
-p.set_node('m3', grp='model', edges={'X': 'ohe:(*)'})      # X = 'ohe:(*)'
+p.set_grp('lda', processor='sklearn.discriminant_analysis.LinearDiscriminantAnalysis',
+          method='fit_transform', edges={'X': '{age, income}', 'y': '{target}'})
+p.set_node('lda1', grp='lda')                              # X = '{age, income}'
+p.set_node('lda2', grp='lda', edges={'X': '+ scale:(*)'})  # X = '{age, income} + scale:(*)'
+p.set_node('lda3', grp='lda', edges={'X': 'ohe:(*)'})      # X = 'ohe:(*)'
 ```
 
 ## X-less units

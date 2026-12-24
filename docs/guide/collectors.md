@@ -18,14 +18,13 @@ collectors.set_collector(
 )
 ```
 
-The three positional arguments are the name, the Collector class (as a string or a class), and the Connector (as an instance or a ref spec). Everything else goes in `params`.
+The three positional arguments are the name, the Collector class (a `"module.ClassName"` string), and the Connector (a string or a ref spec). Everything else goes in `params`.
 
 Constructing the registry *is* restoring it, and the Experimenter constructs one — reopening a run hands back everything registered on it before.
 
 ```python
 collectors.names()
 collectors.get_collector('acc')
-collectors.remove_collector('acc')      # deletes the row and its params file
 'acc' in collectors
 ```
 
@@ -65,7 +64,7 @@ Connector(edges={'y': '{target}'})                 # exact per-key edge match
 
 ```python
 e.exp(names)                                 # every Collector on this run
-e.exp(names, collectors=['acc', 'shap'])     # a subset, by name
+e.exp(names, collectors=['acc'])             # a subset, by name
 e.exp(names, collectors=[])                  # collect nothing
 ```
 
@@ -81,7 +80,7 @@ Outcomes always go to that run's `collectors.hist`, whichever selection a call m
 ```python
 project.uncollected_trials('cv5')                        # what is missing
 project.recollect('cv5')                                 # fill all of it
-project.recollect('cv5', collectors=['shap'], trials=['lgb1'], n_jobs=2)
+project.recollect('cv5', collectors=['acc'], trials=['lgb1'], n_jobs=2)
 ```
 
 `recollect` re-runs only the outer folds with a missing or failed collection, and attaches only the Collectors that lack them. Results other Collectors already hold are not touched, and neither is the Trial's execution history: if a re-run fails, the Trial stays built and the failure is recorded against the Collector, so it shows in `collect_errors()` and the next `recollect` tries again.
@@ -296,6 +295,8 @@ pc.get_output(nodes=['lgb1'], agg='mean')
 ```
 
 `ext_data` is a dataset name. The registry pins its version at registration and reads that version from the Experimenter's `DataStore` whenever it assembles the Collector, so a reopened run predicts on exactly the same test set. A version a Collector is pinned to shows up in `project.data_bindings()` and cannot be removed.
+
+Every edge of the Trial is resolved against this dataset, so it needs the target columns as well; without them the Trial itself fails.
 
 ## Related
 

@@ -29,7 +29,15 @@ The name is the identity: it is the directory under `exp/` and the key under whi
     ```python
     e = project.set_experimenter('cv5', 'train', ..., exist='skip')
     e = project.experimenters['cv5']
-    e = Experimenter.load_experimenter('exp/cv5', project.datasets)   # no Project needed — just a DataStore
+    ```
+
+    It also opens from its path and a `DataStore`, without the project managing it. Running Trials there takes the `TrialStore` too:
+
+    ```python
+    from mllabs import Experimenter
+
+    e = Experimenter.load_experimenter(project.exp_path('cv5'), project.datasets,
+                                       trial_store=project.trials)
     ```
 
 ## Adopting a Pipeline
@@ -60,7 +68,7 @@ A Trial is one configuration to evaluate. It looks like a node — same `Process
 ```python
 from mllabs import Trial, GridTrials, ListTrials
 
-trial = Trial('lgb1', 'lightgbm.LGBMClassifier',
+trial = Trial('lgb_base', 'lightgbm.LGBMClassifier',
               edges={'X': 'scale:(*) + ohe:(*)', 'y': '{target}'},
               method='predict',
               params={'n_estimators': 500, 'learning_rate': 0.05},
@@ -99,9 +107,11 @@ Nothing is required per entry — `processor`/`edges`/`method`/`adapter`/`params
 A Trial belongs to the project, so it is added there — separately from running it:
 
 ```python
-project.set_trial(trial)               # 'lgb1', or None if unchanged
-project.make_trials('lgb', gen)        # names + registers all four combos
+project.set_trial(trial)               # 'lgb_base', or None if unchanged
+project.make_trials('lgb', gen)        # names + registers every combo: 'lgb1', 'lgb2', …
 ```
+
+Keep hand-written names clear of that `{prefix}{number}` form: a minted name does not look at what is registered, so one that matches replaces a Trial that has not run yet.
 
 `make_trials` mints each name from `project.trials.next_name('lgb')` — assigned, never derived from a combo's position in the batch, so growing or shrinking it later never renames a sibling combo. That holds the same way for `ListTrials` as for `GridTrials`; neither generator has a naming concept of its own. Both `set_trial`/`make_trials` return only what was **added or changed**, so the return value is the work list for the next run. A definition identical to the stored one is not a change and comes back as `None` / omitted.
 
@@ -115,8 +125,8 @@ A name that already ran successfully somewhere is frozen — `set_trial` raises 
 To try a variation of a registered Trial, chain from it instead of restating the whole definition:
 
 ```python
-project.chain_trial('lgb1', params={'num_leaves': 63})            # name minted: 'lgb5'
-project.chain_trial('lgb1', 'lgb1_wide', edges={'X': '+ extra:(*)'})
+project.chain_trial('lgb_base', params={'num_leaves': 63})        # name minted: 'lgb_base3'
+project.chain_trial('lgb_base', 'lgb_wide', edges={'X': '+ extra:(*)'})
 ```
 
 Fields not given are inherited. `params` merges over the source's, and `edges` combines per key with the same `+`/`-` rule as group inheritance, so `'+ extra:(*)'` appends to the source's `X`. Without a name, one is minted from `src_name`'s prefix by `next_name`. The new Trial records where it came from in `src_trial` (reference only), and registration goes through `set_trial`, so freezing and version stamping apply as usual. `pipeline_version=-1` keeps the source's version; the default stamps the latest.
@@ -126,7 +136,7 @@ Fields not given are inherited. `params` merges over the source's, and `edges` c
 ```python
 project.trials.list_trials(processor='lightgbm.LGBMClassifier')
 project.trials.list_trials(tag='baseline', pipeline_version=2)
-project.trials.list_trials(src_trial='lgb1')                       # what was chained from it
+project.trials.list_trials(src_trial='lgb_base')                   # what was chained from it
 project.trials.list_trials(desc='wide')                            # substring match
 ```
 
@@ -140,7 +150,9 @@ Filters combine with AND and returns `Trial` objects. All are exact matches exce
 project.set_trial(trial)
 trial.pipeline_version                 # 2 — filled in, on the object you still hold
 
-project.set_trial(Trial(..., pipeline_version=1))   # author against an older one
+project.set_trial(Trial('lgb_old', 'lightgbm.LGBMClassifier',
+                        edges={'X': 'scale:(*)', 'y': '{target}'}, method='predict',
+                        pipeline_version=1))   # author against an older one
 ```
 
 An `exp()` whose Experimenter adopted a different version raises rather than run. Collected results are keyed by node name and fold with no version in them, so one name meaning two definitions would overwrite its own metrics with nothing to say which won. Adopt the version the Trial names, or give the new definition a new name.
@@ -154,8 +166,10 @@ That also puts teeth on the freeze above: after the pipeline moves on, re-regist
 `exp()` takes Trial names. Each one runs on every fold of the run — folds are not something the caller spells out.
 
 ```python
-e.exp(names, n_jobs=2, gpu_id_list=[0], logger=logger)
+e.exp(names, n_jobs=2, logger=logger)
 ```
+
+`gpu_id_list=[0]` hands out GPUs — see [GPU Settings](adapters.md#gpu-settings).
 
 Folds already recorded `'built'` are dropped, so passing the same names again continues a partial run rather than repeating it.
 

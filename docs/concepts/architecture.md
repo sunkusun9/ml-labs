@@ -32,8 +32,10 @@ Everything else belongs to an individual run. A `Project` is a convenience over 
 An `Experimenter` or `Trainer` keeps, inside its own directory, its splitter, the Pipeline it adopted, its node artifacts and its history. The data is the one exception: the directory records only which dataset and which version it is bound to, and the data itself is read from an injected `DataStore`. So a run reopens from its path and a `DataStore`:
 
 ```python
-e = Experimenter.load_experimenter('exp/cv', project.datasets)     # no Project involved
-t = Trainer.load_trainer('trainers/final', project.datasets)
+from mllabs import Experimenter, Trainer
+
+e = Experimenter.load_experimenter(project.exp_path('cv'), project.datasets)   # a path and a DataStore
+t = Trainer.load_trainer(project.trainer_path('final'), project.datasets)
 ```
 
 The `pipeline_version` a run records is **provenance** — it names which project version its copy was taken from, and is not needed to reopen anything. The data version is a binding rather than provenance: it is what the run reads, and moving it is an explicit `rebind_data()` that drops exactly what the changed columns invalidate.

@@ -7,9 +7,10 @@
 After `train()` completes, call `to_inferencer()` to extract the fitted processors:
 
 ```python
-t.train([Predictor.from_trial(trial, experimenter=e.name)])
+t.train([Predictor.from_trial(project.trials.get_by_name(name), experimenter=e.name)
+         for name in ('lgb1', 'xgb1')])
 
-inf = t.to_inferencer(
+inferencer = t.to_inferencer(
     v=None,   # optional DSL filter on the output columns, as in Trainer.process
 )
 ```
@@ -58,14 +59,14 @@ Input can be any pandas/polars/numpy object that the pipeline was trained on.
 By default `process()` runs every Predictor the Trainer trained and concatenates their outputs column-wise. Pass `nodes` to restrict it to a subset:
 
 ```python
-# Single head
-predictions = inferencer.process(test_df, nodes='lgbm_v1')
+# one Predictor
+predictions = inferencer.process(test_df, nodes='lgb1')
 
-# Subset of heads
-predictions = inferencer.process(test_df, nodes=['lgbm_v1', 'lgbm_v2'])
+# several
+predictions = inferencer.process(test_df, nodes=['lgb1', 'xgb1'])
 ```
 
-`nodes` must be a name or list of names from `inferencer.selected_heads`. An unknown name raises `ValueError`.
+`nodes` must be a name or list of names from `inferencer.selected_predictors`. An unknown name raises `ValueError`.
 
 ## Aggregation Strategies
 
@@ -73,7 +74,7 @@ predictions = inferencer.process(test_df, nodes=['lgbm_v1', 'lgbm_v2'])
 |-------|-----------|----------|
 | `'mean'` (default) | Element-wise mean across splits | Regression, probability outputs |
 | `'mode'` | Element-wise mode across splits | Classification with hard labels |
-| `callable` | `agg(results)` where `results` is a list of per-split DataFrames | Custom ensembling logic |
+| `callable` | `agg(results)` where `results` is a list of wrapped per-split outputs (`to_array()` gives numpy) | Custom ensembling logic |
 | `None` | Returns a list of per-split results | Debugging, manual aggregation |
 
 When `n_splits == 1`, aggregation is skipped and the single split result is returned directly regardless of `agg`.
@@ -86,7 +87,7 @@ import numpy as np
 def weighted_mean(results):
     # weight later splits more heavily
     weights = np.linspace(1, 2, len(results))
-    stacked = np.stack([r.values for r in results], axis=0)
+    stacked = np.stack([r.to_array() for r in results], axis=0)
     return (stacked * weights[:, None, None]).sum(axis=0) / weights.sum()
 
 predictions = inferencer.process(test_df, agg=weighted_mean)
