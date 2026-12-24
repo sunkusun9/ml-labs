@@ -371,7 +371,8 @@ trial_seq(id)  -- 오토인크리먼트뿐, next_name()의 전역 카운터
   - `os_log(log_path=None)`: 위 둘을 감싼 컨텍스트 매니저 — `with e.os_log(): e.build(n_jobs=1); e.exp(n_jobs=4)`
   - open~close 구간 동안 `n_jobs=1`인 `build`/`exp`는 같은 프로세스라 마스터 리다이렉트가 그대로 캡처하고, `n_jobs>1`이면 그 구간에 한해 `log_dir`이 전달돼 워커 stdout/stderr도 `{path}/__worker_logs/worker_{i}.log`로 리다이렉트됨
   - `sys.stdout`/`stderr`는 원본 fd의 dup으로 rebind되므로 `DefaultLogger`의 진행률 등 Python 레벨 출력은 콘솔에 그대로 보인다 — dup2로 fd 1/2만 돌리기 때문에 native(C-level) 직접 write만 잡힘
-  - `get_worker_logs(worker=None)`: 캡처된 네이티브 출력 — `{worker_idx: text, 'master': text}`. 매 실행마다 덮어씀
+  - `get_worker_logs(worker=None)`: 캡처된 네이티브 출력 — `{worker_idx: text, 'predictor_{i}': text, 'master': text}`. 매 실행마다 덮어씀
+  - Trainer의 Predictor 워커는 `predictor_{i}.log`에 쓴다(`_execute_multi(log_name='predictor')`) — `train()` 하나가 노드와 Predictor로 executor를 두 번 부르므로, 이름이 같으면 뒤가 앞을 지운다
 - `get_train_data(edges, o_idx=0, i_idx=0)` / `get_valid_data(...)` / `get_test_data(...)`: 출력 추출 헬퍼
 - 저장/로드: meta/splitter는 **그 Experimenter의 `{exp_path}/__exp.db`**(`_experimenter_store.py`) — `experimenter(name PK, data_name, data_version, title, pipeline_version, splitters BLOB)`. 프로젝트 전역 experimenter db는 없다
   - **`pipeline_version`이 NULL인 경우는 채택 전(`Pipeline.empty()`)뿐이다.** draft는 이제 채택 자체가 안 되고, 프로젝트 안에서는 `set_experimenter`가 곧바로 최신 published(아무것도 빌드 안 했으면 v0)를 채택시켜서 이 상태가 관측되지 않는다 — standalone에서 `set_pipeline` 없이 돌릴 때만 남는다(그때는 Trial 스탬프도 `None`이라 게이트가 공허 통과한다)
@@ -456,7 +457,9 @@ columns(name, version, col, pos, dtype, since)                  PK(name, version
 - **`predictors`/`selected_nodes`는 property** — `predictors`는 `predictor_defs.list_predictors()`(상태로 안 들고 있음 → 리로드가 공짜), `selected_nodes`는 `_nodes_for(self.predictors)`로 매번 계산(Predictor가 없으면 전 노드)
 - `predictor_names()`, `predictor_specs()`
 - `train_folds`: `[TrainFold]` — split당 `TrainDataFlow` 하나
-- **`train(predictors=None, n_jobs=1, gpu_id_list=None, logger=None)`**: 넘긴 Predictor 중 `pipeline_version`이 `None`인 것은 **채택 버전으로 찍고**, 채택 버전과 다른 것은 `ValueError` — **단 Job이 생기는 것에만** 걸린다(전 split이 built면 그 스탬프는 앞으로 돌릴 것에 대한 주장이 아니라 무엇이 그걸 만들었는지의 기록). `retired`인 것은 `predictors=None`이면 조용히 빠지고, 이름으로 지정하면 `ValueError`. Trainer는 프로젝트를 몰라 "최신 published"를 못 구하지만 자기가 채택한 버전은 알고, 직접 저작한 Predictor는 곧 눈앞의 정의에 대한 것이라 그게 맞는 값이다. 그 다음 노드 먼저(위상 순서), 그 다음 Predictor `Job` 실행. 두 실행은 별개 executor 호출이라 각자 자기 store와 자기 `NodeInfoTracker`를 받음. skip 판정은 양쪽 다 디스크 기반(`store.status(name, split_idx, 0) == 'built'`) — **재정의는 그 자체로 재학습을 유발하지 않는다**(강제하려면 `reset_nodes([name])`)
+- **`train(predictors=None, n_jobs=1, gpu_id_list=None, logger=None)`**: 넘긴 Predictor 중 `pipeline_version`이 `None`인 것은 **채택 버전으로 찍고**, 채택 버전과 다른 것은 `ValueError` — **단 Job이 생기는 것에만** 걸린다(전 split이 built면 그 스탬프는 앞으로 돌릴 것에 대한 주장이 아니라 무엇이 그걸 만들었는지의 기록). `retired`인 것은 `predictors=None`이면 조용히 빠지고, 이름으로 지정하면 `ValueError`. Trainer는 프로젝트를 몰라 "최신 published"를 못 구하지만 자기가 채택한 버전은 알고, 직접 저작한 Predictor는 곧 눈앞의 정의에 대한 것이라 그게 맞는 값이다. 그 다음 노드 먼저(위상 순서), 그 다음 Predictor `Job` 실행. 두 실행은 별개 executor 호출이라 각자 자기 store와 자기 `NodeInfoTracker`를 받음. skip 판정은 양쪽 다 디스크 기반(`store.status(name, split_idx, 0) == 'built'`)
+  - **학습된 이름의 재정의는 거부한다** — built split이 하나라도 있는데 저장된 `get_spec()`과 다르면 `ValueError`. 받아 주면 새 정의가 옛 모델 옆에 저장되고 `to_inferencer()`가 그 짝을 그대로 내보낸다. 바꾸려면 새 이름이거나 `reset_nodes([name])` 먼저. `desc`/`tag`/출처만 다르면 같은 정의라 갱신된다
+  - **전부 검사한 뒤에 등록한다** — 하나라도 거부되면 아무 정의도 안 쓰인다
   - `predictors`는 `predictor_defs.register_all()`로 **upsert 등록**(replace 아님) — 이전 호출에서 학습한 Predictor의 정의와 아티팩트가 살아남는다. replace로 지우면 아티팩트만 남고 정의가 사라져 읽을 수 없게 됨
   - `predictors=None`이면 이미 등록된 것들을 그대로 이어서 학습(중단된 학습 재개)
   - `Trial`을 넘기면 `TypeError` — `Predictor.from_trial(trial, experimenter=)`로 명시 승격해야 출처가 기록됨
@@ -563,6 +566,7 @@ predictors(name PK, desc, processor, method, adapter, params, edges, tag,
 
 - **CollectorStore / CollectorEntity** (`collector/_store.py`): Collector 정의 저장소
   - `collectors(name PK, collector TEXT, connector TEXT, params TEXT, path TEXT, data_version INTEGER)` — `params`는 파일이 아니라 `TEXT` 컬럼(`serialize_to_json`/`deserialize_from_json`), `PipelineBuilder`가 노드/그룹 params에 쓰는 것과 같은 메커니즘
+  - **`path`는 사용자가 `path=`로 지정했을 때만 저장된다**(절대 경로로). 기본 위치면 NULL이고 `_build`가 레지스트리 자신의 경로에서 `{path}/{name}`을 계산한다 — 저장해 두면 다른 작업 디렉토리에서 연 프로젝트는 결과를 못 찾고, 복사한 프로젝트는 원본 디렉토리를 가리켜 `remove_collector`가 원본을 지운다
   - **인스턴스를 저장하지 않는다** — 조립 부품(entity 행 + params JSON)만 남기고 로드 때 `Collectors._build(entity, params)`로 **다시 조립**. `set_collector`와 완전히 같은 경로를 타므로 등록과 복원이 구조적으로 같아진다. 실행 중 인스턴스에 붙는 값(`_n_outer`/`_n_inner`)은 영속화 대상이 아님
   - `params`는 **plain data + ref spec만 허용** — `_validate_params`가 `PipelineBuilder`와 같은 규칙으로 강제한다(#131). 산 데이터셋은 params에 못 넣고 `DataStore` 이름으로 참조한다(위 `data_param`). `collector`/`connector`/`path`/`data_version`은 평문 컬럼이라 params를 역직렬화 안 해도 목록/내용 조회 가능(`list_entities()`)
   - `CollectorEntity`(`__slots__`: `name`/`collector`/`connector`/`path`/`data_version`) — 한 행의 표현. `of(...)`가 준 대로의 **문자 원형**으로 정규화(클래스면 `_obj_to_ref`, `Connector` 인스턴스면 `{__ref__, __params__}`)
@@ -725,7 +729,8 @@ published라서 `versions` 테이블에 status 컬럼도 없다(행의 존재가
 - **`draft()`는 `build()`와 같은 스냅샷을 등록 없이 낸다**(`version=None, status='draft'`). 정의를 *보기* 위한 것 — `Project.stale_nodes`가 "지금 편집한 걸 채택하면 뭘 잃나"를 묻는 데 쓴다. 묻는 행위가 커밋이 되면 안 되므로. 채택은 불가: 번호가 없으면 그걸로 돈 실행이 무엇에 대한 것인지 말할 수 없고, Trial/Predictor를 대조할 대상도 없다
 - **강등이 없어서 pickle된 status가 영구히 정확하다.** `publish()`가 pickle 뜨기 전에 `status = PUBLISHED`를 박고, 그걸 뒤집는 호출이 없다 — 이미 내준 사본을 갱신할 방법이 없으므로 강등 가능한 상태를 두면 객체가 거짓말을 하게 된다. 상태를 둘로 줄인 이유 중 하나가 이것
 - **삭제는 최신만 불가**(`Project.remove_pipeline_version`). 최신이 곧 "번호를 안 주면 이것"이라, 지우면 다음 `set_experimenter`가 조용히 다른 정의를 채택한다. 그 외 버전은 자유 — 지워도 그걸로 돌린 것은 안 깨진다(각자 `pipeline.pkl` 사본을 가짐)
-- **publish는 built Pipeline과 빌더를 둘 다 저장**한다(`v{n}.pkl` / `v{n}_builder.pkl`). `build()`가 grp 상속을 해소해버려서 built 스냅샷은 편집 가능한 정의로 되돌아올 수 없기 때문 — 되돌리기 기능 자체는 아직 없고, 빌더 스냅샷이 그 문을 열어둔 것
+- **publish는 built Pipeline과 빌더를 둘 다 저장**한다(`v{n}.pkl` / `v{n}_builder.pkl`). `build()`가 grp 상속을 해소해버려서 built 스냅샷은 편집 가능한 정의로 되돌아올 수 없기 때문 — 되돌리기 기능도, 빌더 스냅샷을 읽는 메소드도 아직 없고 파일만 남겨 그 문을 열어둔 것(피클된 빌더는 원래 db 경로를 들고 있으므로, 읽는 기능을 만들 땐 그 연결부터 끊어야 한다)
+  - `versions`엔 **번호만** 있다. 파일 위치는 번호와 `pipeline.db`가 있는 디렉토리로 계산한다(`_version_files`) — 그래서 프로젝트를 옮기거나 복사해도 자기 파일만 읽고 지운다
 
 **게이트는 두 층이다.**
 - **채택**: `Experimenter.set_pipeline`/`Trainer.set_pipeline` 둘 다 `require_published_pipeline` —
@@ -847,6 +852,8 @@ published라서 `versions` 테이블에 status 컬럼도 없다(행의 존재가
 - **adapter 지정 방식** (`set_grp`/`set_node`의 `adapter=`): `"module.ClassName"` 문자열 / `{"__ref__": ..., "__params__": {...}}` / `None`만 허용(**인스턴스는 `TypeError`**) — **저장 시점엔 resolve 안 함**, `_node_processor.py`가 인스턴스 생성 시 `resolve_node_adapter(processor, adapter)`로 resolve
   - `resolve_node_adapter(processor, adapter_spec)`: `adapter_spec` 있으면 `resolve_instance(adapter_spec)`, 없으면 `get_adapter(processor)`(processor 클래스명 기반 디폴트 — 문자열이면 `rpartition('.')[-1]`로 bare/`"module.ClassName"` 둘 다 처리, 클래스/인스턴스면 `.__name__`/`.__class__.__name__`)
   - GPU 판정(`need_gpu`)도 이 함수로 resolve — Trial은 `_make_jobs`가, 노드는 `_make_node_jobs`가 job 생성 시점에 이름당 1회 resolve해 `Job.need_gpu`에 박아 넣는다(executor 쪽엔 GPU 판정 캐시가 없다 — job 리스트가 이미 분류돼 있음)
+  - **GPU 파라미터 주입도 같은 판정을 쓴다** — 각 어댑터의 `get_params`는 `gpu_id_list`가 있고 `get_gpu_usage(params) != GPU_NO`일 때만 `inject_gpu_id`를 부른다. CPU로 판정된 job도 GPU를 가진 프로세스에서 돌 수 있어서(단일 프로세스, 유휴 GPU 워커) 프로세스에 GPU가 있다는 것만으로는 근거가 안 된다
+- **CPU 스레드 분배(`n_threads`)**: `_execute_multi`가 `가용 코어 // 워커 수`(최소 1)를 `ProcessWorker`에 넘기고, `get_params(..., n_threads=)`로 어댑터에 닿는다. LightGBM/XGBoost는 `n_jobs`, CatBoost는 `thread_count`에 넣되 **사용자가 스레드 수를 (별칭으로라도) 지정했으면 안 건드린다**. 워커마다 전 코어를 잡으면 서로 밀어내 수십 배 느려지기 때문. 단일 프로세스는 `None` — 라이브러리 기본값 그대로. `get_fit_params`에는 안 넘어간다
 - **레지스트리** (`adapter/__init__.py`): `MODEL_ADAPTERS`(모델명→인스턴스), `get_adapter(model_or_name)`. `NNAdapter`는 TF를 top-level import하므로 **지연 로드** — `_LAZY_ADAPTERS`(`NNClassifier`/`NNRegressor`)로 first-use 시 인스턴스화·캐시, 모듈 `__getattr__`로 `NNAdapter` 심볼 노출 → `import mllabs`가 TF를 끌어오지 않음
 
 ## Sampler (`sampler/` 패키지)
@@ -956,7 +963,7 @@ published라서 `versions` 테이블에 status 컬럼도 없다(행의 존재가
 
   pipeline/                         # 프로젝트당 하나
     pipeline.db                     # PipelineBuilder 노드/그룹 정의(= open 버전)
-                                    #   + versions(version PK, path, builder_path)
+                                    #   + versions(version PK)
                                     #   status 컬럼 없음 — 행이 있으면 published,
                                     #   draft는 여기 안 온다
     v{n}.pkl                        # 버전별 빌드 결과 Pipeline — 채택용
@@ -995,6 +1002,7 @@ published라서 `versions` 테이블에 status 컬럼도 없다(행의 존재가
                                     #   trainer(name PK, data_name, data_version, pipeline_version,
                                     #           splits BLOB = splitter/splitter_params/split_indices)
     pipeline.pkl                    # 이 Trainer가 채택한 Pipeline 사본
+    __worker_logs/                  # worker_{i}.log(노드) / predictor_{i}.log(Predictor) / master.log
     __node_hist.db                  # 노드용 NodeStore — exp/{name}과 별개 base path
     {split_idx}/0/{name}/           # 노드 obj.pkl / result.pkl
     __predictors/                   # Predictor는 별도 디렉토리

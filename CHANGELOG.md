@@ -40,12 +40,26 @@ one: reading results, finding and filling gaps, promotion and status (#156).
   another pipeline version are not
 - `MetricCollector.get_metrics` columns are `(outer, inner, split)`, numbered
   by the stored folds, so a missing fold stays visibly missing
+- A model that did not ask for a GPU no longer gets GPU params just because
+  `gpu_id_list` was given. LightGBM, XGBoost and CatBoost models that relied on
+  it now run on the CPU; set `'gpu': 'yes'` to keep them on the GPU (#158)
+- With `n_jobs > 1`, LightGBM, XGBoost and CatBoost models each get the
+  available cores divided by the number of workers. XGBoost and CatBoost used
+  to claim every core in every worker, and LightGBM was fixed at one thread
+  even when `n_jobs` was given; a thread count set in `params` is now kept.
+  A custom adapter's `get_params` takes `n_threads` in place of
+  `single_worker`, and `get_fit_params` no longer receives either (#158)
+- Projects created by earlier releases are not migrated: publishing a new
+  Pipeline version in one fails, and its Collectors keep the paths they were
+  stored with. Create the project again (#158)
 
 ### Removed
 
 - `MetricCollector.get_metrics_agg` — use
   `project.analysis.metric(experimenter, collector).summary()` or
   `.leaderboard()`
+- `PipelineStore.load_builder`, which nothing used and whose result wrote to
+  the original database when edited. `v{n}_builder.pkl` is still written (#158)
 
 ### Fixed
 
@@ -55,6 +69,25 @@ one: reading results, finding and filling gaps, promotion and status (#156).
   in the data they predict on; `ProcessCollector` used to fail the Trial itself
 - `Inferencer` resolves the input of a node that takes only `y` (e.g.
   `LabelEncoder`) instead of raising `KeyError`
+- A Collector's default storage location follows its registry instead of being
+  stored as a path. A project opened from another working directory found no
+  collected results, and `remove_collector`/`exist='replace'` on a copied
+  project deleted the original's. An explicit `path=` is stored as an absolute
+  path (#158)
+- Pipeline version files are located from the project's own `pipeline/`
+  directory. A moved or renamed project could not load or build a Pipeline, and
+  `remove_pipeline_version` on a copied project deleted the original's files
+  (#158)
+- `Trainer.train` refuses a different definition under a name that is already
+  trained. It used to store the new definition and keep the old model, and
+  `to_inferencer()` shipped that pair. A refused call no longer registers any
+  of the Predictors it was given (#158)
+- GPU detection recognises LightGBM's `device='cuda'` and `device_type`, and
+  XGBoost's `device='gpu'`; LightGBM's `'cuda'` is no longer replaced by
+  `'gpu'`. NN models follow `'gpu': None` and a CPU `device` (#158)
+- Training Predictors with `n_jobs > 1` no longer overwrites the native output
+  of the node workers; it goes to `predictor_{i}.log`, which
+  `get_worker_logs()` returns as `'predictor_{i}'` (#158)
 - README and docs examples run as written, and descriptions of the adapter
   interface, GPU settings and Collector registration match the code
 

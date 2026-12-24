@@ -6,18 +6,18 @@ Adapters bridge the gap between ml-labs' unified interface and each ML framework
 
 All adapters extend `ModelAdapter` and may implement three members:
 
-### get_params(params, gpu_id_list, monitor, single_worker)
+### get_params(params, gpu_id_list, monitor, n_threads)
 
-Adjusts or filters constructor parameters before the model is instantiated. `gpu_id_list` holds the GPUs given to the running process, and `monitor.report(current, total, text)` reports progress.
+Adjusts or filters constructor parameters before the model is instantiated. `gpu_id_list` holds the GPUs given to the running process, and `monitor.report(current, total, text)` reports progress. `n_threads` is the worker's share of the CPU cores, or `None` when a single process runs everything — see [CPU Threads](#cpu-threads).
 
 For example, an adapter whose `early_stopping` belongs in `fit()` keeps it out of the constructor:
 
 ```python
-def get_params(self, params, gpu_id_list=None, monitor=None, single_worker=True):
+def get_params(self, params, gpu_id_list=None, monitor=None, n_threads=None):
     return {k: v for k, v in params.items() if k not in ['early_stopping', 'gpu']}
 ```
 
-### get_fit_params(train_data, valid_data, params, monitor, single_worker)
+### get_fit_params(train_data, valid_data, params, monitor)
 
 Builds the keyword arguments passed to `model.fit()`. `train_data` and `valid_data` are `{key: data}` dicts keyed like the edges (`'X'`, `'y'`, `'sample_weight'`), holding wrapped data; `valid_data` is empty when there is no validation split. The base implementation turns `train_data` into native `X`, `y` and `sample_weight` arguments, so an override normally starts from `super()`.
 
@@ -122,14 +122,23 @@ The `gpu` key in node `params` controls GPU routing and injection. It is strippe
 | `'yes'` | Enable GPU: node is routed to a GPU worker and the adapter injects GPU device params |
 | `None` | Disable GPU explicitly |
 
-**Adapters inject GPU device params whenever the process running the job was given a GPU, unless `'gpu'` is `None`.** That includes `'auto'`: with `gpu_id_list=[0]`, a job that did not ask for a GPU can still land on a process that has one. Set `'gpu': None` on a model that must stay on the CPU.
+Routing and injection use the same decision, so a model that did not ask for a GPU keeps its params even when `gpu_id_list` is given. With `'auto'`, these count as asking for one:
+
+| Adapter | Uses a GPU under `'auto'` when |
+|---------|--------------------------------|
+| `XGBoostAdapter` | `device` starts with `'cuda'` or `'gpu'` |
+| `CatBoostAdapter` | `task_type='GPU'` |
+| `LightGBMAdapter` | `device` (or `device_type`) is `'gpu'` or `'cuda'` |
+| `NNAdapter` | always, unless `device` names a CPU |
+
+TensorFlow picks a visible GPU by itself, so for an NN model `'gpu': None` only stops the routing and injection. Set `'device': '/CPU:0'` to keep one on the CPU.
 
 | Adapter | Injected params |
 |---------|----------------|
 | `XGBoostAdapter` | `device='cuda:{gpu_id}'` |
 | `CatBoostAdapter` | `task_type='GPU'`, `devices='{gpu_id}'` |
 | `NNAdapter` | `device='/GPU:{gpu_id}'` |
-| `LightGBMAdapter` | `device='gpu'`, `gpu_device_id={gpu_id}` |
+| `LightGBMAdapter` | `device='gpu'` (a given `'cuda'` is kept), `gpu_device_id={gpu_id}` |
 
 ### LightGBM
 
@@ -139,7 +148,7 @@ Trial('lgbm_gpu', 'lightgbm.LGBMClassifier', edges, method='predict',
               'gpu': 'yes'})   # injects device='gpu', gpu_device_id={gpu_id}
 ```
 
-This needs a LightGBM built with GPU support. The injected `device` replaces one given in `params`, so `device='cuda'` does not survive it.
+This needs a LightGBM built with GPU support. For a CUDA build, give `'device': 'cuda'`.
 
 ### XGBoost
 
@@ -167,6 +176,20 @@ Trial('nn_gpu', 'mllabs.nn.NNClassifier', edges, method='predict',
 
 ---
 
+## CPU Threads
+
+With `n_jobs > 1`, every worker would otherwise claim all cores, and the workers slow each other down badly. The LightGBM, XGBoost and CatBoost adapters therefore give each model the number of available cores divided by the number of workers, at least 1:
+
+| Adapter | Sets | Left alone when `params` has |
+|---------|------|------------------------------|
+| `LightGBMAdapter` | `n_jobs` | `n_jobs`, `num_threads`, `num_thread`, `nthread` or `nthreads` |
+| `XGBoostAdapter` | `n_jobs` | `n_jobs` or `nthread` |
+| `CatBoostAdapter` | `thread_count` | `thread_count` |
+
+With `n_jobs=1` nothing is set and the library's own default applies. Other models, such as sklearn estimators and NN models, are not limited.
+
+---
+
 ## Custom Adapter
 
 ```python
@@ -174,8 +197,8 @@ from mllabs.adapter import ModelAdapter, register_adapter
 
 class MyAdapter(ModelAdapter):
     def get_fit_params(self, train_data, valid_data=None, params=None,
-                       monitor=None, single_worker=False):
-        fit_params = super().get_fit_params(train_data, valid_data, params, monitor, single_worker)
+                       monitor=None):
+        fit_params = super().get_fit_params(train_data, valid_data, params, monitor)
         if self.eval_mode == 'valid' and valid_data:
             fit_params['eval_set'] = [(
                 self.get_process_data(valid_data['X']),            # unwrap to the native type

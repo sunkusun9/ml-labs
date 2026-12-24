@@ -29,23 +29,26 @@ class LightGBMAdapter(ModelAdapter):
         if gpu is None:
             return GPU_NO
         if gpu == 'auto':
-            return GPU_YES if (params or {}).get('device') == 'gpu' else GPU_NO
+            params = params or {}
+            device = params.get('device_type', params.get('device'))
+            return GPU_YES if device in ('gpu', 'cuda') else GPU_NO
         return GPU_YES
 
     def inject_gpu_id(self, params, gpu_id):
         params = params.copy()
-        params['device'] = 'gpu'
+        key = 'device_type' if 'device_type' in params else 'device'
+        if params.get(key) != 'cuda':
+            params[key] = 'gpu'
         params['gpu_device_id'] = gpu_id
         return params
 
-    def get_params(self, params, gpu_id_list=None, monitor=None, single_worker=True):
-        gpu = (params or {}).get('gpu', 'auto')
+    def get_params(self, params, gpu_id_list=None, monitor=None, n_threads=None):
+        if gpu_id_list and self.get_gpu_usage(params) != GPU_NO:
+            params = self.inject_gpu_id(params, gpu_id_list[0])
         params = {k: v for k, v in params.items() if k not in ['early_stopping', 'eval_metric', 'gpu']}
-        if gpu is not None and gpu_id_list:
-            params['device'] = 'gpu'
-            params['gpu_device_id'] = gpu_id_list[0]
-        if not single_worker:
-            params['n_jobs'] = 1
+        chosen = {'n_jobs', 'num_threads', 'num_thread', 'nthread', 'nthreads'} & params.keys()
+        if n_threads is not None and not chosen:
+            params['n_jobs'] = n_threads
         return params
 
     def get_process_data(self, data):
@@ -55,7 +58,7 @@ class LightGBMAdapter(ModelAdapter):
             return x.to_pandas()
         return x
 
-    def get_fit_params(self, train_data, valid_data=None, params=None, monitor=None, single_worker=True):
+    def get_fit_params(self, train_data, valid_data=None, params=None, monitor=None):
         from .._data_wrapper import unwrap
 
         fit_params = super().get_fit_params(train_data, valid_data, params, monitor)

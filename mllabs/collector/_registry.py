@@ -97,7 +97,7 @@ class Collectors:
             kwargs[cls.data_param] = functools.partial(
                 self.datastore.get, kwargs[cls.data_param], entity.data_version)
         obj = cls(entity.name, resolve_instance(entity.connector), **kwargs)
-        obj.path = Path(entity.path) if entity.path is not None else None
+        obj.path = Path(entity.path) if entity.path is not None else self.path / entity.name
         return obj
 
     # ------------------------------------------------------------------
@@ -118,7 +118,9 @@ class Collectors:
                 :class:`~mllabs.Connector` instance, same rule for a node's
                 adapter.
             path (str | Path, optional): Storage directory. Defaults to
-                ``{registry path}/{name}``; required if the registry has no path.
+                ``{registry path}/{name}``, which moves with the registry; one
+                given here is stored as an absolute path. Required if the
+                registry has no path.
             params (dict): Remaining constructor parameters (everything after
                 ``name``/``connector``). ``{"__callable__": "mod.fn"}`` resolves
                 to the referenced object (not called); ``{"__ref__": "mod.Cls",
@@ -155,12 +157,12 @@ class Collectors:
         if name in self.collectors:
             self.remove_collector(name)
 
-        if path is None:
-            if self.path is None:
-                raise ValueError(
-                    f"Collector '{name}': no path given and the registry has no base path"
-                )
-            path = self.path / name
+        if path is not None:
+            path = Path(path).absolute()
+        elif self.path is None:
+            raise ValueError(
+                f"Collector '{name}': no path given and the registry has no base path"
+            )
 
         entity = CollectorEntity.of(name, collector, connector, path, data_version)
         obj = self._build(entity, params)

@@ -47,7 +47,7 @@ class XGBoostAdapter(ModelAdapter):
             return GPU_NO
         if gpu == 'auto':
             device = (params or {}).get('device', '')
-            return GPU_YES if isinstance(device, str) and 'cuda' in device else GPU_NO
+            return GPU_YES if str(device).startswith(('cuda', 'gpu')) else GPU_NO
         return GPU_YES
 
     def inject_gpu_id(self, params, gpu_id):
@@ -55,15 +55,15 @@ class XGBoostAdapter(ModelAdapter):
         params['device'] = f'cuda:{gpu_id}'
         return params
 
-    def get_params(self, params, gpu_id_list=None, monitor=None, single_worker=False):
+    def get_params(self, params, gpu_id_list=None, monitor=None, n_threads=None):
         if params is None:
             params = {}
         else:
             params = params.copy()
 
-        gpu = params.pop('gpu', 'auto')
-        if gpu is not None and gpu_id_list:
-            params['device'] = f'cuda:{gpu_id_list[0]}'
+        if gpu_id_list and self.get_gpu_usage(params) != GPU_NO:
+            params = self.inject_gpu_id(params, gpu_id_list[0])
+        params.pop('gpu', None)
 
         if self.verbose > 0 and self.verbose < 1:
             n_estimators = params.get('n_estimators', 100)
@@ -71,13 +71,11 @@ class XGBoostAdapter(ModelAdapter):
             if monitor is not None:
                 callbacks.append(ProgressCallback(n_estimators, self.verbose, monitor))
             params['callbacks'] = callbacks
-        """
-        if not single_worker:
-            params['n_jobs'] = 1
-        """
+        if n_threads is not None and not {'n_jobs', 'nthread'} & params.keys():
+            params['n_jobs'] = n_threads
         return params
 
-    def get_fit_params(self, train_data, valid_data=None, params=None, monitor=None, single_worker=False):
+    def get_fit_params(self, train_data, valid_data=None, params=None, monitor=None):
         from .._data_wrapper import unwrap
 
         fit_params = super().get_fit_params(train_data, valid_data, params, monitor)

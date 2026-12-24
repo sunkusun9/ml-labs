@@ -113,6 +113,18 @@ class NativeChatterStage:
         return X
 
 
+class NativeChatterPredictor:
+    __name__ = 'NativeChatterPredictor'
+    def __init__(self, **kwargs):
+        pass
+    def fit(self, X, y=None):
+        import os
+        os.write(1, b'NATIVE_PREDICTOR_XYZ\n')
+        return self
+    def predict(self, X):
+        return np.zeros(len(X), dtype=int)
+
+
 class WarnStage:
     """Emits a Python warning during fit (captured into info['warnings'])."""
     __name__ = 'WarnStage'

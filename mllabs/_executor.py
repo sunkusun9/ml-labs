@@ -19,6 +19,12 @@ from ._pipeline import _definition_of
 from ._serialize import resolve_processor, resolve_instance, resolve_ref_values
 
 
+def _available_cores():
+    if hasattr(os, 'sched_getaffinity'):
+        return len(os.sched_getaffinity(0))
+    return os.cpu_count() or 1
+
+
 def _prep_error_info(edges, exc):
     """Data-prep (get_train/get_valid/get_test_data) failed before dispatch to a worker.
 
@@ -176,7 +182,7 @@ def _worker_lost_info(edges, message):
 
 
 def _process(spec, train_data, valid_data, fit_process, monitor, gpu_id_list=None,
-             single_worker = True):
+             n_threads=None):
     from ._node_processor import TransformProcessor, PredictProcessor
     method = spec.method
 
@@ -194,10 +200,10 @@ def _process(spec, train_data, valid_data, fit_process, monitor, gpu_id_list=Non
                 obj = PredictProcessor(spec.name, processor, method, adapter, params)
 
             if fit_process:
-                result = obj.fit_process(train_data, valid_data, gpu_id_list=gpu_id_list, monitor=monitor, single_worker = single_worker)
+                result = obj.fit_process(train_data, valid_data, gpu_id_list=gpu_id_list, monitor=monitor, n_threads=n_threads)
             else:
                 result = None
-                obj.fit(train_data, valid_data, gpu_id_list=gpu_id_list, monitor=monitor, single_worker = single_worker)
+                obj.fit(train_data, valid_data, gpu_id_list=gpu_id_list, monitor=monitor, n_threads=n_threads)
         except Exception as e:
             warn_msgs = [f"{w.category.__name__}: {w.message}" for w in caught]
             info = {
@@ -377,13 +383,14 @@ class ProcessWorker(_mp_ctx.Process):
             single-process execution makes.
     """
 
-    def __init__(self, conn, collectors, store, gpu_id=None, log_path=None):
+    def __init__(self, conn, collectors, store, gpu_id=None, log_path=None, n_threads=None):
         super().__init__(daemon=True)
         self.conn = conn
         self.collectors = collectors
         self.store = store
         self.gpu_id = gpu_id
         self.log_path = log_path
+        self.n_threads = n_threads
 
     def run(self):
         if self.log_path is not None:
@@ -409,7 +416,7 @@ class ProcessWorker(_mp_ctx.Process):
                 node_name = spec.name
                 method = spec.method
                 fit_process = method in ['fit_transform', 'fit_predict']
-                obj, result, info = _process(spec, train_data, valid_data, fit_process, monitor, gpu_id_list, single_worker = False)
+                obj, result, info = _process(spec, train_data, valid_data, fit_process, monitor, gpu_id_list, n_threads=self.n_threads)
                 for w in info.get('warnings', []):
                     logger.warning(f"[{node_name}] fold {outer_idx}_{inner_idx}: {w}")
                 if obj is None:
@@ -587,7 +594,7 @@ def _execute_single(jobs, store, gpu_id_list=None, collectors=None, tracker=None
             if tracker:
                 tracker.start(0, node_name, outer_idx, inner_idx)
             obj, result, info = _process(job.spec, train_data, valid_data, fit_process,
-                                         router, gpu_id_list, single_worker=True)
+                                         router, gpu_id_list)
             for w in info.get('warnings', []):
                 router.message(f"[{node_name}] fold {outer_idx}_{inner_idx}: {w}", typ='warning')
             if obj is None:
@@ -628,7 +635,7 @@ def _execute_single(jobs, store, gpu_id_list=None, collectors=None, tracker=None
 
 def _execute_multi(jobs, n_jobs, store, gpu_id_list=None, collectors=None, tracker=None,
                    gpu_fallback_cpu=True, cpu_fallback_gpu=True, log_dir=None,
-                   chained=False):
+                   chained=False, log_name='worker'):
     """Run *jobs* to completion with a worker pool.
 
     *store*, *chained* and *collectors* mean exactly what they do in
@@ -679,6 +686,7 @@ def _execute_multi(jobs, n_jobs, store, gpu_id_list=None, collectors=None, track
     """
     gpu_id_list = gpu_id_list or []
     n_gpu = min(len(gpu_id_list), n_jobs)
+    n_threads = max(1, _available_cores() // n_jobs)
     if log_dir is not None:
         os.makedirs(log_dir, exist_ok=True)
 
@@ -689,7 +697,8 @@ def _execute_multi(jobs, n_jobs, store, gpu_id_list=None, collectors=None, track
         # worker always gets an empty list in that case.
         w = ProcessWorker(child_conn, collectors or [], store,
                           gpu_id=gpu_id_list[i] if i < n_gpu else None,
-                          log_path=os.path.join(log_dir, f'worker_{i}.log') if log_dir else None)
+                          log_path=os.path.join(log_dir, f'{log_name}_{i}.log') if log_dir else None,
+                          n_threads=n_threads)
         w.start()
         child_conn.close()
         workers.append((w, parent_conn))

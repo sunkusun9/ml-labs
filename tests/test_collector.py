@@ -1,3 +1,5 @@
+import shutil
+
 import pytest
 import numpy as np
 import pandas as pd
@@ -1219,6 +1221,50 @@ class TestRegistryIsPerRun:
         assert project.trials.get_status('dt', e_a.name) == {}
         e_a.exp([_register(trial, e_a)])
         assert mc_a.get_metric('dt') is not None
+
+
+class TestStorageLocation:
+    ACC = ('acc', 'mllabs.MetricCollector', 'mllabs._connector.Connector')
+    PARAMS = {'output_var': None, 'metric_func': {'__callable__': 'test_collector.accuracy_metric'}}
+
+    def _collected(self, project_path, data, **kwargs):
+        project = _project(project_path, data)
+        e = project.set_experimenter(
+            'run', 'train', sp=ShuffleSplit(n_splits=2, test_size=0.2, random_state=42),
+            pipeline_version=_pipeline_version(project))
+        e.build()
+        e.collectors.set_collector(*self.ACC, params=self.PARAMS, **kwargs)
+        e.exp([_register(Trial('dt', TREE, EDGES, params={'max_depth': 3}), e)])
+        assert e.collectors.get_collector('acc').get_metric('dt') is not None
+        return project
+
+    def _reopen(self, path):
+        return Project(path).experimenters['run'].collectors
+
+    @pytest.mark.parametrize('kwargs', [{}, {'path': 'elsewhere/acc'}])
+    def test_reopens_from_another_working_directory(self, tmp_path, sample_data, monkeypatch, kwargs):
+        monkeypatch.chdir(tmp_path)
+        self._collected('proj', sample_data, **kwargs)
+        (tmp_path / 'other').mkdir()
+        monkeypatch.chdir(tmp_path / 'other')
+        collectors = self._reopen('../proj')
+        assert collectors.get_collector('acc').get_metric('dt') is not None
+
+    @pytest.mark.parametrize('replace', [False, True])
+    def test_a_copy_does_not_touch_the_original(self, tmp_path, sample_data, replace):
+        self._collected(tmp_path / 'proj', sample_data)
+        shutil.copytree(tmp_path / 'proj', tmp_path / 'copy')
+
+        copy = self._reopen(tmp_path / 'copy')
+        copied = copy.get_collector('acc')
+        assert copied.get_metric('dt') is not None
+        if replace:
+            copy.set_collector(*self.ACC, params=self.PARAMS, exist='replace')
+        else:
+            copy.remove_collector('acc')
+        assert self._reopen(tmp_path / 'proj').get_collector('acc').get_metric('dt') is not None
+        assert copied.path.is_relative_to(tmp_path / 'copy')
+        assert not copied.path.exists()
 
 
 class TestProcessCollectorDataBinding:

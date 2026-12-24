@@ -40,9 +40,7 @@ _SCHEMA_SQL = """
         targets TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS versions (
-        version INTEGER PRIMARY KEY,
-        path TEXT NOT NULL,
-        builder_path TEXT NOT NULL
+        version INTEGER PRIMARY KEY
     );
 """
 
@@ -200,30 +198,25 @@ class PipelineStore:
                     "SELECT COALESCE(MAX(version), 0) FROM versions"
                 ).fetchone()
                 version = row[0] + 1
-            version_path = self.db_path.parent / f'v{version}.pkl'
-            builder_path = self.db_path.parent / f'v{version}_builder.pkl'
+            files = self._version_files(version)
             pipeline.version = version
             pipeline.status = PUBLISHED
-            with open(version_path, 'wb') as f:
+            with open(files['path'], 'wb') as f:
                 pkl.dump(pipeline, f)
-            with open(builder_path, 'wb') as f:
+            with open(files['builder_path'], 'wb') as f:
                 pkl.dump(builder, f)
-            conn.execute(
-                "INSERT INTO versions (version, path, builder_path) VALUES (?, ?, ?)",
-                (version, str(version_path), str(builder_path)),
-            )
+            conn.execute("INSERT INTO versions (version) VALUES (?)", (version,))
         return version
+
+    def _version_files(self, version):
+        return {'version': version,
+                'path': str(self.db_path.parent / f'v{version}.pkl'),
+                'builder_path': str(self.db_path.parent / f'v{version}_builder.pkl')}
 
     def load_version(self, version=None):
         """A stored Pipeline by number, or the latest one if *version* is omitted."""
         row = self._version_row(version)
         with open(row['path'], 'rb') as f:
-            return pkl.load(f)
-
-    def load_builder(self, version=None):
-        """The PipelineBuilder a version was published from."""
-        row = self._version_row(version)
-        with open(row['builder_path'], 'rb') as f:
             return pkl.load(f)
 
     def get_status(self, version):
@@ -270,26 +263,24 @@ class PipelineStore:
         if not self.exists():
             return []
         with sqlite3.connect(str(self.db_path)) as conn:
-            conn.row_factory = sqlite3.Row
-            rows = conn.execute("SELECT * FROM versions ORDER BY version").fetchall()
-        return [dict(r) for r in rows]
+            rows = conn.execute("SELECT version FROM versions ORDER BY version").fetchall()
+        return [self._version_files(version) for version, in rows]
 
     def _version_row(self, version=None):
         if not self.exists():
             raise KeyError(f"No pipeline db at {self.db_path}")
         with sqlite3.connect(str(self.db_path)) as conn:
-            conn.row_factory = sqlite3.Row
             if version is None:
                 row = conn.execute(
-                    "SELECT * FROM versions ORDER BY version DESC LIMIT 1"
+                    "SELECT version FROM versions ORDER BY version DESC LIMIT 1"
                 ).fetchone()
             else:
                 row = conn.execute(
-                    "SELECT * FROM versions WHERE version = ?", (version,)
+                    "SELECT version FROM versions WHERE version = ?", (version,)
                 ).fetchone()
         if not row:
             raise KeyError(
                 f"No pipeline version in {self.db_path}" if version is None
                 else f"No pipeline version {version!r} in {self.db_path}"
             )
-        return row
+        return self._version_files(row[0])

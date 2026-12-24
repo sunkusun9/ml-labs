@@ -109,23 +109,24 @@ class OsLogMixin:
         (see :meth:`open_os_log`/:meth:`os_log`).
 
         Each worker of a multi-worker run (``n_jobs > 1``) writes
-        ``{path}/__worker_logs/worker_{i}.log``; this process's own (master)
-        output goes to ``__worker_logs/master.log``. Each execution
-        overwrites the previous.
+        ``{path}/__worker_logs/worker_{i}.log``, or ``predictor_{i}.log`` when
+        a Trainer runs its Predictors; this process's own (master) output goes
+        to ``__worker_logs/master.log``. A later run overwrites the files it
+        writes.
 
         Args:
-            worker: ``int`` for a per-worker log, ``'master'`` for this
-                process's own log, or ``None`` for all.
+            worker: ``int`` for a per-worker log, ``'predictor_{i}'`` for a
+                Predictor worker's, ``'master'`` for this process's own log,
+                or ``None`` for all.
 
         Returns:
-            dict mapping worker index (``int``) / ``'master'`` to captured
-            text, or a single string if *worker* is given. Empty if nothing
-            was captured.
+            dict mapping worker index (``int``) / ``'predictor_{i}'`` /
+            ``'master'`` to captured text, or a single string if *worker* is
+            given. Empty if nothing was captured.
         """
         log_dir = self.path / '__worker_logs'
         if worker is not None:
-            fname = 'master.log' if worker == 'master' else f'worker_{worker}.log'
-            f = log_dir / fname
+            f = log_dir / (f'{worker}.log' if isinstance(worker, str) else f'worker_{worker}.log')
             return f.read_text() if f.exists() else ''
         if not log_dir.exists():
             return {}
@@ -133,6 +134,7 @@ class OsLogMixin:
             int(f.stem.split('_')[1]): f.read_text()
             for f in sorted(log_dir.glob('worker_*.log'))
         }
+        logs.update((f.stem, f.read_text()) for f in sorted(log_dir.glob('predictor_*.log')))
         master_f = log_dir / 'master.log'
         if master_f.exists():
             logs['master'] = master_f.read_text()

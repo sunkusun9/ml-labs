@@ -719,8 +719,8 @@ class Trainer(OsLogMixin):
         store the executor is handed.
 
         A split is skipped only if its artifact is already built — the same
-        disk-based test :meth:`_make_node_jobs` uses, so a redefined
-        Predictor does not by itself force a rerun of splits already built.
+        disk-based test :meth:`_make_node_jobs` uses. :meth:`train` has
+        already refused a definition other than the one that built it.
 
         A retired Predictor is skipped whole. Its artifacts are gone, so the
         disk test alone would hand it a Job for every split and train it back
@@ -814,7 +814,9 @@ class Trainer(OsLogMixin):
         Raises:
             TypeError: If *predictors* holds a :class:`~mllabs.Trial`.
             ValueError: If a Predictor is defined against a different Pipeline
-                version than the adopted one.
+                version than the adopted one, is retired, or has a trained
+                split under its name from a different definition. Nothing is
+                registered in any of these cases.
         """
         from ._executor import _execute_single, _execute_multi
         from ._tracker import LoggerExecuteTracker, NodeInfoTracker
@@ -844,9 +846,17 @@ class Trainer(OsLogMixin):
                         f"specification under another name to train it against "
                         f"version {self.pipeline_version}."
                     )
+                stored = self.predictor_defs.get_by_name(p.name)
+                if (stored is not None and self._has_built(p.name)
+                        and stored.get_spec() != p.get_spec()):
+                    raise ValueError(
+                        f"Predictor '{p.name}' is already trained from a "
+                        f"different definition. Give the new one another name, "
+                        f"or drop the trained model with "
+                        f"reset_nodes(['{p.name}']) first."
+                    )
                 if p.pipeline_version is None:
                     p.pipeline_version = self.pipeline_version
-            self.predictor_defs.register_all(predictors)
         for p in predictors:
             # Only what would actually be trained. A Predictor whose splits
             # are all built files no Job, so its version is a record of what
@@ -862,6 +872,7 @@ class Trainer(OsLogMixin):
                     f"version with set_pipeline(project.load_pipeline("
                     f"{p.pipeline_version!r}))."
                 )
+        self.predictor_defs.register_all(predictors)
 
         # Node staleness is settled when a Pipeline is adopted
         # (set_pipeline); Predictor staleness is checked per job below.
@@ -906,7 +917,7 @@ class Trainer(OsLogMixin):
                     predictor_errors = _execute_multi(
                         predictor_jobs, n_jobs, self.predictor_store, gpu_id_list=gpu_id_list,
                         collectors=[], tracker=predictor_tracker,
-                        log_dir=self.path / '__worker_logs')
+                        log_dir=self.path / '__worker_logs', log_name='predictor')
                 else:
                     predictor_errors = _execute_single(
                         predictor_jobs, self.predictor_store, gpu_id_list=gpu_id_list,

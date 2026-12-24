@@ -1,4 +1,6 @@
+import shutil
 from datetime import datetime
+from pathlib import Path
 
 import pytest
 import numpy as np
@@ -289,6 +291,50 @@ class TestSetTrial:
             project.set_trials(trials)
         assert project.trials.get_by_name('dt_1') is None
         assert project.trials.get_by_name('dt_0').params == {'max_depth': 3}
+
+
+class TestPipelineVersionLocation:
+    def _two_versions(self, path):
+        p = Project(path).pipeline
+        p.set_datasource({'f1': 'numerical'})
+        p.set_grp('g', processor='sklearn.preprocessing.StandardScaler', method='transform',
+                  edges={'X': '{f1}'})
+        p.set_node('a', grp='g')
+        p.build()
+        p.set_node('b', grp='g')
+        p.build()
+
+    def _assert_usable(self, project):
+        assert project.load_pipeline(1).version == 1
+        assert set(project.load_pipeline().get_node_names()) >= {'a', 'b'}
+        project.pipeline.set_node('c', grp='g')
+        assert project.pipeline.build().version == 3
+
+    def test_moved_project(self, tmp_path):
+        self._two_versions(tmp_path / 'proj')
+        (tmp_path / 'proj').rename(tmp_path / 'moved')
+        self._assert_usable(Project(tmp_path / 'moved'))
+
+    def test_opened_from_another_working_directory(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        self._two_versions('proj')
+        (tmp_path / 'other').mkdir()
+        monkeypatch.chdir(tmp_path / 'other')
+        self._assert_usable(Project('../proj'))
+
+    def test_removing_from_a_copy_leaves_the_original(self, tmp_path):
+        self._two_versions(tmp_path / 'proj')
+        shutil.copytree(tmp_path / 'proj', tmp_path / 'copy')
+        Project(tmp_path / 'copy').remove_pipeline_version(1)
+        for name in ('v1.pkl', 'v1_builder.pkl'):
+            assert (tmp_path / 'proj' / 'pipeline' / name).exists()
+            assert not (tmp_path / 'copy' / 'pipeline' / name).exists()
+
+    def test_listed_paths_exist(self, tmp_path):
+        self._two_versions(tmp_path / 'proj')
+        rows = Project(tmp_path / 'proj').list_pipeline_versions()
+        assert [r['version'] for r in rows] == [0, 1, 2]
+        assert all(Path(r[key]).exists() for r in rows for key in ('path', 'builder_path'))
 
 
 class TestSetTrialStampsTheVersion:

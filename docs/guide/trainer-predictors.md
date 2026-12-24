@@ -57,7 +57,7 @@ project.train('final', n_jobs=2)                                 # trains whatev
 - the Trainer has adopted another pipeline version
 - the Trainer already holds a retired Predictor of that name, or one trained from a different definition — clear it with `t.remove_predictor(name)`
 
-Promoting the same definition again keeps what was trained. `project.train` captures native library output to `trainers/{name}/__worker_logs/`; pass `os_log=False` to leave it on the console.
+Promoting the same definition again keeps what was trained. `project.train` captures native library output to `trainers/{name}/__worker_logs/`; pass `os_log=False` to leave it on the console. With `n_jobs > 1`, node workers write `worker_{i}.log` and Predictor workers `predictor_{i}.log`; `t.get_worker_logs()` returns them under `0, 1, ...` and `'predictor_0', 'predictor_1', ...`.
 
 Without a project, build the Predictor yourself. It has the same execution definition as a Trial; what it adds is provenance:
 
@@ -103,8 +103,8 @@ t.train([other])           # pred stays trained and registered
 t.train()                  # resume whatever is registered
 ```
 
-!!! note "Redefining does not retrain"
-    Like Trials, a Predictor already built on disk is skipped. Force it with `t.reset_nodes(['lgb_final'])`.
+!!! note "A trained name keeps its definition"
+    Passing a different definition under a name that is already trained raises `ValueError`, even if only some splits are trained. Give the new definition another name, or drop the trained model first with `t.reset_nodes(['lgb_final'])`. The same definition can be passed again: it is skipped, and the model stays.
 
 The selection is derived, never stored:
 

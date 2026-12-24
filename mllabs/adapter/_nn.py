@@ -36,25 +36,32 @@ class _ProgressCallback(_keras_cb):
 class NNAdapter(ModelAdapter):
 
     def get_gpu_usage(self, params):
-        device = (params or {}).get('device', None)
-        if device:
+        params = params or {}
+        gpu = params.get('gpu', 'auto')
+        device = params.get('device')
+        if gpu is None:
+            return GPU_NO
+        if gpu != 'auto':
             return GPU_YES
+        if device:
+            return GPU_NO if 'cpu' in device.lower() else GPU_YES
         return GPU_POSSIBLE
 
     def inject_gpu_id(self, params, gpu_id):
-        params['device'] = f'/GPU:{gpu_id}'
-
-    def get_params(self, params, gpu_id_list=None, monitor=None, single_worker=False):
-        if params is None:
-            return {}
-        gpu = params.get('gpu', 'auto')
         params = params.copy()
-        params.pop('gpu', None)
-        if gpu is not None and gpu_id_list:
-            params['device'] = f'/GPU:{gpu_id_list[0]}'
+        params['device'] = f'/GPU:{gpu_id}'
         return params
 
-    def get_fit_params(self, train_data, valid_data=None, params=None, monitor=None, single_worker=False):
+    def get_params(self, params, gpu_id_list=None, monitor=None, n_threads=None):
+        if params is None:
+            return {}
+        params = params.copy()
+        if gpu_id_list and self.get_gpu_usage(params) != GPU_NO:
+            params = self.inject_gpu_id(params, gpu_id_list[0])
+        params.pop('gpu', None)
+        return params
+
+    def get_fit_params(self, train_data, valid_data=None, params=None, monitor=None):
         from .._data_wrapper import unwrap
 
         fit_params = super().get_fit_params(train_data, valid_data, params, monitor)
