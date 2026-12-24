@@ -42,7 +42,22 @@ t.rebind_data()
 
 ## Predictors
 
-A `Predictor` has the same execution definition as a Trial. What it adds is provenance:
+Inside a project, promote evaluated Trials by name and train them:
+
+```python
+project.promote('final', ['lgb1', 'xgb1'], experimenter='cv5')   # registers, returns the names
+project.train('final', n_jobs=2, gpu_id_list=[0])                # trains whatever is unfinished
+```
+
+`promote` trains nothing. It checks every name first and registers none of them if one is refused:
+
+- the Trial has folds not built on that Experimenter, so naming it as the source would be untrue
+- the Trainer has adopted another pipeline version
+- the Trainer already holds a retired Predictor of that name, or one trained from a different definition — clear it with `t.remove_predictor(name)`
+
+Promoting the same definition again keeps what was trained. `project.train` captures native library output to `trainers/{name}/__worker_logs/`; pass `os_log=False` to leave it on the console.
+
+Without a project, build the Predictor yourself. It has the same execution definition as a Trial; what it adds is provenance:
 
 ```python
 from mllabs import Predictor

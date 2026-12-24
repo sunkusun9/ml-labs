@@ -430,6 +430,10 @@ class Trainer(OsLogMixin):
         return any(self.predictor_store.status(name, i, 0) != 'built'
                    for i in range(len(self.train_folds)))
 
+    def _has_built(self, name):
+        return any(self.predictor_store.status(name, i, 0) == 'built'
+                   for i in range(len(self.train_folds)))
+
     def _nodes_for(self, predictors):
         """Pipeline nodes *predictors* need, topologically ordered.
 

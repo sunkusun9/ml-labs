@@ -589,6 +589,93 @@ class TestProjectExpProxy:
         assert not (e.path / '__worker_logs' / 'master.log').exists()
 
 
+class TestPromoteAndTrain:
+    @pytest.fixture
+    def ready(self, project, builder):
+        project.publish_pipeline()
+        project.set_experimenter(
+            'run_a', 'train', sp=ShuffleSplit(n_splits=2, test_size=0.2, random_state=0))
+        project.set_trainer('final', 'train')
+        project.set_trials([_trial('dt1'), _trial('dt2', {'max_depth': 2})])
+        project.build('run_a')
+        project.exp('run_a', ['dt1', 'dt2'])
+        return project
+
+    def test_registers_with_provenance_and_trains_nothing(self, ready):
+        assert ready.promote('final', ['dt1', 'dt2'], 'run_a') == ['dt1', 'dt2']
+        t = ready.trainers['final']
+        assert t.predictor_statuses() == {'dt1': 'init', 'dt2': 'init'}
+        p = t.predictor_defs.get_by_name('dt2')
+        assert (p.src_trial, p.src_experimenter) == ('dt2', 'run_a')
+        assert p.get_spec() == ready.trials.get_by_name('dt2').get_spec()
+
+    def test_promoted_ones_are_what_train_picks_up(self, ready):
+        ready.promote('final', 'dt1', 'run_a')
+        ready.train('final')
+        t = ready.trainers['final']
+        assert t.predictor_statuses() == {'dt1': 'trained'}
+        assert t.to_inferencer() is not None
+
+    def test_promoting_again_keeps_what_was_trained(self, ready):
+        ready.promote('final', 'dt1', 'run_a')
+        ready.train('final')
+        ready.promote('final', ['dt1', 'dt2'], 'run_a')
+        assert ready.trainers['final'].predictor_statuses() == {'dt1': 'trained', 'dt2': 'init'}
+
+    def test_an_unevaluated_trial_is_refused_and_nothing_registers(self, ready):
+        ready.set_trial(_trial('dt3', {'max_depth': 1}))
+        ready.trials.record('dt3', 'run_a', 0, 0, status='built')
+        with pytest.raises(ValueError, match='not evaluated'):
+            ready.promote('final', ['dt1', 'dt3'], 'run_a')
+        assert ready.trainers['final'].predictor_names() == []
+
+    def test_another_version_is_refused(self, ready, builder):
+        builder.set_node('scaler', grp='scale', exist='replace', params={'with_std': False})
+        ready.publish_pipeline(trainers=True)
+        with pytest.raises(ValueError, match='pipeline version 1'):
+            ready.promote('final', 'dt1', 'run_a')
+
+    def test_a_different_trained_definition_is_refused(self, ready):
+        t = ready.trainers['final']
+        t.train([Predictor('dt1', TREE, EDGES, params={'max_depth': 9})])
+        with pytest.raises(ValueError, match='different definition'):
+            ready.promote('final', 'dt1', 'run_a')
+        assert t.predictor_defs.get_by_name('dt1').params == {'max_depth': 9}
+        t.remove_predictor('dt1')
+        assert ready.promote('final', 'dt1', 'run_a') == ['dt1']
+
+    def test_a_retired_name_is_refused(self, ready, builder):
+        ready.promote('final', 'dt1', 'run_a')
+        ready.train('final')
+        builder.set_node('scaler', grp='scale', exist='replace', params={'with_std': False})
+        ready.publish_pipeline(experimenters=False, trainers=True)
+        t = ready.trainers['final']
+        assert t.predictor_status('dt1') == 'retired'
+        t.set_pipeline(ready.load_pipeline(1))
+        with pytest.raises(ValueError, match='retired'):
+            ready.promote('final', 'dt1', 'run_a')
+
+    def test_bad_names(self, ready):
+        with pytest.raises(KeyError, match='nope'):
+            ready.promote('nope', 'dt1', 'run_a')
+        with pytest.raises(KeyError, match='nope'):
+            ready.promote('final', 'dt1', 'nope')
+        with pytest.raises(KeyError, match='nope'):
+            ready.promote('final', 'nope', 'run_a')
+        with pytest.raises(TypeError, match='Trial names'):
+            ready.promote('final', [_trial('dt1')], 'run_a')
+        with pytest.raises(KeyError, match='nope'):
+            ready.train('nope')
+
+    def test_train_os_log_toggle(self, ready):
+        ready.promote('final', 'dt1', 'run_a')
+        master = ready.trainers['final'].path / '__worker_logs' / 'master.log'
+        ready.train('final', os_log=False)
+        assert not master.exists()
+        ready.train('final')
+        assert master.exists()
+
+
 class TestChainTrial:
     """Project.chain_trial — chain() plus registration, in one call."""
 

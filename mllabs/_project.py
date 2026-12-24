@@ -15,6 +15,8 @@ from pathlib import Path
 from ._cache import DataCache
 from ._data_store import DataStore
 from ._data_wrapper import wrap
+from ._predictor import Predictor
+from ._predictor_store import RETIRED
 from ._trial import Trial
 from ._trial_store import TrialStore
 from ._project_store import ProjectStore
@@ -740,6 +742,62 @@ class Project:
                             gpu_id_list=gpu_id_list, logger=logger)
         return e.exp(trials, collectors=collectors, n_jobs=n_jobs,
                      gpu_id_list=gpu_id_list, logger=logger)
+
+    def promote(self, trainer, trials, experimenter):
+        t = self.trainers[trainer]
+        e = self.experimenters[experimenter]
+        names = [trials] if isinstance(trials, str) else list(trials)
+
+        predictors = []
+        for name in names:
+            if not isinstance(name, str):
+                raise TypeError(
+                    f"promote(trials=): expected Trial names, got "
+                    f"{type(name).__name__}."
+                )
+            trial = self.trials.get_by_name(name)
+            if trial is None:
+                raise KeyError(f"Trial '{name}' is not registered in this project.")
+            if e._pending_folds(name):
+                raise ValueError(
+                    f"Trial '{name}' has folds not built on Experimenter "
+                    f"'{experimenter}', so it was not evaluated there. Finish it "
+                    f"with exp() first."
+                )
+            if trial.pipeline_version != t.pipeline_version:
+                raise ValueError(
+                    f"Trial '{name}' was evaluated on pipeline version "
+                    f"{trial.pipeline_version}, and Trainer '{trainer}' has "
+                    f"adopted version {t.pipeline_version}. Use a Trainer on "
+                    f"version {trial.pipeline_version}, or evaluate the "
+                    f"definition again under a new name."
+                )
+            predictor = Predictor.from_trial(trial, experimenter=experimenter)
+            if t.predictor_status(name) == RETIRED:
+                raise ValueError(
+                    f"Predictor '{name}' is retired on Trainer '{trainer}'. "
+                    f"Clear it with remove_predictor('{name}') first."
+                )
+            if t._has_built(name) and not t.predictor_defs.has(predictor):
+                raise ValueError(
+                    f"Predictor '{name}' is already trained on Trainer "
+                    f"'{trainer}' from a different definition. Clear it with "
+                    f"remove_predictor('{name}') first."
+                )
+            predictors.append(predictor)
+
+        t.predictor_defs.register_all(predictors)
+        return names
+
+    def train(self, trainer, predictors=None, n_jobs=1, gpu_id_list=None,
+              logger=None, os_log=True):
+        t = self.trainers[trainer]
+        if os_log:
+            with t.os_log():
+                return t.train(predictors, n_jobs=n_jobs, gpu_id_list=gpu_id_list,
+                               logger=logger)
+        return t.train(predictors, n_jobs=n_jobs, gpu_id_list=gpu_id_list,
+                       logger=logger)
 
     def collect_errors(self, experimenter=None, collectors=None):
         """Collection failures across the project, one dict each.
