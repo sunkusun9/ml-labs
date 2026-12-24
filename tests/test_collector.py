@@ -1302,6 +1302,18 @@ class TestProcessCollector:
         _run(built_exp, collectors=[pc.name])
         assert pc.has_node('dt')
 
+    @pytest.mark.parametrize('n_jobs', [1, 2])
+    def test_collect_without_target(self, built_exp, ext_data, n_jobs):
+        for name, data in (('labeled', ext_data), ('unlabeled', ext_data.drop(columns='target'))):
+            built_exp.e.collectors.set_collector(
+                name, 'mllabs.ProcessCollector', 'mllabs._connector.Connector',
+                params={'ext_data': _ext(built_exp, data, name)})
+        _run(built_exp, n_jobs=n_jobs)
+        assert built_exp.project.error_trials() == []
+        labeled, unlabeled = (built_exp.e.collectors.get_collector(n).get_output()
+                              for n in ('labeled', 'unlabeled'))
+        pd.testing.assert_frame_equal(labeled, unlabeled)
+
     def test_get_output_shape(self, built_exp, ext_data):
         pc = built_exp.e.collectors.set_collector('proc', 'mllabs.ProcessCollector', 'mllabs._connector.Connector', params={'ext_data': _ext(built_exp, ext_data)})
         _run(built_exp, collectors=[pc.name])

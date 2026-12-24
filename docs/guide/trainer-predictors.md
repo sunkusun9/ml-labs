@@ -164,7 +164,7 @@ for split_output in t.process(test_df, v='1:'):   # drop the first output column
 
 `v` is a [DSL string](edges-dsl.md) filtering the Predictor output columns. With several Predictors, their outputs are concatenated column-wise.
 
-`process()` reads every edge, so the data needs the target columns as well. For data without them, export an Inferencer, which reads only `X`.
+Only `X` is read, so the data needs no target columns.
 
 ## Exporting an Inferencer
 

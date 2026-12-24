@@ -4,6 +4,10 @@ from abc import ABC, abstractmethod
 from ._edge_dsl import iter_segments, eval_expr, referenced_nodes
 
 
+def _process_edges(edges):
+    return {'X': edges['X']} if 'X' in edges else edges
+
+
 class DataSourceProvider(ABC):
     @abstractmethod
     def get_train(self):
@@ -155,7 +159,7 @@ class DataFlow:
         if node_name not in memo:
             obj = self._processor(node_name)
             memo[node_name] = obj.process(
-                self.get_data(source_data, self._node_edges[node_name], memo))
+                self.get_data(source_data, _process_edges(self._node_edges[node_name]), memo))
         return memo[node_name]
 
     # -------------------------------------------------------------------------
@@ -244,7 +248,7 @@ class TrainDataFlow(DataFlow):
         name this exact data — a Collector mints a fresh one per instance, so
         re-registering it on another dataset version cannot hit old entries.
         """
-        return self._get_data_typ(edges, ('ext', key), source=data)
+        return self._get_data_typ(_process_edges(edges), ('ext', key), source=data)
 
     def _source(self, typ):
         if typ == 'train':
@@ -315,7 +319,8 @@ class TrainDataFlow(DataFlow):
             if data_out is None and source is not None:
                 obj = self._processor(node_name)
                 data_out = obj.process(
-                    self._get_data_typ(self._node_edges[node_name], typ, memo, source))
+                    self._get_data_typ(
+                        _process_edges(self._node_edges[node_name]), typ, memo, source))
             if data_out is not None and self.cache is not None:
                 self.cache.put_data(self.scope, node_name, typ, data_out)
         memo[node_name] = data_out

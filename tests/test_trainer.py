@@ -608,6 +608,32 @@ class TestProcess:
         for output in trainer.process(sample_data):
             assert output.get_shape()[0] == len(sample_data)
 
+    def test_process_without_target(self, pipeline, sample_data, sp_v):
+        pipeline.set_grp('enc', processor='sklearn.preprocessing.TargetEncoder',
+                         method='fit_transform', edges={'X': '{f1}', 'y': '{target}'})
+        pipeline.set_node('te', grp='enc')
+        trainer = _make_trainer(pipeline, sample_data, sp_v)
+        trainer.set_pipeline(pipeline.build())
+        trainer.train([_dt(), Predictor('dt_te', DT, {'X': 'scaler:(*) + te:(*)', 'y': '{target}'},
+                                        params={'random_state': 42})])
+
+        labeled = [o.to_array() for o in trainer.process(sample_data)]
+        unlabeled = [o.to_array() for o in trainer.process(sample_data.drop(columns='target'))]
+        assert len(unlabeled) == trainer.get_n_splits()
+        for a, b in zip(labeled, unlabeled):
+            np.testing.assert_array_equal(a, b)
+
+    def test_process_keeps_y_for_an_x_less_node(self, pipeline, sample_data, sp_v):
+        data = sample_data.assign(cat=np.where(sample_data['f1'] > 0, 'a', 'b'))
+        pipeline.set_grp('label', processor='sklearn.preprocessing.LabelEncoder',
+                         method='transform', edges={'y': '{cat}'})
+        pipeline.set_node('le', grp='label')
+        trainer = _make_trainer(pipeline, data, sp_v)
+        trainer.set_pipeline(pipeline.build())
+        trainer.train([Predictor('dt_le', DT, {'X': 'scaler:(*) + le:(*)', 'y': '{target}'})])
+        outputs = list(trainer.process(data.drop(columns='target')))
+        assert len(outputs) == trainer.get_n_splits()
+
     def test_process_after_reload(self, pipeline, sample_data, sp_v):
         """Regression: a reloaded flow has no edges for a Predictor (neither
         the artifact nor this flow's history carries them), so process() used

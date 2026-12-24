@@ -296,7 +296,7 @@ pc.get_output(nodes=['lgb1'], agg='mean')
 
 `ext_data` is a dataset name. The registry pins its version at registration and reads that version from the Experimenter's `DataStore` whenever it assembles the Collector, so a reopened run predicts on exactly the same test set. A version a Collector is pinned to shows up in `project.data_bindings()` and cannot be removed.
 
-Every edge of the Trial is resolved against this dataset, so it needs the target columns as well; without them the Trial itself fails.
+Only the Trial's `X` is read from this dataset, so it needs no target columns.
 
 ## Related
 
