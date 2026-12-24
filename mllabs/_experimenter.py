@@ -774,8 +774,7 @@ class Experimenter(OsLogMixin):
             RuntimeError: If this Experimenter has no ``trial_store``.
             KeyError: If a name is not registered in it.
         """
-        from ._executor import _execute_single, _execute_multi
-        from ._tracker import LoggerExecuteTracker, TrialHistTracker
+        from ._tracker import TrialHistTracker
         logger = resolve_logger(logger)
         pipeline = self.pipeline
         pipeline.check_data_compatibility(self.data)
@@ -788,15 +787,130 @@ class Experimenter(OsLogMixin):
             return
 
         logger.info(f"Experimenting {len(jobs)} job(s)")
+        errors = self._run_trial_jobs(
+            jobs, collectors,
+            lambda base: TrialHistTracker(
+                base, trial_store, self.name, self.pipeline_version,
+                collect_hist=self.collectors.hist, data_version=self.data_version),
+            n_jobs, gpu_id_list, logger)
+
+        error_names = sorted({n for _, _, n in errors})
+        n_ok = len(jobs) - len(errors)
+        if errors:
+            logger.info(f"Exp complete: {n_ok}/{len(jobs)} job(s), "
+                        f"{len(errors)} error(s): {error_names}")
+        else:
+            logger.info(f"Exp complete: {len(jobs)} job(s)")
+
+    def recollect(self, collectors=None, trials=None, n_jobs=1, gpu_id_list=None,
+                  logger=None):
+        from ._tracker import RecollectTracker
+        logger = resolve_logger(logger)
+        self.pipeline.check_data_compatibility(self.data)
+        trial_store = self._require_trial_store()
+        targets = {c.name: c for c in self._collectors_named(collectors)}
+
+        explicit = trials is not None
+        if isinstance(trials, str):
+            trials = [trials]
+        if explicit:
+            found = []
+            for name in dict.fromkeys(trials):
+                if not isinstance(name, str):
+                    raise TypeError(
+                        f"recollect(trials=): expected Trial names, got "
+                        f"{type(name).__name__}."
+                    )
+                trial = trial_store.get_by_name(name)
+                if trial is None:
+                    raise KeyError(f"Trial '{name}' is not registered.")
+                found.append(trial)
+        else:
+            found = trial_store.list_trials()
+
+        gaps, skipped = {}, []
+        for trial in found:
+            trial_gaps = self._collect_gaps(trial, targets)
+            if not trial_gaps:
+                continue
+            if trial.pipeline_version != self.pipeline_version:
+                if explicit:
+                    raise ValueError(
+                        f"Trial '{trial.name}' is defined against pipeline version "
+                        f"{trial.pipeline_version}, and this Experimenter has "
+                        f"adopted version {self.pipeline_version}. Adopt that "
+                        f"version here to collect from it again."
+                    )
+                skipped.append(trial.name)
+                continue
+            for outer_idx, names in trial_gaps.items():
+                by_trial = gaps.setdefault(names, {})
+                by_trial.setdefault(trial.name, (trial, []))[1].append(outer_idx)
+
+        if skipped:
+            logger.info(f"Skipped {len(skipped)} trial(s) defined against another "
+                        f"pipeline version: {skipped}")
+        if not gaps:
+            logger.info("Nothing to recollect")
+            return
+
+        n_total = 0
+        errors = {}
+        for names, by_trial in gaps.items():
+            group = [targets[n] for n in names]
+            jobs = []
+            for trial, outers in by_trial.values():
+                folds = [(o, i) for o in outers
+                         for i in range(len(self.outer_folds[o].train_data_flows))]
+                jobs.extend(self._trial_jobs(trial, folds))
+                for c in group:
+                    for o in outers:
+                        c.abort_node(trial.name, o)
+                        self.collectors.hist.remove_hist(c.name, trial.name, o)
+            logger.info(f"Recollecting {len(jobs)} job(s) for {list(names)}")
+            n_total += len(jobs)
+            errors.update(self._run_trial_jobs(
+                jobs, group,
+                lambda base: RecollectTracker(
+                    base, names, self.pipeline_version,
+                    collect_hist=self.collectors.hist, data_version=self.data_version),
+                n_jobs, gpu_id_list, logger))
+
+        if errors:
+            logger.info(f"Recollect complete: {n_total - len(errors)}/{n_total} job(s), "
+                        f"{len(errors)} error(s): {sorted({n for _, _, n in errors})}")
+        else:
+            logger.info(f"Recollect complete: {n_total} job(s)")
+
+    def _collect_gaps(self, trial, names):
+        matched = [c.name for c in self.collectors.match(trial.get_spec(), list(names))]
+        if not matched:
+            return {}
+        settled = {(r['collector_name'], r['outer_idx'], r['inner_idx'])
+                   for r in self.collectors.hist.get_hist(node_name=trial.name)
+                   if r['status'] in ('collected', 'empty')}
+        unfinished = {o for o, _ in self._pending_folds(trial.name)}
+        gaps = {}
+        for o, fold in enumerate(self.outer_folds):
+            if o in unfinished:
+                continue
+            missing = tuple(sorted(
+                n for n in matched
+                if any((n, o, i) not in settled for i in range(len(fold.train_data_flows)))))
+            if missing:
+                gaps[o] = missing
+        return gaps
+
+    def _run_trial_jobs(self, jobs, collectors, make_tracker, n_jobs, gpu_id_list, logger):
+        from ._executor import _execute_single, _execute_multi
+        from ._tracker import LoggerExecuteTracker
+
+        trial_store = self._require_trial_store()
         for c in collectors:
             c.on_attach(self)
             c._setup(len(self.outer_folds), len(self.outer_folds[0].train_data_flows))
         n_jobs = min(n_jobs, len(jobs))
-        tracker = TrialHistTracker(
-            LoggerExecuteTracker(len(jobs), n_jobs, logger),
-            trial_store, self.name, self.pipeline_version,
-            collect_hist=self.collectors.hist, data_version=self.data_version,
-        )
+        tracker = make_tracker(LoggerExecuteTracker(len(jobs), n_jobs, logger))
 
         try:
             if n_jobs > 1:
@@ -809,14 +923,7 @@ class Experimenter(OsLogMixin):
                                          collectors=collectors, tracker=tracker)
         finally:
             tracker.close()
-
-        error_names = sorted({n for _, _, n in errors})
-        n_ok = len(jobs) - len(errors)
-        if errors:
-            logger.info(f"Exp complete: {n_ok}/{len(jobs)} job(s), "
-                        f"{len(errors)} error(s): {error_names}")
-        else:
-            logger.info(f"Exp complete: {len(jobs)} job(s)")
+        return errors
 
     def _resolve_collectors(self, names):
         """Collector instances for *names*, out of this Experimenter's own registry.
@@ -887,10 +994,6 @@ class Experimenter(OsLogMixin):
         name, not once per fold — and not at all for a name with nothing left
         to run.
         """
-        from ._executor import Job
-        from .adapter import resolve_node_adapter
-        from .adapter._base import GPU_NO
-
         trial_store = self._require_trial_store()
         jobs = []
         for name in trials:
@@ -918,15 +1021,20 @@ class Experimenter(OsLogMixin):
                     f"that version here, or author the Trial under a new name "
                     f"against this one."
                 )
-            spec = trial.get_spec()
-            adapter = resolve_node_adapter(spec.processor, spec.adapter)
-            need_gpu = adapter.get_gpu_usage(spec.params) != GPU_NO
-
-            for outer_idx, inner_idx in pending:
-                flow = self.outer_folds[outer_idx].train_data_flows[inner_idx]
-                jobs.append(Job(name, spec, outer_idx, inner_idx, flow,
-                                need_gpu=need_gpu))
+            jobs.extend(self._trial_jobs(trial, pending))
         return jobs
+
+    def _trial_jobs(self, trial, folds):
+        from ._executor import Job
+        from .adapter import resolve_node_adapter
+        from .adapter._base import GPU_NO
+
+        spec = trial.get_spec()
+        adapter = resolve_node_adapter(spec.processor, spec.adapter)
+        need_gpu = adapter.get_gpu_usage(spec.params) != GPU_NO
+        return [Job(trial.name, spec, o, i, self.outer_folds[o].train_data_flows[i],
+                    need_gpu=need_gpu)
+                for o, i in folds]
 
     def get_train_data(self, edges, o_idx=0, i_idx=0):
         return self.outer_folds[o_idx].train_data_flows[i_idx].get_train(edges)

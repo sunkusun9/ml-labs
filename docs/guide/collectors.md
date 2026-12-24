@@ -74,7 +74,24 @@ e.exp(names, collectors=[])                  # collect nothing
 Outcomes always go to that run's `collectors.hist`, whichever selection a call makes. The history belongs to the run, not to one call's choice.
 
 !!! note "Collectors only see Trials that actually run"
-    Collection is a side effect of running a Trial. A fold already recorded `'built'` is skipped, so attaching a Collector *after* an experiment and re-running `exp()` collects nothing. Clear the fold history first — see [State Model](../concepts/state-model.md).
+    Collection is a side effect of running a Trial. A fold already recorded `'built'` is skipped, so attaching a Collector *after* an experiment and re-running `exp()` collects nothing. Fill it in with `recollect`, below.
+
+### Filling in what is missing
+
+```python
+project.uncollected_trials('cv5')                        # what is missing
+project.recollect('cv5')                                 # fill all of it
+project.recollect('cv5', collectors=['shap'], trials=['lgb1'], n_jobs=2)
+```
+
+`recollect` re-runs only the outer folds with a missing or failed collection, and attaches only the Collectors that lack them. Results other Collectors already hold are not touched, and neither is the Trial's execution history: if a re-run fails, the Trial stays built and the failure is recorded against the Collector, so it shows in `collect_errors()` and the next `recollect` tries again.
+
+- An `'empty'` result is not retried, since the same configuration would most likely come back empty again. Re-register the Collector with `exist='replace'`, which clears its history.
+- Folds that have not finished are left to `exp()`, which collects as it runs them.
+- A Trial defined against another pipeline version is skipped, or refused if you name it.
+
+!!! warning "The re-run is a new model"
+    A Trial leaves no artifact, so its model is fitted again. If that fit is not reproducible — no fixed seed, some GPU training — what is filled in comes from a different model than the results collected earlier.
 
 ## CollectHist — what each Collector did
 
@@ -98,11 +115,11 @@ for row in hist.get_hist(status='error'):
 
 From the project, `project.get_collect_hist(name, ...)` reads the same log for one Experimenter by name, with the same filters.
 
-The `'empty'` case is the point of the split: a mis-set `output_var` and a crash both produced `None` before, and were indistinguishable. `phase` is one of `'output'`, `'ext'`, `'collect'`, `'push'`.
+The `'empty'` case is the point of the split: a mis-set `output_var` and a crash both produced `None` before, and were indistinguishable. `phase` is one of `'output'`, `'ext'`, `'collect'`, `'push'`, or `'run'` when the model itself failed during a `recollect`.
 
 The fold belongs in the key even though a Collector's own unit is the node: a failure happens in one fold, and which one is where the analysis starts.
 
-This is a log, not a gate — nothing is skipped because of it. A collector failing never interrupts the run.
+For `exp()` this is a log, not a gate — nothing is skipped because of it. Only `recollect` reads it to decide what to run. A collector failing never interrupts the run.
 
 ---
 

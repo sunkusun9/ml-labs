@@ -330,6 +330,12 @@ trial_seq(id)  -- 오토인크리먼트뿐, next_name()의 전역 카운터
   - **`'built'`인 fold만 본다**: 안 돌아간 Trial은 수집 문제가 아니라 `Project.pending_trials`의 몫이고, 그걸 섞으면 `remove_trial_result`가 멀쩡한 이력을 지운다
   - **행의 부재 / `'error'` / `'empty'`가 전부 같은 쪽**이다 — 셋 다 남은 게 없다는 뜻. 손으로 쓰면 부재만 잡혀서 실패가 조용히 빠진다(#130이 지목한 cell 51의 실제 버그)
   - fold 하나라도 빠지면 보고한다 — `StackingCollector`처럼 outer 전체가 한 번에 차야 저장되는 Collector가 있어서 부분 수집도 실패다
+- **`recollect(collectors=None, trials=None, n_jobs=1, gpu_id_list=None, logger=None)`**: 끝난 fold에서 빠진 수집만 채운다(`Project.recollect(experimenter, ..., os_log=True)`가 대행). 모델이 없으니 재학습은 하지만 **`experiment_hist`는 안 건드린다**
+  - 대상은 `_collect_gaps`가 `collect_hist`로 고른다 — 행이 없거나 `'error'`인 inner가 있는 outer를 통째로. `'empty'`는 같은 설정이면 또 비므로 제외(그래서 `uncollected_trials`보다 좁다, `exist='replace'`가 이력을 지우면 다시 대상). 안 끝난 outer(`_pending_folds`)는 `exp()`의 몫
+  - **빠진 Collector 조합별로 묶어 따로 실행한다** — job에 이미 수집한 Collector를 붙이면 다시 학습한 모델의 결과로 덮어쓴다
+  - 시작 전에 대상 outer의 버퍼(`abort_node`)와 `collect_hist` 행을 비운다 — 도중에 끊겨도 옛 `'collected'` 행 때문에 다 찬 것처럼 보이지 않게
+  - 재학습 실패는 `RecollectTracker`가 붙였던 Collector들의 `'error'` 행(`phase='run'`)으로 남긴다 → 다음 호출이 다시 시도
+  - 버전이 다른 Trial은 이름을 지정했으면 `ValueError`, 아니면 로그만 남기고 건너뜀
 - **`remove_trial_result(name)`**: 이 Experimenter가 가진 Trial *결과*를 지운다 — `self.collectors.remove_results(name)`(수집 데이터 + `CollectHist` 행) + 이 Experimenter의 `experiment_hist` 행 → **다음 `exp()`가 그 Trial을 다시 돌린다**(fold 스킵의 유일한 근거가 이력이므로). 다른 Experimenter의 기록도, 정의(프로젝트 소유)도 안 건드림. `trial_store`가 없으면 이력 절반은 건너뜀
 - **pipeline을 쓰는 것들** (미채택이면 빈 Pipeline이라 에러가 아니라 무동작):
   - `build(nodes=None, rebuild=False, n_jobs=1, gpu_id_list=None, logger=None)` — 노드 빌드
@@ -540,12 +546,12 @@ predictors(name PK, desc, processor, method, adapter, params, edges, tag,
   - **`experimenter` 컬럼이 없는 이유**: 레지스트리가 이미 Experimenter 하나에 스코프돼 있어 어느 것인지는 **db가 어디 있느냐**로 답한다 — `node_hist`에 이름 컬럼이 없는 것과 같다
   - **키가 fold 단위인 이유**: Collector가 자기 상태를 다루는 단위는 노드/outer(`has_node`/`abort_node`/`reset_nodes`/`_flush_outer`)지만, 실패는 fold 하나에서 나고 그게 어느 fold였는지가 분석의 시작점. 노드로 접으면 그 정보가 사라짐
   - `status`: `'collected'`(결과 반환) / `'empty'`(예외 없이 `None`) / `'error'`. **`empty`를 따로 가르는 게 핵심** — 실패와 "수집할 게 없음"이 둘 다 `None`이면 구분이 안 된다(보통 `output_var` 설정 실수)
-  - `info`(에러 시 JSON): `{phase, type, message, traceback}`. `phase`는 `'output'`(공용 `obj.process` 준비) / `'ext'`(ProcessCollector의 `output_ext`) / `'collect'` / `'push'`
+  - `info`(에러 시 JSON): `{phase, type, message, traceback}`. `phase`는 `'output'`(공용 `obj.process` 준비) / `'ext'`(ProcessCollector의 `output_ext`) / `'collect'` / `'push'` / `'run'`(`recollect`의 재학습 실패)
   - `elapsed`는 **`collect()` 호출 시간만** — 단일/멀티 워커에서 같은 의미가 되도록(멀티에선 push가 부모에서 돎)
   - `record_all(rows)`가 커넥션 하나 + `executemany`로 쓴다(`record`는 한 행짜리 위임). `TrialHistTracker`가 fold 하나의 outcome을 한 번에 넘긴다
-  - `record`/`record_all`/`get_hist(collector_name=, node_name=, status=, pipeline_version=, data_version=)`/`get_status(collector_name, node_name=)`/`get_info`/`get_errors(collector_name=)`/`remove_hist(collector_name=, node_name=)`
+  - `record`/`record_all`/`get_hist(collector_name=, node_name=, status=, pipeline_version=, data_version=)`/`get_status(collector_name, node_name=)`/`get_info`/`get_errors(collector_name=)`/`remove_hist(collector_name=, node_name=, outer_idx=)`
   - `get_status`/`get_info`의 키는 `(node_name, outer_idx, inner_idx)`
-  - **게이트가 아니라 로그** — `experiment_hist`와 달리 이걸 보고 뭘 스킵하지 않는다. 다만 "`'built'`로 스킵된 fold엔 수집 기록이 없다"가 조회로 드러나서, 이미 다 돌린 실험에 collector를 새로 붙여 `exp()`를 다시 불렀을 때 아무것도 수집 안 되는 상황이 무증상으로 지나가지 않는다
+  - **`exp()`에겐 게이트가 아니라 로그** — `experiment_hist`와 달리 이걸 보고 뭘 스킵하지 않는다(이걸로 대상을 고르는 건 `recollect`뿐). 다만 "`'built'`로 스킵된 fold엔 수집 기록이 없다"가 조회로 드러나서, 이미 다 돌린 실험에 collector를 새로 붙여 `exp()`를 다시 불렀을 때 아무것도 수집 안 되는 상황이 무증상으로 지나가지 않는다
 
 - **CollectorStore / CollectorEntity** (`collector/_store.py`): Collector 정의 저장소
   - `collectors(name PK, collector TEXT, connector TEXT, params TEXT, path TEXT, data_version INTEGER)` — `params`는 파일이 아니라 `TEXT` 컬럼(`serialize_to_json`/`deserialize_from_json`), `PipelineBuilder`가 노드/그룹 params에 쓰는 것과 같은 메커니즘

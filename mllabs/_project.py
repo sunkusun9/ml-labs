@@ -743,6 +743,16 @@ class Project:
         return e.exp(trials, collectors=collectors, n_jobs=n_jobs,
                      gpu_id_list=gpu_id_list, logger=logger)
 
+    def recollect(self, experimenter, collectors=None, trials=None, n_jobs=1,
+                  gpu_id_list=None, logger=None, os_log=True):
+        e = self.experimenters[experimenter]
+        if os_log:
+            with e.os_log():
+                return e.recollect(collectors=collectors, trials=trials, n_jobs=n_jobs,
+                                   gpu_id_list=gpu_id_list, logger=logger)
+        return e.recollect(collectors=collectors, trials=trials, n_jobs=n_jobs,
+                           gpu_id_list=gpu_id_list, logger=logger)
+
     def promote(self, trainer, trials, experimenter):
         t = self.trainers[trainer]
         e = self.experimenters[experimenter]

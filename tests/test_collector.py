@@ -1526,3 +1526,154 @@ class TestCollectState:
         _run(built_exp, collectors=[])
         self._acc(built_exp.e)
         assert built_exp.project.uncollected_trials() == {'exp_built': {'acc': ['dt']}}
+
+
+class TestRecollect:
+    def _acc(self, e, name='acc', metric=accuracy_metric, exist='skip'):
+        return e.collectors.set_collector(
+            name, 'mllabs.MetricCollector', 'mllabs._connector.Connector', exist=exist,
+            params={'output_var': None,
+                    'metric_func': {'__callable__': f'test_collector.{metric.__name__}'}})
+
+    def _stacking(self, e):
+        return e.collectors.set_collector(
+            'stk', 'mllabs.StackingCollector',
+            {'__ref__': 'mllabs._connector.Connector', '__params__': {'edges': {'y': '{target}'}}},
+            params={'output_var': None})
+
+    def _flaky(self, fail_at=None):
+        import mock
+        mock.FlakyPredictor.fits = 0
+        return Trial('flaky', 'mock.FlakyPredictor', EDGES, params={'fail_at': fail_at})
+
+    def _collect_rows(self, e, name):
+        return e.collectors.hist.get_hist(collector_name=name)
+
+    @pytest.mark.parametrize('n_jobs', [1, 2])
+    def test_fills_a_late_collector_and_leaves_the_rest(self, built_exp_inner, n_jobs):
+        e = built_exp_inner.e
+        acc = self._acc(e)
+        _run(built_exp_inner)
+        self._stacking(e)
+        exp_rows = e.trial_store.get_hist()
+        acc_rows = self._collect_rows(e, 'acc')
+        metric = acc.get_metric('dt')
+
+        built_exp_inner.project.recollect(e.name, n_jobs=n_jobs)
+
+        assert e.uncollected_trials() == {'acc': [], 'stk': []}
+        assert len(e.collectors.get_collector('stk').get_dataset(e)) == 40
+        assert e.trial_store.get_hist() == exp_rows
+        assert self._collect_rows(e, 'acc') == acc_rows
+        pd.testing.assert_series_equal(acc.get_metric('dt'), metric)
+
+    def test_nothing_missing_runs_nothing(self, built_exp):
+        import mock
+        self._acc(built_exp.e)
+        _run(built_exp, self._flaky())
+        fits = mock.FlakyPredictor.fits
+        built_exp.e.recollect()
+        assert mock.FlakyPredictor.fits == fits
+
+    def test_each_gap_runs_with_only_what_it_lacks(self, multi_head_exp):
+        e = multi_head_exp.e
+        self._acc(e)
+        _run(multi_head_exp, multi_head_exp.trial1)
+        _run(multi_head_exp, multi_head_exp.trial2, collectors=[])
+        self._acc(e, 'late')
+        kept = e.collectors.hist.get_hist(collector_name='acc', node_name='dt1')
+
+        e.recollect()
+
+        assert e.uncollected_trials() == {'acc': [], 'late': []}
+        assert e.collectors.hist.get_hist(collector_name='acc', node_name='dt1') == kept
+
+    def test_narrowed_by_name(self, multi_head_exp):
+        e = multi_head_exp.e
+        _run(multi_head_exp, multi_head_exp.trial1, multi_head_exp.trial2, collectors=[])
+        self._acc(e)
+        self._acc(e, 'other')
+        e.recollect(collectors='acc', trials='dt1')
+        assert e.uncollected_trials() == {'acc': ['dt2'], 'other': ['dt1', 'dt2']}
+
+    def test_a_partly_collected_outer_is_run_whole(self, built_exp_inner):
+        import mock
+        e = built_exp_inner.e
+        self._stacking(e)
+        _run(built_exp_inner, self._flaky())
+        e.collectors.hist.record('stk', 'flaky', 1, 1, status='error')
+        mock.FlakyPredictor.fits = 0
+        e.recollect()
+        assert mock.FlakyPredictor.fits == 3
+        assert e.uncollected_trials() == {'stk': []}
+
+    def test_a_failed_refit_keeps_the_trial_built_and_stays_owed(self, built_exp_inner):
+        import mock
+        e = built_exp_inner.e
+        _run(built_exp_inner, self._flaky(fail_at=7), collectors=[])
+        self._stacking(e)
+        exp_rows = e.trial_store.get_hist()
+
+        e.recollect()
+
+        assert e.trial_store.get_hist() == exp_rows
+        rows = e.collect_errors()
+        assert [(r['outer_idx'], r['inner_idx'], r['phase'], r['message']) for r in rows] \
+            == [(0, 1, 'run', 'flaky')]
+        assert e.uncollected_trials() == {'stk': ['flaky']}
+
+        mock.FlakyPredictor.fits = 100
+        e.recollect()
+        assert mock.FlakyPredictor.fits == 103
+        assert e.collect_errors() == []
+        assert len(e.collectors.get_collector('stk').get_dataset(e)) == 40
+
+    def test_an_unfinished_outer_is_left_to_exp(self, built_exp_inner):
+        import mock
+        e = built_exp_inner.e
+        _run(built_exp_inner, self._flaky(fail_at=4), collectors=[])
+        self._stacking(e)
+        mock.FlakyPredictor.fits = 100
+        e.recollect()
+        assert mock.FlakyPredictor.fits == 103
+        e.exp(['flaky'])
+        assert mock.FlakyPredictor.fits == 106
+        assert e.uncollected_trials() == {'stk': []}
+
+    def test_an_empty_result_is_not_retried_until_replaced(self, built_exp):
+        import mock
+        e = built_exp.e
+        self._acc(e)
+        _run(built_exp, self._flaky())
+        for o in range(2):
+            e.collectors.hist.record('acc', 'flaky', o, 0, status='empty')
+        mock.FlakyPredictor.fits = 100
+        e.recollect()
+        assert mock.FlakyPredictor.fits == 100
+        self._acc(e, exist='replace')
+        e.recollect()
+        assert mock.FlakyPredictor.fits == 102
+        assert e.uncollected_trials() == {'acc': []}
+
+    def test_another_version_is_skipped_or_refused(self, built_exp):
+        project, e = built_exp.project, built_exp.e
+        _run(built_exp, collectors=[])
+        self._acc(e)
+        project.pipeline.set_node('scaler', grp='scale', exist='replace',
+                                  params={'with_std': False})
+        project.publish_pipeline()
+        project.build(e.name)
+        e.recollect()
+        assert self._collect_rows(e, 'acc') == []
+        with pytest.raises(ValueError, match='pipeline version 1'):
+            e.recollect(trials=['dt'])
+
+    def test_bad_names(self, built_exp):
+        with pytest.raises(KeyError):
+            built_exp.e.recollect(trials=['nope'])
+        with pytest.raises(KeyError):
+            built_exp.e.recollect(collectors=['nope'])
+        with pytest.raises(TypeError, match='Trial names'):
+            built_exp.e.recollect(trials=[built_exp.trial])
+        with pytest.raises(KeyError):
+            built_exp.project.recollect('nope')
