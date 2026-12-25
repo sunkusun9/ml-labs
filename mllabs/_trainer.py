@@ -831,7 +831,7 @@ class Trainer(OsLogMixin):
             predictors = [p for p in self.predictors
                           if statuses.get(p.name) != RETIRED]
         else:
-            predictors = list(predictors)
+            by_name = {}
             for p in predictors:
                 if isinstance(p, Trial):
                     raise TypeError(
@@ -846,6 +846,11 @@ class Trainer(OsLogMixin):
                         f"specification under another name to train it against "
                         f"version {self.pipeline_version}."
                     )
+                if by_name.setdefault(p.name, p).get_spec() != p.get_spec():
+                    raise ValueError(
+                        f"train() got two different definitions named "
+                        f"'{p.name}'. Give one of them another name."
+                    )
                 stored = self.predictor_defs.get_by_name(p.name)
                 if (stored is not None and self._has_built(p.name)
                         and stored.get_spec() != p.get_spec()):
@@ -857,6 +862,7 @@ class Trainer(OsLogMixin):
                     )
                 if p.pipeline_version is None:
                     p.pipeline_version = self.pipeline_version
+            predictors = list(by_name.values())
         for p in predictors:
             # Only what would actually be trained. A Predictor whose splits
             # are all built files no Job, so its version is a record of what

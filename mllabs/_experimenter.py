@@ -1005,7 +1005,10 @@ class Experimenter(OsLogMixin):
         to run.
         """
         trial_store = self._require_trial_store()
+        if isinstance(trials, str):
+            trials = [trials]
         jobs = []
+        seen = set()
         for name in trials:
             if not isinstance(name, str):
                 raise TypeError(
@@ -1013,7 +1016,10 @@ class Experimenter(OsLogMixin):
                     f"{type(name).__name__}. Register the Trial with "
                     f"project.set_trial(trial) and pass its name."
                 )
-            trial = trial_store.get_by_name(name)
+            if name in seen:
+                continue
+            seen.add(name)
+            trial =trial_store.get_by_name(name)
             if trial is None:
                 raise KeyError(
                     f"Trial '{name}' is not registered. Add it with "
