@@ -11,7 +11,7 @@ try:
 except Exception:
     pl = None
 
-from ._util import detect_kind, is_nan
+from ._util import detect_kind, is_nan, output_columns
 
 
 class FrequencyEncoder(BaseEstimator, TransformerMixin):
@@ -265,6 +265,7 @@ class CatConverter(BaseEstimator, TransformerMixin):
     def fit(self, X, y=None):
         kind = detect_kind(X)
         self.columns_ = self._resolve_columns(X, kind)
+        self.output_columns_ = output_columns(X, kind)
         self.kind_ = kind
         return self
 
@@ -305,13 +306,13 @@ class CatConverter(BaseEstimator, TransformerMixin):
         return X
 
     def _transform_numpy(self, X):
-        arr = X.copy()
+        arr = X.astype(object)
         for col_idx in self.columns_:
-            arr[:, col_idx] = arr[:, col_idx].astype(str)
-        return arr.astype(object)
+            arr[:, col_idx] = X[:, col_idx].astype(str)
+        return arr
 
     def get_feature_names_out(self, X=None):
-        return list(self.columns_) if hasattr(self, 'columns_') else None
+        return list(self.output_columns_) if hasattr(self, 'output_columns_') else None
 
     def set_output(self, transform=None):
         pass
@@ -355,6 +356,7 @@ class CatOOVFilter(BaseEstimator, TransformerMixin):
     def fit(self, X, y=None):
         kind = detect_kind(X)
         self.columns_ = self._resolve_columns(X, kind)
+        self.output_columns_ = output_columns(X, kind)
         self.categories_ = {}
         if kind == "numpy":
             arr = np.asarray(X)
@@ -467,8 +469,8 @@ class CatOOVFilter(BaseEstimator, TransformerMixin):
         return out
 
     def get_feature_names_out(self, input_features=None):
-        if hasattr(self, "columns_"):
-            return [str(c) for c in self.columns_]
+        if hasattr(self, "output_columns_"):
+            return [str(c) for c in self.output_columns_]
         if input_features is not None:
             return list(input_features)
         return None

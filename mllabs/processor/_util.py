@@ -21,6 +21,12 @@ def detect_kind(X):
     raise TypeError(f"Unsupported input type: {type(X)}")
 
 
+def output_columns(X, kind):
+    if kind == "numpy":
+        return list(range(X.shape[1] if X.ndim > 1 else 1))
+    return list(X.columns)
+
+
 def is_nan(x):
     try:
         return isinstance(x, float) and np.isnan(x)

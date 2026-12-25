@@ -241,6 +241,8 @@ Predictor('lgb_smote', 'lightgbm.LGBMClassifier',
 
 Nested `__ref__` specs resolve recursively, and none of it is instantiated until the processor is constructed.
 
+With a `sample_weight` edge, use a sampler that only selects existing rows (e.g. `RandomUnderSampler`, `RandomOverSampler`), so each row keeps its weight. One that creates rows, like SMOTE, raises `ValueError`.
+
 A custom sampler implements one method:
 
 ```python

@@ -104,4 +104,4 @@ class ExprProcessor(TransformerMixin, BaseEstimator):
         pass
 
     def get_feature_names_out(self, X = None):
-        return self.columns + list(self.dict_expr.keys())
+        return list(dict.fromkeys([*self.columns, *self.dict_expr]))

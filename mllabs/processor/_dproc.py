@@ -136,6 +136,14 @@ def get_type_vars(var_list):
             )
     return df
 
+def _merge_dtype(dtypes):
+    merged = dtypes.max()
+    if merged.startswith('Int'):
+        floats = [d for d in dtypes if d.startswith('Float')]
+        if floats:
+            return max(floats)
+    return merged
+
 def merge_type_df(dfs):
     """
     merge type data frame
@@ -148,7 +156,7 @@ def merge_type_df(dfs):
         >>> merge_type_df([pl.scan_csv(i).pipe(get_type_df) for i in glob(*.csv)])
     """
     return pd.concat(dfs, axis=0).pipe(lambda x: x.groupby(x.index).agg(
-        {'min': 'min', 'max': 'max', 'na': 'sum', 'count': 'sum', 'n_unique': 'mean', 'dtype': 'max', 'f32': 'all', 'i32': 'all', 'i16': 'all', 'i8': 'all'})
+        {'min': 'min', 'max': 'max', 'na': 'sum', 'count': 'sum', 'n_unique': 'mean', 'dtype': _merge_dtype, 'f32': 'all', 'i32': 'all', 'i16': 'all', 'i8': 'all'})
     )
 
 def get_type_pl(df_type, predefine={}, f32=True, i64=False, cat_max=np.inf, txt_cols = []):
@@ -177,7 +185,7 @@ def get_type_pl(df_type, predefine={}, f32=True, i64=False, cat_max=np.inf, txt_
     ret_type = predefine.copy()
     
     for i in df_type.loc[~df_type.index.isin(ret_type) & df_type['dtype'].str.startswith('Date')].index:
-        ret_type = pl.Datetime
+        ret_type[i] = pl.Datetime
     if f32:
         for i in df_type.loc[~df_type.index.isin(ret_type) & df_type['dtype'].str.startswith('Int') & (df_type['na'] > 0) & (df_type['f32'])].index:
             ret_type[i] = pl.Float32
@@ -224,7 +232,7 @@ def get_type_pd(df_type, predefine={}, f32=True, i64=False, cat_max=np.inf, txt_
     ret_type = predefine.copy()
     
     for i in df_type.loc[~df_type.index.isin(ret_type) & df_type['dtype'].str.startswith('Date')].index:
-        ret_type = 'datetime'
+        ret_type[i] = 'datetime64[ns]'
     if f32:
         for i in df_type.loc[~df_type.index.isin(ret_type) & df_type['dtype'].str.startswith('Int') & (df_type['na'] > 0) & (df_type['f32'])].index:
             ret_type[i] = 'float32'

@@ -652,7 +652,7 @@ class TestCatOOVFilter:
     def test_get_feature_names_out(self, oov_pandas_df):
         filt = CatOOVFilter(columns=["cat1"])
         filt.fit(oov_pandas_df)
-        assert filt.get_feature_names_out() == ["cat1"]
+        assert filt.get_feature_names_out() == list(filt.transform(oov_pandas_df).columns)
 
     def test_not_fitted_error(self, oov_pandas_df):
         filt = CatOOVFilter()
@@ -1332,3 +1332,56 @@ class TestFrequencyEncoderNaN:
         enc = FrequencyEncoder(normalize=False).fit(df)
         assert enc.freq_['c'] == {1.0: 2}
         assert enc.transform(df)['c_freq'].to_list() == [2.0, 0.0, 0.0, 2.0]
+
+
+def _fit_node(cls, X, **params):
+    from mllabs._data_wrapper import wrap
+    from mllabs._node_processor import TransformProcessor
+    return TransformProcessor('n', cls, params=params).fit_process({'X': wrap(X)})
+
+
+class TestOutputNamesMatchTheOutput:
+    @pytest.mark.parametrize('cls', [CatConverter, CatOOVFilter])
+    def test_columns_subset_pandas(self, cls):
+        out = _fit_node(cls, pd.DataFrame({'a': ['x', 'y'], 'b': ['u', 'v']}), columns=['b'])
+        assert list(out.get_columns()) == ['n__a', 'n__b']
+        assert out.data['n__a'].tolist() == ['x', 'y']
+
+    @requires_polars
+    @pytest.mark.parametrize('cls', [CatConverter, CatOOVFilter])
+    def test_columns_subset_polars(self, cls):
+        out = _fit_node(cls, pl.DataFrame({'a': ['x', 'y'], 'b': ['u', 'v']}), columns=['b'])
+        assert out.get_columns() == ['n__a', 'n__b']
+
+    @requires_polars
+    def test_expr_overwriting_a_column(self):
+        out = _fit_node(ExprProcessor, pl.DataFrame({'a': [1, 2], 'b': [3, 4]}),
+                        dict_expr={'a': pl.col('a') * 2, 'c': pl.col('b')})
+        assert out.get_columns() == ['n__a', 'n__b', 'n__c']
+        assert out.data['n__a'].to_list() == [2, 4]
+
+
+def test_cat_converter_numpy_numeric_becomes_str():
+    X = np.array([[1.5, 2.0], [2.5, 3.0]])
+    out = CatConverter(columns=[0]).fit(X).transform(X)
+    assert out[:, 0].tolist() == ['1.5', '2.5']
+    assert out[:, 1].tolist() == [2.0, 3.0]
+
+
+@requires_polars
+class TestTypeInference:
+    def test_int_in_one_file_float_in_another(self, tmp_path):
+        files = [tmp_path / 'a.csv', tmp_path / 'b.csv']
+        files[0].write_text('v\n1\n2\n')
+        files[1].write_text('v\n1.5\n2.5\n')
+        files = [str(f) for f in files]
+        out = PolarsLoader().fit(files).transform(files)
+        assert out['v'].to_list() == [1.0, 2.0, 1.5, 2.5]
+
+    def test_datetime_column(self):
+        from datetime import datetime
+        from mllabs.processor._dproc import get_type_df, get_type_pd, get_type_pl
+        df = pl.DataFrame({'d': [datetime(2020, 1, 1), datetime(2020, 1, 2)], 'n': [1, 2]})
+        info = get_type_df(df)
+        assert get_type_pl(info) == {'d': pl.Datetime, 'n': pl.Int8}
+        assert get_type_pd(info) == {'d': 'datetime64[ns]', 'n': 'int8'}
