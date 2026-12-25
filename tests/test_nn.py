@@ -954,6 +954,59 @@ class TestContiguousIntOOV:
         assert np.isfinite(clf.predict_proba(test)).all()
 
 
+@requires_tf
+class TestStringCategoryMissing:
+    @pytest.mark.parametrize('kind', ['pandas', pytest.param('polars', marks=requires_polars)])
+    def test_missing_uses_the_oov_slot(self, kind):
+        from mllabs.nn import NNClassifier
+        from mllabs.nn._input import _extract
+        values = ['x', None, 'y', 'x'] * 4
+        if kind == 'pandas':
+            X = pd.DataFrame({'c': pd.Categorical(values)})
+        else:
+            X = pl.DataFrame({'c': pl.Series(values, dtype=pl.Categorical)})
+        clf = NNClassifier(hidden={'units': ()}, epochs=1, validation_fraction=0.0)
+        clf.fit(X, np.array([0, 1] * 8))
+        assert np.isfinite(clf.predict_proba(X)).all()
+        lookup = clf.input_model_.emb_models['c'].layers[0]
+        idx = lookup(tf.constant(_extract(X, ['c'], np.object_)[:4, 0])).numpy().tolist()
+        assert idx == [1, 0, 2, 1]
+
+
+@requires_tf
+class TestRandomState:
+    X = pd.DataFrame({'a': np.linspace(-1, 1, 80), 'b': np.tile([0., 1.], 40)})
+    y = np.tile([0, 1], 40)
+
+    def _fit(self, **kw):
+        from mllabs.nn import NNClassifier
+        return NNClassifier(epochs=2, hidden={'units': (8,)}, **kw).fit(self.X, self.y)
+
+    def test_same_seed_same_model(self):
+        first, second = (self._fit(random_state=0).predict_proba(self.X) for _ in range(2))
+        np.testing.assert_allclose(first, second, atol=1e-5)
+
+    def test_leaves_the_callers_numpy_and_python_state(self):
+        import random
+        np.random.seed(1)
+        random.seed(1)
+        expected = np.random.rand(), random.random()
+        np.random.seed(1)
+        random.seed(1)
+        self._fit(random_state=0)
+        assert (np.random.rand(), random.random()) == expected
+
+
+@requires_tf
+def test_best_epoch_is_the_restored_one():
+    from mllabs.nn import NNClassifier
+    clf = NNClassifier(epochs=30, early_stopping=2, learning_rate=0.3, random_state=0)
+    clf.fit(TestRandomState.X, np.random.RandomState(0).randint(0, 2, 80))
+    losses = clf.evals_result_['valid']['loss']
+    assert len(losses) < 30
+    assert clf.best_epoch_ == int(np.argmin(losses))
+
+
 class TestIntCategoryBeyondInt32:
     def test_int_vocab_beyond_int32(self):
         from mllabs.nn._input import _analyze_cols, _extract, _dtype_of

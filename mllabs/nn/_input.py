@@ -158,12 +158,19 @@ def _dtype_of(type_spec):
     raise ValueError(f"Unknown type_spec: {type_spec!r}")
 
 
+# StringLookup's own OOV token, so a missing value lands on the OOV embedding.
+_MISSING = '[UNK]'
+
+
 def _extract(data, cols, dtype):
     cols = list(cols)
 
     if pd is not None and isinstance(data, pd.DataFrame):
         if dtype == np.object_:
-            return np.stack([data[c].astype(str).to_numpy() for c in cols], axis=1)
+            return np.stack([
+                data[c].astype(object).astype(str).where(data[c].notna(), _MISSING).to_numpy(dtype=object)
+                for c in cols
+            ], axis=1)
         if dtype == np.int64:
             arrays = []
             for col in cols:
@@ -182,7 +189,7 @@ def _extract(data, cols, dtype):
 
     if pl is not None and isinstance(data, pl.DataFrame):
         if dtype == np.object_:
-            return np.stack([data[c].cast(pl.Utf8).to_numpy() for c in cols], axis=1)
+            return np.stack([data[c].cast(pl.Utf8).fill_null(_MISSING).to_numpy() for c in cols], axis=1)
         if dtype == np.int64:
             arrays = []
             for col in cols:
