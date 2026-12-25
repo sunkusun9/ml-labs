@@ -365,6 +365,15 @@ class TestTrain:
         with pytest.raises(ValueError, match='different definition'):
             trainer.train([_dt(params={'max_depth': 5, 'random_state': 42})])
 
+    def test_two_definitions_under_one_name_are_refused(self, pipeline, sample_data, sp_v):
+        trainer = _make_trainer(pipeline, sample_data, sp_v)
+        trainer.set_pipeline(pipeline.build())
+        with pytest.raises(ValueError, match='two different definitions'):
+            trainer.train([_dt(), _dt(params={'max_depth': 5})])
+        assert trainer.predictor_names() == []
+        trainer.train([_dt(), _dt()])
+        assert trainer.predictor_status('dt') == 'trained'
+
     def test_an_untrained_predictor_can_be_redefined(self, pipeline, sample_data, sp_v):
         trainer = _make_trainer(pipeline, sample_data, sp_v)
         trainer.set_pipeline(pipeline.build())

@@ -281,6 +281,15 @@ class TestSetTrial:
         assert project.set_trials(trials) == ['dt_0', 'dt_1']
         assert project.set_trials(trials) == []
 
+    def test_set_trials_takes_any_iterable(self, project):
+        assert project.set_trials(_trial(n) for n in ('a', 'b')) == ['a', 'b']
+        assert project.set_trials([_trial('c'), _trial('c')]) == ['c']
+
+    def test_two_definitions_under_one_name_are_refused(self, project):
+        with pytest.raises(ValueError, match='two different definitions'):
+            project.set_trials([_trial('a'), _trial('a', params={'max_depth': 9})])
+        assert project.trials.get_by_name('a') is None
+
     def test_a_frozen_name_leaves_the_whole_batch_unwritten(self, project):
         """Checked before anything is written, so a batch does not land half
         registered — the returned work list would then be a lie."""

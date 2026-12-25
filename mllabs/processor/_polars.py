@@ -10,15 +10,24 @@ class PolarsLoader(TransformerMixin, BaseEstimator):
         self.safe_cast = safe_cast
 
     def fit(self, X, y = None):
-        if type(X) is list:
-            self.df_type_ = merge_type_df([
-                pl.scan_csv(i, infer_schema_length=self.infer_schema_length).pipe(get_type_df) for i in X
-            ])
-        else:
-            self.df_type_ = pl.scan_csv(X, infer_schema_length=self.infer_schema_length).pipe(get_type_df)
+        typed = {}
+        infos = []
+        for path in X if type(X) is list else [X]:
+            if self._is_csv():
+                df = pl.scan_csv(path, infer_schema_length=self.infer_schema_length)
+            else:
+                df = getattr(pl, self.read_method)(path)
+                typed.update(df.schema)
+                df = df.select([c for c, t in df.schema.items() if not t.is_nested()])
+            infos.append(get_type_df(df))
+        self.df_type_ = merge_type_df(infos) if type(X) is list else infos[0]
         self.pl_type_ = get_type_pl(
             self.df_type_, self.predefined_types
         )
+        # a typed format says what its columns are: only numbers are narrowed
+        for col, ty in typed.items():
+            if col not in self.predefined_types and not (ty.is_signed_integer() or ty.is_float()):
+                self.pl_type_[col] = ty
         # columns forced to Categorical/Enum by predefined_types whose column is
         # natively numeric (Int/Float) go through a two-stage read: parsed as their
         # natural numeric dtype first, then cast via Utf8. Reading the raw CSV text
@@ -43,8 +52,17 @@ class PolarsLoader(TransformerMixin, BaseEstimator):
         self.fitted_ = True
         return self
 
+    def _is_csv(self):
+        return self.read_method == 'read_csv'
+
     def _read(self, X):
-        df = getattr(pl, self.read_method)(X, schema_overrides=self._read_type_)
+        if self._is_csv():
+            df = pl.read_csv(X, schema_overrides=self._read_type_)
+        else:
+            df = getattr(pl, self.read_method)(X)
+            df = df.with_columns([
+                pl.col(c).cast(t) for c, t in self._read_type_.items() if c in df.columns
+            ])
         cols = [c for c in self._numeric_to_cat_cols_ if c in df.columns]
         if cols:
             df = df.with_columns([
@@ -87,12 +105,11 @@ class ExprProcessor(TransformerMixin, BaseEstimator):
         return self
     
     def transform(self, X):
-        if self.with_columns:
-            return X.with_columns(**{
-                k:v for k, v in self.dict_expr.items()
-            })
-        else:
-            return X.select(**self.dict_expr)
+        exprs = {
+            k: pl.sql_expr(v) if isinstance(v, str) and v not in X.columns else v
+            for k, v in self.dict_expr.items()
+        }
+        return X.with_columns(**exprs) if self.with_columns else X.select(**exprs)
     
     def get_params(self, deep=True):
         return {
@@ -104,4 +121,4 @@ class ExprProcessor(TransformerMixin, BaseEstimator):
         pass
 
     def get_feature_names_out(self, X = None):
-        return self.columns + list(self.dict_expr.keys())
+        return list(dict.fromkeys([*self.columns, *self.dict_expr]))

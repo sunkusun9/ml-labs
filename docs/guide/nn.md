@@ -31,7 +31,7 @@ clf = NNClassifier(
     callbacks=None,          # keras Callbacks added every fit() call
     loss=None,               # None → from output component
     metrics=None,            # None → from output component
-    random_state=None,
+    random_state=None,       # seeds the split, shuffling, weights and dropout; sets TF's global seed
 )
 ```
 

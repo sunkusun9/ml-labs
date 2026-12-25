@@ -652,7 +652,7 @@ class TestCatOOVFilter:
     def test_get_feature_names_out(self, oov_pandas_df):
         filt = CatOOVFilter(columns=["cat1"])
         filt.fit(oov_pandas_df)
-        assert filt.get_feature_names_out() == ["cat1"]
+        assert filt.get_feature_names_out() == list(filt.transform(oov_pandas_df).columns)
 
     def test_not_fitted_error(self, oov_pandas_df):
         filt = CatOOVFilter()
@@ -1332,3 +1332,262 @@ class TestFrequencyEncoderNaN:
         enc = FrequencyEncoder(normalize=False).fit(df)
         assert enc.freq_['c'] == {1.0: 2}
         assert enc.transform(df)['c_freq'].to_list() == [2.0, 0.0, 0.0, 2.0]
+
+
+def _fit_node(cls, X, **params):
+    from mllabs._data_wrapper import wrap
+    from mllabs._node_processor import TransformProcessor
+    return TransformProcessor('n', cls, params=params).fit_process({'X': wrap(X)})
+
+
+class TestOutputNamesMatchTheOutput:
+    @pytest.mark.parametrize('cls', [CatConverter, CatOOVFilter])
+    def test_columns_subset_pandas(self, cls):
+        out = _fit_node(cls, pd.DataFrame({'a': ['x', 'y'], 'b': ['u', 'v']}), columns=['b'])
+        assert list(out.get_columns()) == ['n__a', 'n__b']
+        assert out.data['n__a'].tolist() == ['x', 'y']
+
+    @requires_polars
+    @pytest.mark.parametrize('cls', [CatConverter, CatOOVFilter])
+    def test_columns_subset_polars(self, cls):
+        out = _fit_node(cls, pl.DataFrame({'a': ['x', 'y'], 'b': ['u', 'v']}), columns=['b'])
+        assert out.get_columns() == ['n__a', 'n__b']
+
+    @requires_polars
+    def test_expr_overwriting_a_column(self):
+        out = _fit_node(ExprProcessor, pl.DataFrame({'a': [1, 2], 'b': [3, 4]}),
+                        dict_expr={'a': pl.col('a') * 2, 'c': pl.col('b')})
+        assert out.get_columns() == ['n__a', 'n__b', 'n__c']
+        assert out.data['n__a'].to_list() == [2, 4]
+
+
+def test_cat_converter_numpy_numeric_becomes_str():
+    X = np.array([[1.5, 2.0], [2.5, 3.0]])
+    out = CatConverter(columns=[0]).fit(X).transform(X)
+    assert out[:, 0].tolist() == ['1.5', '2.5']
+    assert out[:, 1].tolist() == [2.0, 3.0]
+
+
+@requires_polars
+class TestTypeInference:
+    def test_int_in_one_file_float_in_another(self, tmp_path):
+        files = [tmp_path / 'a.csv', tmp_path / 'b.csv']
+        files[0].write_text('v\n1\n2\n')
+        files[1].write_text('v\n1.5\n2.5\n')
+        files = [str(f) for f in files]
+        out = PolarsLoader().fit(files).transform(files)
+        assert out['v'].to_list() == [1.0, 2.0, 1.5, 2.5]
+
+    def test_datetime_column(self):
+        from datetime import datetime
+        from mllabs.processor._dproc import get_type_df, get_type_pd, get_type_pl
+        df = pl.DataFrame({'d': [datetime(2020, 1, 1), datetime(2020, 1, 2)], 'n': [1, 2]})
+        info = get_type_df(df)
+        assert get_type_pl(info) == {'d': pl.Datetime, 'n': pl.Int8}
+        assert get_type_pd(info) == {'d': 'datetime64[ns]', 'n': 'int8'}
+
+    def test_integers_with_nulls_keep_their_value(self, tmp_path):
+        f = tmp_path / 'x.csv'
+        f.write_text(f'small,mid,big,v\n1,123456789,{2**53 + 1},1\n,,,2\n')
+        out = PolarsLoader().fit(str(f)).transform(str(f))
+        assert out.schema['small'] == pl.Float32
+        assert out['mid'].to_list() == [123456789, None]
+        assert out['big'].to_list() == [2**53 + 1, None]
+
+    def test_pandas_types_respect_f32_and_precision(self):
+        from mllabs.processor._dproc import get_type_df, get_type_pd
+        info = get_type_df(pl.DataFrame({'f': [1.5, 2.5], 'i': [1, None], 'big': [123456789, None]}))
+        assert get_type_pd(info) == {'f': 'float32', 'i': 'float32', 'big': 'float64'}
+        assert get_type_pd(info, f32=False) == {'f': 'float64', 'i': 'float64', 'big': 'float64'}
+
+    def test_csv_without_numeric_columns(self, tmp_path):
+        f = tmp_path / 'x.csv'
+        f.write_text('a,b\nx,y\nz,w\n')
+        out = PolarsLoader().fit(str(f)).transform(str(f))
+        assert out['a'].to_list() == ['x', 'z']
+
+    def test_parquet(self, tmp_path):
+        from datetime import date
+        files = []
+        for i in range(2):
+            files.append(str(tmp_path / f'{i}.parquet'))
+            pl.DataFrame({'n': [1, 200], 'u': pl.Series([1, 2], dtype=pl.UInt8), 's': ['x', 'y'],
+                          'b': [True, False], 'd': [date(2020, 1, 1)] * 2}).write_parquet(files[-1])
+        loader = PolarsLoader(read_method='read_parquet', predefined_types={'s': pl.Categorical}).fit(files)
+        out = loader.transform(files)
+        assert dict(out.schema) == {'n': pl.Int16, 'u': pl.UInt8, 's': pl.Categorical,
+                                    'b': pl.Boolean, 'd': pl.Date}
+        assert len(out) == 4
+
+
+NATIVES = [pd.DataFrame, pytest.param('polars', marks=requires_polars)]
+
+
+def _native(kind, data):
+    return pl.DataFrame(data) if kind == 'polars' else kind(data)
+
+
+def _values(frame, col):
+    s = frame[col]
+    values = s.to_list() if hasattr(s, 'to_list') else list(s)
+    return [None if v is None or v != v else v for v in values]
+
+
+@pytest.mark.parametrize('kind', NATIVES)
+class TestCategoryNamesDoNotDependOnDtype:
+    INT = {'a': [1, 2, 1], 'b': ['x', 'y', 'x']}
+    FLOAT = {'a': [1.0, 2.0, None], 'b': ['x', 'y', 'x']}
+
+    @pytest.mark.parametrize('first, second', [(INT, FLOAT), (FLOAT, INT)])
+    def test_oov_filter(self, kind, first, second):
+        filt = CatOOVFilter().fit(_native(kind, first))
+        assert _values(filt.transform(_native(kind, first)), 'a')[:2] == ['1', '2']
+        assert _values(filt.transform(_native(kind, second)), 'a')[:2] == ['1', '2']
+
+    def test_pair_combiner(self, kind):
+        comb = CatPairCombiner(pairs=[('a', 'b')]).fit(_native(kind, self.INT))
+        assert _values(comb.transform(_native(kind, self.INT)), 'a__b') == ['1__x', '2__y', '1__x']
+        assert _values(comb.transform(_native(kind, self.FLOAT)), 'a__b') == ['1__x', '2__y', None]
+
+    @pytest.mark.parametrize('first, second', [(INT, FLOAT), (FLOAT, INT)])
+    def test_cat_converter(self, kind, first, second):
+        conv = CatConverter(columns=['a']).fit(_native(kind, first))
+        out = [_values(conv.transform(_native(kind, d)), 'a')[:2] for d in (first, second)]
+        assert out[0] == out[1]
+        assert [type(v) for v in out[0]] == [type(v) for v in out[1]]
+
+    def test_non_integral_floats_keep_their_text(self, kind):
+        filt = CatOOVFilter().fit(_native(kind, {'a': [1.5, 2.0]}))
+        assert filt.categories_ == {'a': ['1.5', '2']}
+
+    def test_nan_is_missing(self, kind):
+        d = _native(kind, {'a': [1.0, float('nan'), 1.0], 'b': ['x', 'y', 'z']})
+        assert CatOOVFilter().fit(d).categories_['a'] == ['1']
+        assert _values(CatConverter().fit_transform(d), 'a') == ['1', None, '1']
+        assert _values(CatPairCombiner(pairs=[('a', 'b')]).fit_transform(d), 'a__b') == ['1__x', None, '1__z']
+
+    def test_missing_value_that_is_not_a_string(self, kind):
+        d = _native(kind, {'a': ['x', None]})
+        assert _values(CatOOVFilter(missing_value=-1).fit_transform(d), 'a') == ['x', '-1']
+
+
+def test_category_names_of_numpy_floats():
+    ints, floats = np.array([[1], [2]]), np.array([[1.0], [np.nan]])
+    assert CatOOVFilter().fit(ints).transform(floats)[:, 0].tolist() == ['1', None]
+
+
+class TestPandasCategoryCodes:
+    def test_labels_that_collapse_to_one_name(self):
+        d = pd.DataFrame({'a': pd.Series([1, '1', 'x', None, ''], dtype=object)})
+        filt = CatOOVFilter(min_frequency=1).fit(d)
+        assert filt.categories_ == {'a': ['1']}
+        assert _values(filt.transform(d), 'a') == ['1', '1', None, None, None]
+
+    def test_unused_categories_are_not_learned(self):
+        d = pd.DataFrame({'a': pd.Categorical(['x'], categories=['x', 'y'])})
+        assert CatOOVFilter().fit(d).categories_ == {'a': ['x']}
+
+    def test_combinations_with_the_same_name(self):
+        d = pd.DataFrame({'a': ['p__q', 'p'], 'b': ['r', 'q__r'], 'c': ['s', 's']}, index=[5, 6])
+        out = CatPairCombiner(pairs=[('a', 'b', 'c')]).fit_transform(d)
+        assert out['a__b__c'].tolist() == ['p__q__r__s'] * 2
+        assert out.index.tolist() == [5, 6]
+
+
+def test_pair_combiner_can_be_cloned():
+    from sklearn.base import clone
+    comb = clone(CatPairCombiner(pairs=[('a', 'b')], new_col_names=('n',)))
+    assert list(comb.fit_transform(pd.DataFrame({'a': ['x'], 'b': ['y']})).columns) == ['n']
+
+
+@requires_polars
+def test_cat_converter_polars_bool():
+    out = CatConverter().fit_transform(pl.DataFrame({'a': [True, False, None]}))
+    assert out['a'].dtype == pl.Categorical
+    assert out['a'].to_list() == ['true', 'false', None]
+
+
+def test_frequency_encoder_numpy_none():
+    d = np.array([['a'], [None], ['a'], [1]], dtype=object)
+    assert FrequencyEncoder(normalize=False).fit(d).transform(d)[:, 0].tolist() == [2, 0, 2, 1]
+
+
+@requires_polars
+@pytest.mark.parametrize('cls', [CatOOVFilter, FrequencyEncoder])
+def test_polars_column_named_count(cls):
+    cls().fit_transform(pl.DataFrame({'count': ['a', 'b'], 'proportion': ['a', 'b']}))
+
+
+class TestCrossFitFolds:
+    X = pd.DataFrame({'a': np.arange(12.)})
+
+    def _cft(self, estimator, **kw):
+        from mllabs.processor import CrossFitTransformer
+        return CrossFitTransformer(estimator, **kw)
+
+    def test_fold_trained_on_one_class(self):
+        from sklearn.model_selection import KFold
+        from sklearn.naive_bayes import GaussianNB
+        y = pd.Series([0] * 8 + [1] * 4)
+        oof = self._cft(GaussianNB(), cv=KFold(3)).fit_transform(self.X, y).to_numpy()
+        np.testing.assert_allclose(oof.sum(axis=1), 1)
+        assert oof[8:].tolist() == [[1.0, 0.0]] * 4
+
+    def test_scores_without_a_neutral_value_are_refused(self):
+        from sklearn.model_selection import KFold
+        from sklearn.linear_model import LogisticRegression
+        y = pd.Series([0] * 4 + [1] * 4 + [2] * 4)
+        with pytest.raises(ValueError, match='class'):
+            self._cft(LogisticRegression(), cv=KFold(3), method='decision_function').fit_transform(self.X, y)
+
+    def test_binary_decision_function(self):
+        from sklearn.linear_model import LogisticRegression
+        out = self._cft(LogisticRegression(), cv=2, method='decision_function').fit_transform(
+            self.X, pd.Series([0, 1] * 6))
+        assert out.shape == (12, 1)
+
+    def test_regression_with_the_defaults(self):
+        from sklearn.linear_model import LinearRegression
+        for y in (self.X['a'] * 1.5, pd.Series(range(12))):
+            assert self._cft(LinearRegression(), method='predict').fit_transform(self.X, y).shape == (12, 1)
+
+    @pytest.mark.parametrize('kind', NATIVES)
+    def test_string_labels(self, kind):
+        from sklearn.linear_model import LogisticRegression
+        d = _native(kind, {'a': np.arange(12.), 'y': ['u', 'vv'] * 6})
+        X = d[['a']]
+        cft = self._cft(LogisticRegression(), cv=2, method='predict')
+        out = cft.fit_transform(X, d['y'])
+        assert set(_values(out, 'logisticregression_pred')) <= {'u', 'vv'}
+        assert set(_values(cft.transform(X), 'logisticregression_pred')) <= {'u', 'vv'}
+
+    def test_rows_no_fold_predicts_are_refused(self):
+        from sklearn.linear_model import LinearRegression
+        from sklearn.model_selection import TimeSeriesSplit
+        with pytest.raises(ValueError, match='partition'):
+            self._cft(LinearRegression(), cv=TimeSeriesSplit(3), method='predict').fit_transform(
+                self.X, self.X['a'])
+
+
+@requires_polars
+def test_expr_processor_as_a_pipeline_node(tmp_path):
+    from sklearn.model_selection import KFold
+    from mllabs import Project
+    project = Project(tmp_path / 'p')
+    project.datasets.set('d', pl.DataFrame({'a': [1., 2., 3., 4.]}))
+    p = project.pipeline
+    p.set_datasource({'a': 'numerical'})
+    p.set_grp('g', method='transform')
+    p.set_node('e', grp='g', processor='mllabs.processor.ExprProcessor', edges={'X': '{a}'},
+               params={'dict_expr': {'b': 'a * 2 + 1'}})
+    p.build()
+    e = project.set_experimenter('cv', 'd', sp=KFold(2))
+    e.build()
+    assert e.error_nodes() == []
+    out = e.get_test_data({'X': 'e:(*)'})['X'].data
+    assert out['e__b'].to_list() == [v * 2 + 1 for v in out['e__a'].to_list()]
+
+
+@requires_polars
+def test_type_functions_are_public():
+    from mllabs.processor import get_type_df, get_type_pd, get_type_pl, merge_type_df

@@ -1,3 +1,5 @@
+from collections import Counter
+
 import numpy as np
 from sklearn.base import BaseEstimator, TransformerMixin
 
@@ -11,7 +13,10 @@ try:
 except Exception:
     pl = None
 
-from ._util import detect_kind, is_nan
+from ._util import (
+    category_label, detect_kind, is_missing, is_nan, output_columns, pandas_categorical,
+    pandas_labels, polars_label_expr, resolve_columns,
+)
 
 
 class FrequencyEncoder(BaseEstimator, TransformerMixin):
@@ -30,22 +35,18 @@ class FrequencyEncoder(BaseEstimator, TransformerMixin):
         elif kind == "polars_df":
             self.columns_ = list(X.columns)
             for col in self.columns_:
-                s = X.get_column(col).drop_nulls()
+                s = X.get_column(col).drop_nulls().alias("value")
                 if s.dtype.is_float():
                     s = s.drop_nans()
-                vc = s.value_counts(normalize=self.normalize)
-                prop_col = "proportion" if self.normalize else "count"
-                self.freq_[col] = dict(zip(vc.get_column(col).to_list(), vc.get_column(prop_col).to_list()))
+                values, counts = s.value_counts(normalize=self.normalize).get_columns()
+                self.freq_[col] = dict(zip(values.to_list(), counts.to_list()))
         elif kind == "numpy":
             arr = X if X.ndim > 1 else X.reshape(-1, 1)
             self.columns_ = list(range(arr.shape[1]))
             for i in self.columns_:
-                col = arr[:, i]
-                if col.dtype.kind == 'f':
-                    col = col[~np.isnan(col)]
-                unique, counts = np.unique(col, return_counts=True)
-                vals = (counts / counts.sum()).tolist() if self.normalize else counts.tolist()
-                self.freq_[i] = dict(zip(unique.tolist(), vals))
+                counts = Counter(v for v in arr[:, i].tolist() if not is_missing(v))
+                total = sum(counts.values()) if self.normalize else 1
+                self.freq_[i] = {v: c / total if self.normalize else c for v, c in counts.items()}
 
         return self
 
@@ -55,9 +56,7 @@ class FrequencyEncoder(BaseEstimator, TransformerMixin):
             return self._transform_pandas(X)
         if kind == "polars_df":
             return self._transform_polars(X)
-        if kind == "numpy":
-            return self._transform_numpy(X)
-        raise TypeError(f"Unsupported input type: {type(X)}")
+        return self._transform_numpy(X)
 
     def _transform_pandas(self, X):
         return pd.DataFrame(
@@ -105,65 +104,32 @@ class CatPairCombiner(BaseEstimator, TransformerMixin):
         treat_empty_string_as_missing=True,
         new_col_names=None,
     ):
-        self.pairs = list(pairs)
+        self.pairs = pairs
         self.sep = sep
         self.treat_empty_string_as_missing = treat_empty_string_as_missing
-        self.new_col_names = list(new_col_names) if new_col_names is not None else None
+        self.new_col_names = new_col_names
 
         self._resolved_pairs_ = []
         self._new_names_ = []
 
-    # ----------------- helpers -----------------
-
-    def _is_missing(self, v):
-        if v is None:
-            return True
-        if is_nan(v):
-            return True
-        if self.treat_empty_string_as_missing and isinstance(v, str) and v == "":
-            return True
-        return False
-
     def _combine(self, *vals):
-        if any(self._is_missing(v) for v in vals):
+        if any(is_missing(v, self.treat_empty_string_as_missing) for v in vals):
             return None
-        return self.sep.join(str(v) for v in vals)
-
-    def _default_new_name(self, *labels):
-        return self.sep.join(str(l) for l in labels)
-
-    def _resolve_pair(self, X, p):
-        if isinstance(X, np.ndarray):
-            if not all(isinstance(e, int) for e in p):
-                raise ValueError("For numpy input, pair elements should be integer column indices.")
-            return [(e, str(e)) for e in p]
-
-        cols = list(X.columns)
-        result = []
-        for e in p:
-            if isinstance(e, int):
-                name = cols[e]
-            else:
-                name = e
-            result.append((name, str(name)))
-        return result
+        return self.sep.join(category_label(v) for v in vals)
 
     def _make_new_names(self):
         if self.new_col_names is not None:
             if len(self.new_col_names) != len(self._resolved_pairs_):
                 raise ValueError("new_col_names length must match pairs length.")
             return list(self.new_col_names)
-        names = []
-        for group in self._resolved_pairs_:
-            names.append(self._default_new_name(*[label for _, label in group]))
-        return names
-
-    # ----------------- sklearn API -----------------
+        return [self.sep.join(str(c) for c in group) for group in self._resolved_pairs_]
 
     def fit(self, X, y=None):
-        self._resolved_pairs_ = []
-        for p in self.pairs:
-            self._resolved_pairs_.append(self._resolve_pair(X, p))
+        kind = detect_kind(X)
+        pairs = [list(p) for p in self.pairs]
+        if kind == "numpy" and not all(isinstance(e, int) for p in pairs for e in p):
+            raise ValueError("For numpy input, pair elements should be integer column indices.")
+        self._resolved_pairs_ = [resolve_columns(X, p, kind) for p in pairs]
         self._new_names_ = self._make_new_names()
         return self
 
@@ -172,75 +138,52 @@ class CatPairCombiner(BaseEstimator, TransformerMixin):
             raise RuntimeError("This transformer is not fitted yet. Call fit() first.")
 
         kind = detect_kind(X)
-
         if kind == "pandas_df":
             return self._transform_pandas(X)
         if kind == "polars_df":
             return self._transform_polars(X)
-        if kind == "numpy":
-            return self._transform_numpy(X)
-
-        raise TypeError(f"Unsupported input type: {type(X)}")
-
-    # ----------------- transforms -----------------
+        return self._transform_numpy(X)
 
     def _transform_pandas(self, X):
+        empty = self.treat_empty_string_as_missing
+        labels = {c: pandas_labels(X[c], empty) for c in {c for g in self._resolved_pairs_ for c in g}}
         new_cols = {}
         for group, new_name in zip(self._resolved_pairs_, self._new_names_):
-            cols = [X[name] for name, _ in group]
-            if self.treat_empty_string_as_missing:
-                missing = [c.isna() | (c.astype(str) == '') for c in cols]
-            else:
-                missing = [c.isna() for c in cols]
-            any_missing = missing[0]
-            for m in missing[1:]:
-                any_missing = any_missing | m
-            combined = cols[0].astype(str)
-            for c in cols[1:]:
-                combined = combined + self.sep + c.astype(str)
-            new_cols[new_name] = pd.Categorical(combined.where(~any_missing))
+            codes, names = labels[group[0]]
+            for col in group[1:]:
+                other_codes, other_names = labels[col]
+                valid = (codes >= 0) & (other_codes >= 0)
+                size = len(other_names)
+                joint, pairs = pd.factorize(codes[valid].astype('int64') * size + other_codes[valid])
+                names = [names[p // size] + self.sep + other_names[p % size] for p in pairs]
+                codes = np.full(len(X), -1)
+                codes[valid] = joint
+            new_cols[new_name] = pandas_categorical(codes, names)
         return pd.DataFrame(new_cols, index=X.index)
 
     def _transform_polars(self, X):
-        exprs = []
-        for group, new_name in zip(self._resolved_pairs_, self._new_names_):
-            names = [name for name, _ in group]
-            utf8_cols = [pl.col(n).cast(pl.Utf8) for n in names]
-            if self.treat_empty_string_as_missing:
-                missing_exprs = [pl.col(n).is_null() | (pl.col(n).cast(pl.Utf8) == "") for n in names]
-            else:
-                missing_exprs = [pl.col(n).is_null() for n in names]
-            any_missing = missing_exprs[0]
-            for m in missing_exprs[1:]:
-                any_missing = any_missing | m
-            combined = utf8_cols[0]
-            for u in utf8_cols[1:]:
-                combined = combined + pl.lit(self.sep) + u
-            exprs.append(
-                pl.when(any_missing)
-                .then(pl.lit(None, dtype=pl.Utf8))
-                .otherwise(combined)
-                .cast(pl.Categorical)
-                .alias(new_name)
-            )
-        return X.select(exprs)
+        return X.select([
+            pl.concat_str(
+                [polars_label_expr(X, c, self.treat_empty_string_as_missing) for c in group],
+                separator=self.sep,
+            ).cast(pl.Categorical).alias(new_name)
+            for group, new_name in zip(self._resolved_pairs_, self._new_names_)
+        ])
+
+    def _transform_numpy(self, X):
+        arr = X if X.ndim > 1 else X.reshape(-1, 1)
+        vcombine = np.vectorize(self._combine, otypes=[object])
+        new_cols = [
+            vcombine(*[arr[:, idx] for idx in group]).reshape(-1, 1)
+            for group in self._resolved_pairs_
+        ]
+        return np.concatenate(new_cols, axis=1)
 
     def get_feature_names_out(self, input_features=None):
         return list(self._new_names_)
 
     def set_output(self, transform=None):
         pass
-
-    def _transform_numpy(self, X):
-        arr = np.asarray(X)
-        if arr.ndim == 1:
-            arr = arr.reshape(-1, 1)
-        vcombine = np.vectorize(self._combine, otypes=[object])
-        new_cols = [
-            vcombine(*[arr[:, idx] for idx, _ in group]).reshape(-1, 1)
-            for group, _ in zip(self._resolved_pairs_, self._new_names_)
-        ]
-        return np.concatenate(new_cols, axis=1)
 
 
 class CatConverter(BaseEstimator, TransformerMixin):
@@ -249,22 +192,13 @@ class CatConverter(BaseEstimator, TransformerMixin):
         self.columns = columns
         self.safe_cast = safe_cast
 
-    def _resolve_columns(self, X, kind):
-        if self.columns is None:
-            if kind == "numpy":
-                return list(range(X.shape[1]))
-            return list(X.columns)
-        cols = []
-        for c in self.columns:
-            if isinstance(c, int) and kind != "numpy":
-                cols.append(X.columns[c])
-            else:
-                cols.append(c)
-        return cols
-
     def fit(self, X, y=None):
         kind = detect_kind(X)
-        self.columns_ = self._resolve_columns(X, kind)
+        self.columns_ = resolve_columns(X, self.columns, kind)
+        self.output_columns_ = output_columns(X, kind)
+        self.int_columns_ = set()
+        if kind == "pandas_df":
+            self.int_columns_ = {c for c in self.columns_ if pd.api.types.is_integer_dtype(X[c])}
         self.kind_ = kind
         return self
 
@@ -274,20 +208,28 @@ class CatConverter(BaseEstimator, TransformerMixin):
             return self._transform_pandas(X)
         if kind == "polars_df":
             return self._transform_polars(X)
-        if kind == "numpy":
-            return self._transform_numpy(X)
-        raise TypeError(f"Unsupported input type: {type(X)}")
+        return self._transform_numpy(X)
+
+    def _to_category(self, s, as_int):
+        # xgboost accepts only str/int category names, and a missing value turns
+        # an int column into float: the names follow the dtype seen in fit().
+        is_int = pd.api.types.is_integer_dtype(s)
+        if not self.safe_cast or not (is_int or pd.api.types.is_float_dtype(s)):
+            return s.astype('category')
+        if as_int:
+            s = s.astype('category')
+            if is_int:
+                return s
+            names = np.asarray(s.cat.categories, dtype=float)
+            if (np.isfinite(names) & (names == np.trunc(names))).all():
+                return s.cat.rename_categories(names.astype('int64'))
+        return pandas_categorical(*pandas_labels(s))
 
     def _transform_pandas(self, X):
         X_out = X.copy()
         for col in self.columns_:
             if col in X_out.columns:
-                s = X_out[col]
-                if self.safe_cast and pd.api.types.is_float_dtype(s):
-                    # xgboost rejects category names of float dtype (only str/int are
-                    # supported) -- route through str so the category names are str.
-                    s = s.where(s.isna(), s.astype(str))
-                X_out[col] = s.astype('category')
+                X_out[col] = self._to_category(X_out[col], col in self.int_columns_)
         return X_out
 
     def _transform_polars(self, X):
@@ -295,23 +237,24 @@ class CatConverter(BaseEstimator, TransformerMixin):
         for col in self.columns_:
             if col in X.columns:
                 expr = pl.col(col)
-                if self.safe_cast and X.schema[col].is_numeric():
-                    # polars refuses to cast numeric dtypes to Categorical directly
-                    # (int and float alike) -- Utf8 is the only accepted source.
-                    expr = expr.cast(pl.Utf8)
+                dtype = X.schema[col]
+                if self.safe_cast and (dtype.is_numeric() or dtype == pl.Boolean):
+                    # polars casts only strings to Categorical
+                    expr = polars_label_expr(X, col)
                 exprs.append(expr.cast(pl.Categorical))
         if exprs:
             return X.with_columns(exprs)
         return X
 
     def _transform_numpy(self, X):
-        arr = X.copy()
-        for col_idx in self.columns_:
-            arr[:, col_idx] = arr[:, col_idx].astype(str)
-        return arr.astype(object)
+        arr = X.astype(object)
+        if len(arr):
+            for col_idx in self.columns_:
+                arr[:, col_idx] = np.vectorize(category_label, otypes=[object])(X[:, col_idx])
+        return arr
 
     def get_feature_names_out(self, X=None):
-        return list(self.columns_) if hasattr(self, 'columns_') else None
+        return list(self.output_columns_) if hasattr(self, 'output_columns_') else None
 
     def set_output(self, transform=None):
         pass
@@ -330,88 +273,38 @@ class CatOOVFilter(BaseEstimator, TransformerMixin):
         self.missing_value = missing_value
         self.treat_empty_string_as_missing = treat_empty_string_as_missing
 
-    def _is_missing(self, v):
-        if v is None:
-            return True
-        if is_nan(v):
-            return True
-        if self.treat_empty_string_as_missing and isinstance(v, str) and v == "":
-            return True
-        return False
-
-    def _resolve_columns(self, X, kind):
-        if self.columns is None:
-            if kind == "numpy":
-                return list(range(X.shape[1]))
-            return list(X.columns)
-        cols = []
-        for c in self.columns:
-            if isinstance(c, int) and kind != "numpy":
-                cols.append(X.columns[c])
-            else:
-                cols.append(c)
-        return cols
+    def _count(self, X, col, kind):
+        empty = self.treat_empty_string_as_missing
+        if kind == "pandas_df":
+            codes, labels = pandas_labels(X[col], empty)
+            return zip(labels, np.bincount(codes[codes >= 0], minlength=len(labels)).tolist())
+        if kind == "polars_df":
+            s = X.select(polars_label_expr(X, col, empty).alias("value")).to_series().drop_nulls()
+            values, counts = s.value_counts().get_columns()
+            return zip(values.to_list(), counts.to_list())
+        return Counter(category_label(v) for v in X[:, col] if not is_missing(v, empty)).items()
 
     def fit(self, X, y=None):
         kind = detect_kind(X)
-        self.columns_ = self._resolve_columns(X, kind)
-        self.categories_ = {}
-        if kind == "numpy":
-            arr = np.asarray(X)
-            if arr.ndim == 1:
-                arr = arr.reshape(-1, 1)
-        for col in self.columns_:
-            if kind == "pandas_df":
-                col_series = X[col]
-                if self.treat_empty_string_as_missing:
-                    valid = ~(col_series.isna() | (col_series.astype(str) == ''))
-                else:
-                    valid = ~col_series.isna()
-                vc = col_series[valid].astype(str).value_counts()
-                self.categories_[col] = sorted(k for k, c in vc.items() if c > self.min_frequency)
-            elif kind == "polars_df":
-                col_series = X.get_column(col)
-                col_utf8 = col_series.cast(pl.Utf8)
-                if self.treat_empty_string_as_missing:
-                    valid = col_series.is_not_null() & (col_utf8 != "")
-                else:
-                    valid = col_series.is_not_null()
-                vc = col_utf8.filter(valid).value_counts()
-                self.categories_[col] = sorted(
-                    k for k, c in zip(vc.get_column(col).to_list(), vc.get_column("count").to_list())
-                    if c > self.min_frequency
-                )
-            elif kind == "numpy":
-                col_data = arr[:, col]
-                valid = ~np.vectorize(self._is_missing, otypes=[bool])(col_data)
-                unique, counts = np.unique(col_data[valid].astype(str), return_counts=True)
-                self.categories_[col] = sorted(k for k, c in zip(unique.tolist(), counts.tolist()) if c > self.min_frequency)
-            else:
-                col_data = X[col].tolist()
-                freq = {}
-                for v in col_data:
-                    if self._is_missing(v):
-                        continue
-                    v_str = str(v)
-                    freq[v_str] = freq.get(v_str, 0) + 1
-                self.categories_[col] = sorted(k for k, c in freq.items() if c > self.min_frequency)
+        self.columns_ = resolve_columns(X, self.columns, kind)
+        self.output_columns_ = output_columns(X, kind)
+        if kind == "numpy" and X.ndim == 1:
+            X = X.reshape(-1, 1)
+        self.categories_ = {
+            col: sorted(k for k, c in self._count(X, col, kind) if c > max(self.min_frequency, 0))
+            for col in self.columns_
+        }
         return self
 
-    def _map_value(self, v, allowed_set):
-        if self._is_missing(v):
-            return self.missing_value
-        v_str = str(v)
-        if v_str in allowed_set:
-            return v_str
-        return self.missing_value
+    def _missing_label(self):
+        mv = self.missing_value
+        return None if is_missing(mv) else str(mv)
 
     def _get_dtype_categories(self, col):
         cats = list(self.categories_[col])
-        mv = self.missing_value
-        if mv is not None and not is_nan(mv):
-            mv_str = str(mv)
-            if mv_str not in cats:
-                cats = [mv_str] + cats
+        mv = self._missing_label()
+        if mv is not None and mv not in cats:
+            cats = [mv] + cats
         return cats
 
     def transform(self, X):
@@ -422,53 +315,46 @@ class CatOOVFilter(BaseEstimator, TransformerMixin):
             return self._transform_pandas(X)
         if kind == "polars_df":
             return self._transform_polars(X)
-        if kind == "numpy":
-            return self._transform_numpy(X)
-        raise TypeError(f"Unsupported input type: {type(X)}")
+        return self._transform_numpy(X)
 
     def _transform_pandas(self, X):
         X_out = X.copy()
+        mv = self._missing_label()
         for col in self.columns_:
-            s = X_out[col]
-            s_str = s.astype(str)
-            keep = ~s.isna() & s_str.isin(self.categories_[col])
-            if self.treat_empty_string_as_missing:
-                keep &= s_str != ''
-            values = s_str.astype(object).where(keep, self.missing_value)
-            X_out[col] = pd.Categorical(values, categories=self._get_dtype_categories(col))
+            codes, labels = pandas_labels(X[col], self.treat_empty_string_as_missing)
+            categories = self._get_dtype_categories(col)
+            position = {c: i for i, c in enumerate(categories)}
+            missing = -1 if mv is None else position[mv]
+            lookup = np.array([position.get(name, missing) for name in labels] + [missing])
+            X_out[col] = pd.Categorical.from_codes(lookup[codes], categories=categories)
         return X_out
 
     def _transform_polars(self, X):
-        mv = self.missing_value
-        mv_lit = pl.lit(None if mv is None or is_nan(mv) else mv, dtype=pl.Utf8)
+        mv = pl.lit(self._missing_label(), dtype=pl.Utf8)
         exprs = []
         for col in self.columns_:
-            s_str = pl.col(col).cast(pl.Utf8)
-            keep = pl.col(col).is_not_null() & s_str.is_in(self.categories_[col])
-            if self.treat_empty_string_as_missing:
-                keep = keep & (s_str != "")
+            label = polars_label_expr(X, col, self.treat_empty_string_as_missing)
             exprs.append(
-                pl.when(keep).then(s_str).otherwise(mv_lit)
+                pl.when(label.is_in(self.categories_[col])).then(label).otherwise(mv)
                 .cast(pl.Enum(self._get_dtype_categories(col)))
                 .alias(col)
             )
         return X.with_columns(exprs)
 
     def _transform_numpy(self, X):
-        arr = np.asarray(X)
-        if arr.ndim == 1:
-            arr = arr.reshape(-1, 1)
-        out = arr.astype(object, copy=True)
-        if out.shape[0] == 0:
-            return out
+        out = (X if X.ndim > 1 else X.reshape(-1, 1)).astype(object)
+        mv = self.missing_value if is_nan(self.missing_value) else self._missing_label()
         for col in self.columns_:
-            allowed = set(self.categories_[col])
-            out[:, col] = np.vectorize(lambda v: self._map_value(v, allowed), otypes=[object])(out[:, col])
+            names = {c: c for c in self.categories_[col]}
+            out[:, col] = [
+                mv if is_missing(v, self.treat_empty_string_as_missing) else names.get(category_label(v), mv)
+                for v in out[:, col]
+            ]
         return out
 
     def get_feature_names_out(self, input_features=None):
-        if hasattr(self, "columns_"):
-            return [str(c) for c in self.columns_]
+        if hasattr(self, "output_columns_"):
+            return [str(c) for c in self.output_columns_]
         if input_features is not None:
             return list(input_features)
         return None

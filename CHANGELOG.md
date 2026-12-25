@@ -32,6 +32,10 @@ one: reading results, finding and filling gaps, promotion and status (#156).
   against another pipeline version
 - `Trainer` gains `open_os_log`/`close_os_log`/`os_log`/`get_worker_logs`,
   shared with `Experimenter`
+- `ExprProcessor` takes Polars SQL strings, which makes it usable as a Pipeline
+  node (#160)
+- `get_type_df`, `get_type_pl`, `get_type_pd` and `merge_type_df` can be
+  imported from `mllabs.processor` (#160)
 
 ### Changed
 
@@ -52,9 +56,21 @@ one: reading results, finding and filling gaps, promotion and status (#156).
 - Projects created by earlier releases are not migrated: publishing a new
   Pipeline version in one fails, and its Collectors keep the paths they were
   stored with. Create the project again (#158)
+- `CatConverter`, `CatOOVFilter` and `CatPairCombiner` write a whole float as
+  `'1'` instead of `'1.0'`, and treat a Polars float NaN as missing. On pandas,
+  one missing value turned an integer column into float, and `CatOOVFilter`
+  then dropped every value as unseen (#160)
+- An unsupported Trial or Predictor `method`, or `fit_predict` on a class
+  without `predict`, is refused before training instead of after (#160)
+- `CrossFitTransformer` refuses a `cv` that does not predict every row exactly
+  once, such as `TimeSeriesSplit`; rows without a prediction were filled
+  with 0 (#160)
 
 ### Removed
 
+- Unused helpers in `mllabs.processor._dproc` (`get_type_vars`,
+  `join_and_assign`, `combine_cat`, `replace_cat`, `rearrange_cat`,
+  `split_preprocessor_var`) and the `_imputer` module, which could not run (#160)
 - `MetricCollector.get_metrics_agg` — use
   `project.analysis.metric(experimenter, collector).summary()` or
   `.leaderboard()`
@@ -88,8 +104,65 @@ one: reading results, finding and filling gaps, promotion and status (#156).
 - Training Predictors with `n_jobs > 1` no longer overwrites the native output
   of the node workers; it goes to `predictor_{i}.log`, which
   `get_worker_logs()` returns as `'predictor_{i}'` (#158)
+- `exp()` runs a Trial once when its name is given twice, and takes a single
+  name as a string (#160)
+- `Trainer.train` and `Project.set_trials` refuse two different definitions
+  under one name in the same call. `train` stored the last definition next to
+  whichever model finished last; `set_trials` silently kept only the last one.
+  `set_trials` also accepts a generator, which used to register nothing
+  (#160)
+- `CatConverter` and `CatOOVFilter` with `columns=` set to some of the columns,
+  and `ExprProcessor` overwriting an existing column, work as Pipeline nodes
+  instead of failing on a column count mismatch (#160)
+- `CatConverter` converts numeric numpy columns to strings; they came back as
+  numbers (#160)
+- `PolarsLoader` reads a column that is integer in one file and float in
+  another as float instead of failing to parse it (#160)
+- `ImbLearnSampler` resamples `sample_weight` along with the rows when the
+  sampler only selects existing ones, and otherwise says why it cannot. The
+  weights used to keep their old length (#160)
+- `get_gpus()`/`get_idle_gpu()` no longer raise when `pynvml` is installed
+  without an NVIDIA driver or `CUDA_VISIBLE_DEVICES` holds UUIDs, and follow the
+  order of `CUDA_VISIBLE_DEVICES` when reading from `nvidia-smi`
+  (#160)
+- `NNClassifier`/`NNRegressor` accept missing values in string categories, as
+  documented (#160)
+- `random_state` of `NNClassifier`/`NNRegressor` also seeds weight
+  initialisation and dropout, so the same seed gives the same model. It sets
+  TensorFlow's global seed; the numpy and Python ones are restored after `fit`
+  (#160)
+- `best_epoch_` of the NN estimators is the best epoch found by early stopping,
+  not the last one run (#160)
+- A Trial whose metric is NaN on every fold no longer turns the scores of the
+  other Trials into object columns (#160)
+- `CrossFitTransformer` gives a class missing from a fold's training rows
+  probability 0; a fold trained on one class used to get 1.0 for both. It also
+  works for regressors with the default settings and for string labels (#160)
+- `PolarsLoader` keeps the value of large integers in a column with nulls
+  (`123456789` was read as `123456792.0`), reads CSV files without numeric
+  columns, and supports other `read_method`s such as `read_parquet` (#160)
+- `get_type_pd(f32=False)` returns `float64` instead of `float32` (#160)
+- Nodes without an `X` edge, such as `LabelEncoder`, process Polars data and
+  single rows (#160)
+- `fit_predict` Trials score new data with `predict`, and models with several
+  targets get one output column per target (#160)
+- `CatOOVFilter` accepts a non-string `missing_value` on pandas, `CatConverter`
+  Polars booleans, and `FrequencyEncoder` numpy arrays holding `None`; a Polars
+  column named `count` no longer breaks the latter and `CatOOVFilter` (#160)
+- `CatPairCombiner` can be cloned by scikit-learn (#160)
+- A transformer that returns its input no longer renames the caller's
+  columns (#160)
 - README and docs examples run as written, and descriptions of the adapter
   interface, GPU settings and Collector registration match the code
+- The README says that cuDF is supported only in part: it works with XGBoost,
+  but not with scikit-learn, LightGBM, CatBoost, scikit-learn metrics or the
+  built-in processors (#160)
+
+### Performance
+
+- `CatOOVFilter` and `CatPairCombiner` work on category codes instead of
+  turning every pandas row into a string: on two categorical columns of a
+  million rows, 0.36 s per `transform` became 0.01 s and 0.03 s (#160)
 
 ## [0.11.0] - 2026-12-24
 

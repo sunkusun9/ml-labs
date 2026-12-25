@@ -19,6 +19,8 @@ Output columns are the same as input columns with dtype changed. Supports pandas
 
 Categories are inferred from the data at each `transform()`, not stored at `fit()` — a value can get a different category code in valid/test than in train. Models with an adapter (LightGBM, XGBoost, CatBoost, NN) read categoricals by value, so this does not affect them. If something downstream reads category codes, follow with [`CatOOVFilter`](#catoovfilter), which pins the categories seen at `fit()`.
 
+Numbers become text categories, except that a pandas integer column keeps integer ones. A whole float is written without its decimals: `1.0` and `1` are the same category, so an integer column that turns into float because of a missing value keeps its categories. `CatOOVFilter` and `CatPairCombiner` name values the same way.
+
 ### CatOOVFilter
 
 Filters out-of-vocabulary (OOV) values in categorical columns. Values not seen during `fit()` (or seen fewer than `min_frequency` times) are replaced with `missing_value`.
@@ -112,6 +114,8 @@ CrossFitTransformer(
 )
 ```
 
+A `cv` splitter must put every row in exactly one validation fold; `TimeSeriesSplit`, for example, raises `ValueError`. If a fold is trained without one of the classes, `predict_proba` gives that class probability 0, and other score methods raise `ValueError`.
+
 **Behaviour:**
 
 | Call | What happens |
@@ -151,7 +155,7 @@ Available only when `polars` is installed (`pip install ml-labs[polars]`).
 
 ### PolarsLoader
 
-Reads one or more CSV files into a Polars DataFrame with automatically optimized dtypes. Uses `get_type_df` internally to analyze data ranges.
+Reads one or more files into a Polars DataFrame with automatically optimized dtypes. Uses `get_type_df` internally to analyze data ranges. Formats other than CSV already carry types, so only their signed integer and float columns are narrowed.
 
 ```python
 import polars as pl
@@ -159,7 +163,7 @@ from mllabs.processor import PolarsLoader
 
 PolarsLoader(
     predefined_types={'id': pl.Int64},   # override specific column types
-    read_method='read_csv',              # any pl.read_* method name
+    read_method='read_csv',              # or another pl.read_* that takes a path, e.g. 'read_parquet'
 )
 
 # fit: accepts a file path (str) or list of file paths
@@ -185,6 +189,14 @@ ExprProcessor(
 
 When `with_columns=True`, output includes all original columns plus the new/replaced ones. When `False`, output contains only the expressions defined in `dict_expr`.
 
+In a Pipeline node, write the expressions as Polars SQL strings. Node params hold only plain data, so `pl.col(...)` objects are refused there:
+
+```python
+p.set_node('ratio', grp='expr', processor='mllabs.processor.ExprProcessor',
+           edges={'X': '{income, age}'},
+           params={'dict_expr': {'income_per_age': 'income / age'}})
+```
+
 ### PandasConverter
 
 Converts a Polars DataFrame to pandas. Useful as the final stage in a Polars-based pipeline.
@@ -202,7 +214,7 @@ PandasConverter(index_col=None)   # optionally set a column as the DataFrame ind
 Utilities for analyzing column types and generating optimal dtype mappings. Useful for preprocessing pipelines that need to minimize memory usage.
 
 ```python
-from mllabs.processor._dproc import get_type_df, get_type_pl, get_type_pd, merge_type_df
+from mllabs.processor import get_type_df, get_type_pl, get_type_pd, merge_type_df
 ```
 
 ### get_type_df(df)
@@ -231,6 +243,8 @@ pl_types = get_type_pl(
 
 pd_types = get_type_pd(df_type, predefine={'id': 'int64'}, cat_max=50)
 ```
+
+An integer column with nulls becomes Float32, or Float64 when Float32 cannot hold every integer in its range, or a nullable Int64 when Float64 cannot either.
 
 ### merge_type_df(dfs)
 

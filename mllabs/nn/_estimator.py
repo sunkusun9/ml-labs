@@ -1,4 +1,6 @@
 import contextlib
+import random
+
 import numpy as np
 from sklearn.base import BaseEstimator, ClassifierMixin, RegressorMixin
 from sklearn.utils.validation import check_is_fitted
@@ -31,6 +33,20 @@ def _iloc(X, indices):
     if isinstance(X, np.ndarray):
         return X[indices]
     raise TypeError(f"Unsupported data type: {type(X)}")
+
+
+@contextlib.contextmanager
+def _seeded(seed):
+    if seed is None or tf is None:
+        yield
+        return
+    py_state, np_state = random.getstate(), np.random.get_state()
+    tf.keras.utils.set_random_seed(seed)
+    try:
+        yield
+    finally:
+        random.setstate(py_state)
+        np.random.set_state(np_state)
 
 
 class _NNBase(BaseEstimator):
@@ -202,7 +218,7 @@ class _NNBase(BaseEstimator):
         else:
             scope = contextlib.nullcontext()
 
-        with scope:
+        with scope, _seeded(self.random_state):
             return self._fit(X, y, eval_set=eval_set, callbacks=callbacks,
                              sample_weight=sample_weight, eval_sample_weight=eval_sample_weight)
 
@@ -240,10 +256,9 @@ class _NNBase(BaseEstimator):
         all_callbacks = list(self.callbacks) if self.callbacks else []
         if callbacks:
             all_callbacks.extend(callbacks)
-        if val_ds is not None:
-            cb = self._make_early_stopping()
-            if cb is not None:
-                all_callbacks.append(cb)
+        early_stopping = self._make_early_stopping() if val_ds is not None else None
+        if early_stopping is not None:
+            all_callbacks.append(early_stopping)
 
         history = self.model_.fit(
             train_ds,
@@ -261,7 +276,8 @@ class _NNBase(BaseEstimator):
             self.evals_result_['train'] = {k: h[k] for k in train_keys}
         if val_keys:
             self.evals_result_['valid'] = {k[4:]: h[k] for k in val_keys}
-        self.best_epoch_ = len(h['loss']) - 1
+        self.best_epoch_ = (int(early_stopping.best_epoch) if early_stopping is not None
+                            else len(h['loss']) - 1)
 
         return self
 

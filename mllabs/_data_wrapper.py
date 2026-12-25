@@ -304,6 +304,7 @@ class PandasWrapper(DataWrapper):
 
         # 이미 pandas DataFrame인 경우
         if isinstance(output, pd.DataFrame):
+            output = output.copy(deep=False)
             if column_names is not None:
                 output.columns = column_names
             if index is not None:
@@ -457,6 +458,7 @@ class PolarsWrapper(DataWrapper):
         # 이미 polars DataFrame인 경우
         if isinstance(output, pl.DataFrame):
             if column_names is not None:
+                output = output.clone()
                 output.columns = column_names
             return cls(output)
 
@@ -620,6 +622,7 @@ class CudfWrapper(DataWrapper):
 
         # 이미 cudf DataFrame인 경우
         if isinstance(output, cudf.DataFrame):
+            output = output.copy(deep=False)
             if column_names is not None:
                 output.columns = column_names
             if index is not None:

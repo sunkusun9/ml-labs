@@ -163,7 +163,7 @@ class MetricCollector(Collector):
                   for (outer, inner), splits in data.items()
                   for split, value in splits.items()}
         index = pd.MultiIndex.from_tuples(values, names=['outer', 'inner', 'split'])
-        return pd.Series(list(values.values()), index=index, name=node).sort_index()
+        return pd.Series(list(values.values()), index=index, name=node, dtype=float).sort_index()
 
     def get_metric(self, node):
         data = self._load_results([node]).get(node)

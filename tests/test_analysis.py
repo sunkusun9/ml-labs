@@ -179,6 +179,15 @@ class TestMetricAnalyzer:
         assert board.loc['a', 'missing_folds'] == 4
         assert pd.isna(board.loc['a', 'test'])
 
+    def test_a_trial_with_only_nan_scores_keeps_the_scores_numeric(self, project, analyzer):
+        _define(project, 'a', 'b', 'c')
+        for name, value in (('a', 0.5), ('b', float('nan')), ('c', 0.7)):
+            _score(project, name, _full(value))
+        assert (analyzer.folds().dtypes == float).all()
+        board = analyzer.leaderboard()
+        assert list(board.index) == ['c', 'a', 'b']
+        assert board['missing_folds'].tolist() == [0, 0, 4]
+
     def test_without_a_trial_store(self, project):
         from mllabs import Experimenter
         _define(project, 'a')

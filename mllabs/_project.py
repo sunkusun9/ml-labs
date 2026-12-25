@@ -432,9 +432,20 @@ class Project:
         an unstamped Trial and the stored one differ in a field, so comparing
         before stamping would call every Trial changed.
         """
+        trials = list(trials)
         for trial in trials:
             self._stamp_version(trial)
-        changed = [t for t in trials if not self.trials.has(t)]
+        by_name = {}
+        for trial in trials:
+            first = by_name.setdefault(trial.name, trial)
+            if (first.get_spec() != trial.get_spec()
+                    or first.pipeline_version != trial.pipeline_version):
+                raise ValueError(
+                    f"set_trials() got two different definitions named "
+                    f"'{trial.name}'. Give one of them another name."
+                )
+        trials = list(by_name.values())
+        changed =[t for t in trials if not self.trials.has(t)]
         for trial in changed:
             built = self.trials.get_hist(trial_name=trial.name, status='built')
             if built:

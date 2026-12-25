@@ -331,6 +331,62 @@ _THREAD_MODELS = {
 }
 
 
+class TestGetGpus:
+    SMI = b'0, GPU-aaa1, 100, 1000\n1, GPU-bbb2, 900, 1000\n'
+
+    @pytest.fixture(params=['pynvml', 'nvidia-smi'])
+    def source(self, request, monkeypatch):
+        import sys
+        from types import ModuleType, SimpleNamespace
+        monkeypatch.delenv('CUDA_VISIBLE_DEVICES', raising=False)
+        nvml = None
+        if request.param == 'pynvml':
+            nvml = ModuleType('pynvml')
+            nvml.nvmlInit = nvml.nvmlShutdown = lambda: None
+            nvml.nvmlDeviceGetCount = lambda: 2
+            nvml.nvmlDeviceGetHandleByIndex = lambda i: i
+            nvml.nvmlDeviceGetUUID = lambda i: ['GPU-aaa1', 'GPU-bbb2'][i]
+            nvml.nvmlDeviceGetMemoryInfo = lambda i: SimpleNamespace(free=[100, 900][i], total=1000)
+        monkeypatch.setitem(sys.modules, 'pynvml', nvml)
+        monkeypatch.setattr('subprocess.check_output', lambda *a, **k: self.SMI)
+        return request.param
+
+    @pytest.mark.parametrize('visible, physical', [
+        (None, [0, 1]), ('1,0', [1, 0]), ('1', [1]), ('GPU-bbb2,GPU-aaa1', [1, 0]),
+        ('GPU-bbb', [1]), ('0,-1,1', [0]), ('-1', []), ('', []),
+    ])
+    def test_follows_cuda_visible_devices(self, source, monkeypatch, visible, physical):
+        from mllabs.adapter import get_gpus
+        if visible is not None:
+            monkeypatch.setenv('CUDA_VISIBLE_DEVICES', visible)
+        gpus = get_gpus()
+        assert [g['physical_id'] for g in gpus] == physical
+        assert [g['cuda_id'] for g in gpus] == list(range(len(physical)))
+
+    def test_idle_gpu_is_named_by_its_cuda_id(self, source, monkeypatch):
+        from mllabs.adapter import get_idle_gpu
+        monkeypatch.setenv('CUDA_VISIBLE_DEVICES', '1,0')
+        assert get_idle_gpu() == 0
+
+    def test_pynvml_without_a_driver(self, monkeypatch):
+        import sys
+        from types import ModuleType
+        from mllabs.adapter import get_gpus
+
+        def fail(*args, **kwargs):
+            raise RuntimeError('Driver Not Loaded')
+
+        def missing(*args, **kwargs):
+            raise FileNotFoundError
+
+        nvml = ModuleType('pynvml')
+        nvml.nvmlInit = fail
+        monkeypatch.setitem(sys.modules, 'pynvml', nvml)
+        monkeypatch.setattr('subprocess.check_output', missing)
+        monkeypatch.delenv('CUDA_VISIBLE_DEVICES', raising=False)
+        assert get_gpus() == []
+
+
 class TestWorkersShareTheCores:
     def _threads(self, tmp_path, name, n_jobs):
         pytest.importorskip(name.lower())

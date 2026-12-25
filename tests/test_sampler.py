@@ -106,6 +106,23 @@ class TestImbLearnSampler:
         assert fit_params['X'].shape[0] == 2
         assert fit_params['y'].shape[0] == 2
 
+    def test_sample_weight_follows_the_selected_rows(self):
+        class Selecting:
+            def fit_resample(self, X, y):
+                self.sample_indices_ = np.array([2, 0])
+                return X[self.sample_indices_], y[self.sample_indices_]
+
+        result = ImbLearnSampler(Selecting()).sample({
+            'X': np.array([[1.0], [2.0], [3.0]]), 'y': np.array([0, 1, 1]),
+            'sample_weight': np.array([10.0, 20.0, 30.0])})
+        assert result['sample_weight'].tolist() == [30.0, 10.0]
+
+    def test_sample_weight_with_created_rows_is_refused(self):
+        sampler = ImbLearnSampler(MockResampler([[10.0]], [1]))
+        with pytest.raises(ValueError, match='sample_weight'):
+            sampler.sample({'X': np.array([[1.0], [2.0]]), 'y': np.array([0, 1]),
+                            'sample_weight': np.ones(2)})
+
 
 # ── mllab_sampler in TransformProcessor ──────────────────────────────────────
 

@@ -509,6 +509,12 @@ class TestExpTakesNames:
         assert (0, 0) not in {(j.outer_idx, j.inner_idx) for j in jobs}
         assert (1, 0) in {(j.outer_idx, j.inner_idx) for j in jobs}
 
+    def test_a_repeated_name_runs_once(self, exp, project):
+        project.set_trial(_dt())
+        folds = [(j.outer_idx, j.inner_idx) for j in exp._make_jobs(['dt'])]
+        assert [(j.outer_idx, j.inner_idx) for j in exp._make_jobs(['dt', 'dt'])] == folds
+        assert [(j.outer_idx, j.inner_idx) for j in exp._make_jobs('dt')] == folds
+
     def test_an_unregistered_name_raises(self, exp, project):
         with pytest.raises(KeyError, match='not registered'):
             exp.exp(['nope'])
