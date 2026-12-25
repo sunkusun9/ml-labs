@@ -1588,5 +1588,6 @@ def test_expr_processor_as_a_pipeline_node(tmp_path):
     assert out['e__b'].to_list() == [v * 2 + 1 for v in out['e__a'].to_list()]
 
 
+@requires_polars
 def test_type_functions_are_public():
     from mllabs.processor import get_type_df, get_type_pd, get_type_pl, merge_type_df
