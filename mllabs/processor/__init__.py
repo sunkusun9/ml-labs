@@ -14,6 +14,10 @@ __all__ = [
 try:
     from ._polars import PolarsLoader, ExprProcessor
     from ._pandas import PandasConverter
-    __all__.extend(["PolarsLoader", "ExprProcessor", "PandasConverter"])
+    from ._dproc import get_type_df, get_type_pd, get_type_pl, merge_type_df
+    __all__.extend([
+        "PolarsLoader", "ExprProcessor", "PandasConverter",
+        "get_type_df", "get_type_pd", "get_type_pl", "merge_type_df",
+    ])
 except ImportError:
     pass

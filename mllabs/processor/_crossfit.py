@@ -1,24 +1,23 @@
 import numpy as np
-from sklearn.base import BaseEstimator, TransformerMixin, clone
-from sklearn.model_selection import KFold, StratifiedKFold
+from sklearn.base import BaseEstimator, TransformerMixin, clone, is_regressor
+from sklearn.model_selection import check_cv
 
 from .._data_wrapper import DataWrapper
 
 
-def _head(X, n=2):
-    if isinstance(X, np.ndarray):
-        return X[:n]
-    if hasattr(X, 'iloc'):
-        return X.iloc[:n]
-    return X[:n]
-
-
 def _take(arr, indices):
-    if isinstance(arr, np.ndarray):
-        return arr[indices]
+    if arr is None:
+        return None
     if hasattr(arr, 'iloc'):
         return arr.iloc[indices]
     return arr[indices]
+
+
+def _is_regressor(estimator):
+    try:
+        return is_regressor(estimator)
+    except AttributeError:
+        return False
 
 
 class CrossFitTransformer(BaseEstimator, TransformerMixin):
@@ -32,15 +31,32 @@ class CrossFitTransformer(BaseEstimator, TransformerMixin):
     def _make_cv(self, y):
         if not isinstance(self.cv, int):
             return self.cv
-        if self.stratified and y is not None:
-            return StratifiedKFold(n_splits=self.cv)
-        return KFold(n_splits=self.cv)
+        stratified = self.stratified and y is not None and not _is_regressor(self.estimator)
+        return check_cv(self.cv, None if y is None else np.asarray(y), classifier=stratified)
 
     def _predict(self, estimator, X):
-        pred = getattr(estimator, self.method)(X)
+        pred = np.asarray(getattr(estimator, self.method)(X))
+        if pred.dtype == object:
+            pred = np.array(pred.tolist())
         if pred.ndim == 1:
             return pred.reshape(-1, 1)
         return pred
+
+    def _predict_fold(self, estimator, X):
+        pred = self._predict(estimator, X)
+        classes = getattr(estimator, 'classes_', None)
+        if self.method == 'predict' or classes is None or np.array_equal(classes, self.classes_):
+            return pred
+        if self.method != 'predict_proba' or pred.shape[1] != len(classes):
+            missing = [c for c in self.classes_ if c not in classes]
+            raise ValueError(
+                f"A fold was trained without class(es) {missing}, so its "
+                f"{self.method} output has no value for them. Use a cv that keeps "
+                f"every class in every training fold")
+        position = {c: i for i, c in enumerate(self.classes_)}
+        aligned = np.zeros((len(pred), self.n_outputs_), dtype=pred.dtype)
+        aligned[:, [position[c] for c in classes]] = pred
+        return aligned
 
     def _to_input_type(self, pred, X):
         wrapper = DataWrapper.from_native(X)
@@ -57,8 +73,7 @@ class CrossFitTransformer(BaseEstimator, TransformerMixin):
     def fit(self, X, y=None, sample_weight=None):
         self.estimator_ = clone(self.estimator)
         self._fit_one(self.estimator_, X, y, sample_weight)
-        sample = self._predict(self.estimator_, _head(X))
-        self.n_outputs_ = sample.shape[1]
+        self.n_outputs_ = self._predict(self.estimator_, _take(X, slice(0, 2))).shape[1]
         if hasattr(self.estimator_, 'classes_'):
             self.classes_ = self.estimator_.classes_
         return self
@@ -66,17 +81,20 @@ class CrossFitTransformer(BaseEstimator, TransformerMixin):
     def fit_transform(self, X, y=None, sample_weight=None):
         self.fit(X, y, sample_weight=sample_weight)
 
-        cv = self._make_cv(y)
-        n = len(X)
-        oof = np.zeros((n, self.n_outputs_))
-
-        for train_idx, val_idx in cv.split(X, y):
+        preds, rows = [], []
+        for train_idx, val_idx in self._make_cv(y).split(X, y):
             est = clone(self.estimator)
-            w = None if sample_weight is None else _take(sample_weight, train_idx)
-            self._fit_one(est, _take(X, train_idx), _take(y, train_idx), w)
-            oof[val_idx] = self._predict(est, _take(X, val_idx))
+            self._fit_one(est, _take(X, train_idx), _take(y, train_idx), _take(sample_weight, train_idx))
+            preds.append(self._predict_fold(est, _take(X, val_idx)))
+            rows.append(val_idx)
 
-        return self._to_input_type(oof, X)
+        rows = np.concatenate(rows)
+        order = np.argsort(rows)
+        if not np.array_equal(rows[order], np.arange(len(X))):
+            raise ValueError(
+                f"cv={self.cv!r} is not a partition: every row must be in exactly one "
+                f"validation fold to get an out-of-fold prediction")
+        return self._to_input_type(np.concatenate(preds)[order], X)
 
     def transform(self, X):
         return self._to_input_type(self._predict(self.estimator_, X), X)
@@ -84,8 +102,10 @@ class CrossFitTransformer(BaseEstimator, TransformerMixin):
     def get_feature_names_out(self, input_features=None):
         prefix = type(self.estimator).__name__.lower()
         if self.method == 'predict':
-            return [f'{prefix}_pred']
-        if hasattr(self, 'classes_'):
+            if self.n_outputs_ == 1:
+                return [f'{prefix}_pred']
+            return [f'{prefix}_pred_{i}' for i in range(self.n_outputs_)]
+        if len(getattr(self, 'classes_', ())) == self.n_outputs_:
             return [f'{prefix}_{c}' for c in self.classes_]
         return [f'{prefix}_{i}' for i in range(self.n_outputs_)]
 

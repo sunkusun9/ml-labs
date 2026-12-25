@@ -815,6 +815,9 @@ published라서 `versions` 테이블에 status 컬럼도 없다(행의 존재가
 ## Processor (`_node_processor.py`)
 - **TransformProcessor**: `fit`, `fit_process`, `process`
 - **PredictProcessor**: `fit`, `fit_process`, `process`
+  - `method`는 `predict`/`predict_proba`/`fit_predict`뿐이고 **생성자에서 거부한다**(학습 전에 실패). `fit_predict`는 fit에서만 쓰이고 새 데이터는 `predict`로 채점하므로, `predict`가 없는 클래스(`DBSCAN` 등)도 생성자가 거부한다
+  - 출력 컬럼명: 출력이 하나면 `{name}__{타깃들을 _로 이은 것}`, 타깃 수만큼이면 타깃마다 `{name}__{target}`. `predict`의 컬럼 수는 예측을 봐야 알 수 있어서 `output_vars`는 예측할 때 확정된다
+- 둘 다 `_Processor._prepare()`(params/sampler 분리, ColSelector 해석, 객체 생성, fit 파라미터)를 공유한다
 - **spec이 실제 값으로 풀리는 곳은 그 직전, `_executor._process()` 한 곳이다** — `resolve_processor(spec.processor)`/`resolve_instance(spec.adapter)`/`resolve_ref_values(spec.params)`(`_serialize.py`의 순수 함수)로 풀어서 Processor 생성자에 넘긴다. Pipeline은 이 셋을 절대 resolve 안 하고 spec 그대로 넘김("Lazy resolution" 섹션). 이 단계가 fit과 같은 try 안에 있어서 resolve 실패도 그 job의 `'error'`로 기록된다
   - **`resolve_node_adapter`(`adapter/__init__.py`)만 생성자 안에 남는다** — adapter가 `None`이면 processor 클래스명으로 기본 adapter를 찾는 실질적인 로직이라서(이미 인스턴스면 그대로 통과)
   - `mllab_sampler` 값도 params와 같이 풀려서 들어온다
@@ -824,8 +827,9 @@ published라서 `versions` 테이블에 status 컬럼도 없다(행의 존재가
 - `data_dict` (Experimenter): `{key: ((train, train_v), valid), ...}` / (Trainer): `{key: (train, valid), ...}` (inner fold 없음)
 - **X-less 지원**: `edges`에 `'X'`가 없고 `'y'`만 있는 경우(e.g. `LabelEncoder`) `'y'`를 primary input으로 사용
   - `fit`/`fit_process`: `'X'` 없으면 `'y'` 데이터를 squeeze하여 전달, `output_vars`를 `y_columns`로 설정
-  - `process`: `X_`가 비어 있으면 입력 데이터를 squeeze 후 transform
-- `y_columns`가 str인 경우(polars Series 등) `[y_columns]` 로 wrap하여 처리
+  - `process`: `X_`가 비어 있으면 컬럼 하나짜리 입력을 1차원으로 꺼내(`_single_column`) transform — `squeeze()`는 한 행짜리를 스칼라로 만들어서 안 쓴다
+- `y_columns`가 str인 경우(polars Series 등) `_as_list`로 `[y_columns]` 처리
+- `DataWrapper.from_output`은 얕은 복사본에 이름을 붙인다 — transformer가 입력을 그대로 돌려줘도 호출자의 컬럼명은 안 바뀐다
 
 ### TransformProcessor 출력 컬럼 규칙
 - transformer는 transform 결과로 **자신이 만든 컬럼만 반환**한다(입력 컬럼 포함 X) — downstream에서 concat이 책임
@@ -891,17 +895,24 @@ published라서 `versions` 테이블에 status 컬럼도 없다(행의 존재가
 - **col.py / _connector.py / collector/ / filter/ / adapter/ / processor/**: 해당 섹션 참조
 - **filter/**: DataFilter, RandomFilter(n/frac/random_state), IndexFilter(index)
 - **processor/**: CatConverter, CatPairCombiner, CatOOVFilter, FrequencyEncoder, TypeConverter, CrossFitTransformer (`ColSelector`는 `_pipeline.py` 소속)
+  - **범주 이름은 값에서만 정해진다**(`_util.py`의 `category_label`/`pandas_labels`/`polars_label_expr`, `CatConverter`/`CatOOVFilter`/`CatPairCombiner` 공용): 정수값 float은 `'1'`, NaN은 결측. pandas는 결측 하나로 정수 컬럼이 float이 되므로, dtype을 따라가면 train의 `'1'`이 test에서 `'1.0'`이 된다. pandas `CatConverter`만 fit 때 정수였던 컬럼을 정수 범주로 유지한다(`int_columns_`)
+  - pandas 경로는 행이 아니라 범주에 대해서만 문자열을 만들고 코드로 매핑한다
   - `CatPairCombiner`: pair(2) → N-way 그룹 조합으로 확장. `pairs` 요소를 N개 컬럼 인덱스/이름 그룹으로 지정 가능
   - `TypeConverter`: 모든 컬럼을 지정 타입(`str`/`int`/`float`)으로 변환. pandas: `astype`, polars: cast, numpy: `astype`. `get_feature_names_out` 지원
   - `CrossFitTransformer`: sklearn-compatible stacking meta-feature 생성기
     - `__init__(estimator, cv=5, method='predict_proba', stratified=True)`
     - `fit_transform`: CV로 OOF 예측 생성 + 전체 데이터로 full estimator fit
     - `fit`/`fit_transform`은 `sample_weight=None`을 명시적으로 받는다 — full model엔 그대로, CV 모델엔 `train_idx`로 잘라 넘긴다. `sample_weight` edge가 있는 노드에서 어댑터가 넘기는 값이고, `**fit_params`로 받아 버리면 weight 없이 학습된다
+    - fold의 train에 없는 클래스는 `predict_proba`면 확률 0으로 자리를 맞추고, 그 외 점수 method면 `ValueError`(중립값이 없음). 모든 행이 정확히 한 번 검증되지 않는 cv도 `ValueError`
+    - `stratified`는 회귀 estimator나 연속형 y에선 무시된다(`check_cv`)
     - `transform`: full estimator로 예측 (fit_transform 이후)
     - 출력 컬럼명: `{estimator_class_lower}_{class}` (predict_proba) / `{estimator_class_lower}_pred` (predict)
     - 노드로 사용 시 Experimenter는 OOF, Trainer/Inferencer는 full model 경로로 동작
   - polars 설치 시: PolarsLoader, ExprProcessor, PandasConverter 추가
-  - `_dproc.py`: `get_type_df` (수치형만 f32/i32/i16/i8 판정), `get_type_pl`, `get_type_pd`, `merge_type_df`
+    - `PolarsLoader`: CSV가 아닌 `read_method`는 파일의 타입을 그대로 두고 부호 있는 정수와 실수만 좁힌다
+    - `ExprProcessor`: `dict_expr` 값이 문자열이면 `pl.sql_expr`로 해석 — params는 순수 데이터만 받으므로 노드에선 이 형태만 가능
+  - `_dproc.py`(`mllabs.processor`에서 공개): `get_type_df` (수치형만 f32/i32/i16/i8 판정), `get_type_pl`, `get_type_pd`, `merge_type_df`
+    - 타입 판정은 `_type_kind` 하나, pl/pd는 이름표만 다르다. 결측 있는 정수는 값이 정확히 담기는 가장 작은 쪽: Float32(≤2^24) → Float64(<2^53) → nullable Int64
 
 ## 실행 (`_executor.py`, `_tracker.py`)
 
