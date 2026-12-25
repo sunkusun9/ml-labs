@@ -5,10 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.12.0] - 2026-12-25
 
 `Project` covers the stretch between running Trials and training the chosen
 one: reading results, finding and filling gaps, promotion and status (#156).
+
+Alongside it, two rounds of fixes across the library (#158, #160). Several
+corrected results that were wrong without an error, so check **Changed** before
+upgrading.
 
 ### Added
 
