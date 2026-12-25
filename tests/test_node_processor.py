@@ -3,8 +3,14 @@ import numpy as np
 import pandas as pd
 from sklearn.preprocessing import StandardScaler, LabelEncoder, OneHotEncoder
 
-from mllabs._data_wrapper import PandasWrapper
-from mllabs._node_processor import TransformProcessor
+from mllabs._data_wrapper import PandasWrapper, wrap
+from mllabs._node_processor import PredictProcessor, TransformProcessor
+
+try:
+    import polars as pl
+    NATIVES = [pd.DataFrame, pl.DataFrame]
+except ImportError:
+    NATIVES = [pd.DataFrame]
 
 
 def make_wrapper(df_or_array, columns=None):
@@ -189,3 +195,55 @@ class TestPredictProcessorIntYName:
         X = NumpyWrapper(np.array([[0.0], [0.1], [5.0], [5.1]]))
         y = NumpyWrapper(np.array([0, 0, 1, 1]))
         assert self._fit_process(X, y).output_vars == ['km__0']
+
+
+class TestOutputShapes:
+    X = pd.DataFrame({'a': np.arange(12.)})
+
+    @pytest.mark.parametrize('native', NATIVES)
+    @pytest.mark.parametrize('n', [1, 3])
+    def test_xless_process(self, native, n):
+        from sklearn.preprocessing import LabelEncoder
+        p = TransformProcessor('n', LabelEncoder)
+        p.fit_process({'y': wrap(native({'t': ['a', 'b', 'a']}))})
+        out = p.process({'y': wrap(native({'t': ['a', 'b', 'a'][:n]}))}).data
+        assert out['t'].to_list() == [0, 1, 0][:n]
+
+    def test_fit_predict_scores_new_data(self):
+        from sklearn.cluster import KMeans
+        p = PredictProcessor('n', KMeans, method='fit_predict', params={'n_clusters': 2, 'random_state': 0})
+        fitted = p.fit_process({'X': wrap(self.X)}).data
+        pd.testing.assert_frame_equal(p.process({'X': wrap(self.X)}).data, fitted)
+
+    def test_unusable_method_is_refused_before_training(self):
+        from sklearn.cluster import DBSCAN
+        from sklearn.linear_model import LogisticRegression
+        with pytest.raises(ValueError, match='decision_function'):
+            PredictProcessor('n', LogisticRegression, method='decision_function')
+        with pytest.raises(ValueError, match='DBSCAN'):
+            PredictProcessor('n', DBSCAN, method='fit_predict')
+
+    @pytest.mark.parametrize('native', NATIVES)
+    def test_several_targets(self, native):
+        from sklearn.linear_model import LinearRegression
+        p = PredictProcessor('n', LinearRegression)
+        p.fit({'X': wrap(native({'a': np.arange(12.)})),
+               'y': wrap(native({'t': np.arange(12.), 'u': np.arange(12.) * 2}))})
+        out = p.process({'X': wrap(native({'a': np.arange(12.)}))})
+        assert list(out.get_columns()) == ['n__t', 'n__u'] == p.output_vars
+
+    def test_several_targets_predict_proba(self):
+        from sklearn.tree import DecisionTreeClassifier
+        p = PredictProcessor('n', DecisionTreeClassifier, method='predict_proba')
+        p.fit({'X': wrap(self.X), 'y': wrap(pd.DataFrame({'t': [0, 1] * 6, 'u': [0, 1, 2] * 4}))})
+        out = p.process({'X': wrap(self.X)}).data
+        assert list(out.columns) == ['n__t_0', 'n__t_1', 'n__u_0', 'n__u_1', 'n__u_2']
+        assert (out.sum(axis=1) == 2).all()
+
+    @pytest.mark.parametrize('native', NATIVES)
+    def test_the_input_keeps_its_column_names(self, native):
+        from sklearn.preprocessing import FunctionTransformer
+        data = native({'a': [1., 2.]})
+        out = TransformProcessor('n', FunctionTransformer).fit_process({'X': wrap(data)})
+        assert list(out.get_columns()) == ['n__a']
+        assert list(data.columns) == ['a']
