@@ -88,6 +88,37 @@ one: reading results, finding and filling gaps, promotion and status (#156).
 - Training Predictors with `n_jobs > 1` no longer overwrites the native output
   of the node workers; it goes to `predictor_{i}.log`, which
   `get_worker_logs()` returns as `'predictor_{i}'` (#158)
+- `exp()` runs a Trial once when its name is given twice, and takes a single
+  name as a string (#160)
+- `Trainer.train` and `Project.set_trials` refuse two different definitions
+  under one name in the same call. `train` stored the last definition next to
+  whichever model finished last; `set_trials` silently kept only the last one.
+  `set_trials` also accepts a generator, which used to register nothing
+  (#160)
+- `CatConverter` and `CatOOVFilter` with `columns=` set to some of the columns,
+  and `ExprProcessor` overwriting an existing column, work as Pipeline nodes
+  instead of failing on a column count mismatch (#160)
+- `CatConverter` converts numeric numpy columns to strings; they came back as
+  numbers (#160)
+- `PolarsLoader` reads a column that is integer in one file and float in
+  another as float instead of failing to parse it (#160)
+- `ImbLearnSampler` resamples `sample_weight` along with the rows when the
+  sampler only selects existing ones, and otherwise says why it cannot. The
+  weights used to keep their old length (#160)
+- `get_gpus()`/`get_idle_gpu()` no longer raise when `pynvml` is installed
+  without an NVIDIA driver or `CUDA_VISIBLE_DEVICES` holds UUIDs, and follow the
+  order of `CUDA_VISIBLE_DEVICES` when reading from `nvidia-smi`
+  (#160)
+- `NNClassifier`/`NNRegressor` accept missing values in string categories, as
+  documented (#160)
+- `random_state` of `NNClassifier`/`NNRegressor` also seeds weight
+  initialisation and dropout, so the same seed gives the same model. It sets
+  TensorFlow's global seed; the numpy and Python ones are restored after `fit`
+  (#160)
+- `best_epoch_` of the NN estimators is the best epoch found by early stopping,
+  not the last one run (#160)
+- A Trial whose metric is NaN on every fold no longer turns the scores of the
+  other Trials into object columns (#160)
 - README and docs examples run as written, and descriptions of the adapter
   interface, GPU settings and Collector registration match the code
 

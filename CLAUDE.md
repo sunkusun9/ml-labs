@@ -861,6 +861,7 @@ published라서 `versions` 테이블에 status 컬럼도 없다(행의 존재가
 - **ImbLearnSampler** (`_imblearn.py`): imblearn `fit_resample` 래퍼
   - `__init__(sampler)`: imblearn sampler 인스턴스 주입
   - `sample(fit_params)`: `fit_params['X']`/`['y']`로 `fit_resample` 호출 후 X, y 교체하여 반환
+  - `sample_weight`가 있으면 sampler의 `sample_indices_`로 같이 고른다. 행을 새로 만드는 sampler(SMOTE류)는 그 속성이 없고 새 행의 weight를 알 수 없으므로 `ValueError`
 - 사용법: node `params`에 `mllab_sampler` 키로 Sampler ref 지정 → `_node_processor`가 fit/fit_process 전에 `sample()` 호출; estimator에 전달 전 키 제거
 
 ## 보조 모듈
@@ -1032,6 +1033,9 @@ published라서 `versions` 테이블에 status 컬럼도 없다(행의 존재가
   - `fit(X, y, eval_set=None, callbacks=None, sample_weight=None, eval_sample_weight=None)`: constructor callbacks + fit callbacks + early stopping 순서로 합산
     - **`eval_sample_weight`**: `eval_set`의 (유일한) validation 쪽 weight — `_make_tf_dataset`이 `sample_weight`가 있으면 `(inputs, target, weight)` 3-tuple `tf.data.Dataset`을 만들고, Keras `Model.fit`은 `validation_data`로 받은 데이터셋이 3-tuple이면 val_loss/val_metrics에 그대로 적용한다. LightGBM/XGBoost의 `eval_sample_weight`/`sample_weight_eval_set`처럼 위치 리스트가 아니라 **배열 하나**인 이유는 NN의 `eval_set`이 애초에 항목 하나뿐이라서(그 셋엔 있는 `'both'`처럼 train을 두 번째 eval_set으로 넣는 개념 자체가 없음)
     - **`validation_fraction>0`(명시적 `eval_set` 없이 자동 분할)일 때도 같은 문제가 있었다** — `_split_val`이 `sample_weight`를 `train_idx`로만 슬라이스하고 `val_idx` 쪽은 버렸다. 이제 `sw_val`도 같이 잘라 `val_ds`에 넣는다. 이건 어댑터의 `valid_data`와 무관한, `NNEstimator` 자체의 train-pool 자동 분할 기능이라 별개 경로다
+  - `random_state`: 검증 분할·셔플에 더해 weight 초기화·dropout까지 고정(`_seeded`). `set_random_seed`가 전역이라 numpy/python 상태는 fit 뒤에 되돌리지만 TF 전역 seed는 남는다
+  - `best_epoch_`: early stopping이 찾은 epoch(쓰지 않았으면 마지막 epoch)
+  - 문자열 범주의 결측은 `[UNK]`로 바꿔 넣어 `StringLookup`의 OOV 자리로 간다
   - `evals_result_`: `{'train': {metric: [...]}, 'valid': {metric: [...]}}` (history 저장)
   - Pickle: `__getstate__`/`__setstate__` — weights만 저장, `col_info_` 기반 architecture 재빌드
 - 컴포넌트: `SimpleConcatHead`, `FTTransformerHead`, `DenseHidden`, `LogitOutput`, `BinaryLogitOutput`, `RegressionOutput`
