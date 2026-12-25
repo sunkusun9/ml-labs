@@ -870,6 +870,7 @@ published라서 `versions` 테이블에 status 컬럼도 없다(행의 존재가
 
 ## 보조 모듈
 - **_data_wrapper.py**: DataWrapper (wrap/unwrap/squeeze/mean/mode/simple) — pandas/polars/cudf/numpy 통합
+  - **cuDF는 일부만 지원한다** — 래퍼와 XGBoost는 되지만, cuDF가 numpy로의 자동 변환을 막아서 scikit-learn/LightGBM/CatBoost, scikit-learn metric을 쓰는 `MetricCollector`, 내장 processor(`detect_kind`가 거부)는 실패한다
   - **`wrap()`은 멱등** — 이미 `DataWrapper`면 그대로 반환. `unwrap()`이 native에 대해 멱등인 것과 대칭이고, 덕분에 `Experimenter`/`Trainer`가 native든 wrapped든 받을 수 있음
   - `PolarsWrapper.get_columns()`: `pl.DataFrame`이면 `.columns`, `pl.Series`이면 `.name` 반환
   - `select_by_dtype(kind)`: `'category'|'numeric'|'int'|'float'|'str'|'bool'`에 해당하는 컬럼명(numpy는 정수 offset) 리스트 반환 — `col.py`의 `@numeric` 등 dtype selector가 쓰는 primitive

@@ -31,7 +31,7 @@ pip install ml-labs[all]         # All optional dependencies
 - **Collectors**: Extensible collection — metrics, stacking outputs, model attributes, SHAP values, raw outputs — with a per-fold history of what each one did
 - **Analysis**: Leaderboards and fold aggregation over what the Collectors kept
 - **Adapters**: Unified interface for scikit-learn, XGBoost, LightGBM, CatBoost and Keras
-- **Data Flexibility**: pandas, polars, cuDF and NumPy arrays
+- **Data Flexibility**: pandas, polars and NumPy arrays; cuDF only in part — it works with XGBoost, but not with scikit-learn, LightGBM, CatBoost, scikit-learn metrics or the built-in processors
 
 ## Architecture Overview
 

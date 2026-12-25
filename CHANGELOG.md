@@ -154,6 +154,9 @@ one: reading results, finding and filling gaps, promotion and status (#156).
   columns (#160)
 - README and docs examples run as written, and descriptions of the adapter
   interface, GPU settings and Collector registration match the code
+- The README says that cuDF is supported only in part: it works with XGBoost,
+  but not with scikit-learn, LightGBM, CatBoost, scikit-learn metrics or the
+  built-in processors (#160)
 
 ### Performance
 
