@@ -32,6 +32,7 @@ import json
 import sqlite3
 from pathlib import Path
 
+from ._common import open_db
 from ._predictor import Predictor
 
 #: Registered, with at least one split still to train.
@@ -75,7 +76,7 @@ class PredictorStore:
     def __init__(self, path, name='__predictors'):
         self.db_path = Path(path) / f'{name}.db'
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with open_db(self.db_path) as conn:
             conn.executescript(_SCHEMA_SQL)
 
     def register(self, predictor):
@@ -88,7 +89,7 @@ class PredictorStore:
         handed, and on the restamp that follows adopting a version. Status
         changes only through :meth:`set_status`, where something decided it.
         """
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with open_db(self.db_path) as conn:
             conn.execute(
                 "INSERT INTO predictors "
                 "(name, desc, processor, method, adapter, params, edges, tag, "
@@ -121,12 +122,12 @@ class PredictorStore:
         :meth:`list_predictors` is always the current selection rather than
         everything a Trainer ever trained. Insertion order is preserved.
         """
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with open_db(self.db_path) as conn:
             conn.execute("DELETE FROM predictors")
         self.register_all(predictors)
 
     def remove(self, name):
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with open_db(self.db_path) as conn:
             conn.execute("DELETE FROM predictors WHERE name = ?", (name,))
 
     def has(self, predictor):
@@ -148,13 +149,13 @@ class PredictorStore:
 
     def set_status(self, name, status):
         """Move *name* to *status*. No-op if the name is not stored."""
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with open_db(self.db_path) as conn:
             conn.execute("UPDATE predictors SET status = ? WHERE name = ?",
                          (status, name))
 
     def get_status(self, name):
         """Stored status for *name*, or ``None`` if it is not registered."""
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with open_db(self.db_path) as conn:
             row = conn.execute(
                 "SELECT status FROM predictors WHERE name = ?", (name,)
             ).fetchone()
@@ -166,7 +167,7 @@ class PredictorStore:
         One query, so a caller deciding across the whole registry — which to
         build Jobs for, which to restamp — does not ask per name.
         """
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with open_db(self.db_path) as conn:
             rows = conn.execute(
                 "SELECT name, status FROM predictors ORDER BY rowid").fetchall()
         return {name: status for name, status in rows}
@@ -178,7 +179,7 @@ class PredictorStore:
 
     def get_by_name(self, name):
         """Stored :class:`~mllabs.Predictor` for *name*, or ``None``."""
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with open_db(self.db_path) as conn:
             conn.row_factory = sqlite3.Row
             row = conn.execute(
                 "SELECT * FROM predictors WHERE name = ?", (name,)
@@ -192,7 +193,7 @@ class PredictorStore:
         is what :meth:`Trainer.load` hands straight back to
         :meth:`Trainer.set_predictors`.
         """
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with open_db(self.db_path) as conn:
             conn.row_factory = sqlite3.Row
             rows = conn.execute("SELECT * FROM predictors ORDER BY rowid").fetchall()
         return [self._row_to_predictor(r) for r in rows]

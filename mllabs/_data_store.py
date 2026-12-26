@@ -4,7 +4,7 @@ import sqlite3
 import weakref
 from pathlib import Path
 
-from ._common import utc_now
+from ._common import open_db, utc_now
 from ._data_wrapper import wrap
 
 _NAME_RE = re.compile(r'^[a-z][a-z0-9_]*$')
@@ -67,7 +67,7 @@ class DataStore:
         self.path.mkdir(parents=True, exist_ok=True)
         self.db_path = self.path / 'data.db'
         self._loaded = weakref.WeakValueDictionary()
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with open_db(self.db_path) as conn:
             conn.executescript(_SCHEMA_SQL)
 
     def _file(self, name, version):
@@ -122,7 +122,7 @@ class DataStore:
         dtypes = new.get_dtypes()
         rows = [(name, version, str(c), pos, dtypes[c], since.get(str(c), version))
                 for pos, c in enumerate(new._column_list())]
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with open_db(self.db_path) as conn:
             conn.execute(
                 "INSERT INTO versions (name, version, created_at, note, n_rows, rows_since) "
                 "VALUES (?, ?, ?, ?, ?, ?)",
@@ -191,14 +191,14 @@ class DataStore:
 
     def latest(self, name):
         """The latest version number of *name*, or ``None`` if there is none."""
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with open_db(self.db_path) as conn:
             row = conn.execute(
                 "SELECT MAX(version) FROM versions WHERE name = ?", (name,)
             ).fetchone()
         return row[0]
 
     def _rows_since(self, name, version):
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with open_db(self.db_path) as conn:
             row = conn.execute(
                 "SELECT rows_since FROM versions WHERE name = ? AND version = ?",
                 (name, version),
@@ -209,7 +209,7 @@ class DataStore:
 
     def names(self):
         """Every dataset name, sorted. ``name in store`` asks about one."""
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with open_db(self.db_path) as conn:
             rows = conn.execute(
                 "SELECT DISTINCT name FROM versions ORDER BY name"
             ).fetchall()
@@ -226,7 +226,7 @@ class DataStore:
             ``note``, ``n_rows`` and ``rows_since`` (the version its row
             identity dates from). Empty for an unknown name.
         """
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with open_db(self.db_path) as conn:
             conn.row_factory = sqlite3.Row
             rows = conn.execute(
                 "SELECT version, created_at, note, n_rows, rows_since FROM versions "
@@ -254,7 +254,7 @@ class DataStore:
         """
         if version is None:
             version = self.latest(name)
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with open_db(self.db_path) as conn:
             conn.row_factory = sqlite3.Row
             rows = conn.execute(
                 "SELECT col, dtype, since FROM columns "
@@ -327,7 +327,7 @@ class DataStore:
                 f"Version {version} is the latest of {name!r}; the next set() "
                 f"compares against it"
             )
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with open_db(self.db_path) as conn:
             conn.execute("DELETE FROM versions WHERE name = ? AND version = ?", (name, version))
             conn.execute("DELETE FROM columns WHERE name = ? AND version = ?", (name, version))
         self._loaded.pop((name, version), None)

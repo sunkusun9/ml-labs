@@ -5,7 +5,7 @@ import sqlite3
 import pickle as pkl
 from pathlib import Path
 
-from ._common import utc_now
+from ._common import open_db, utc_now
 
 _SCHEMA_SQL = """
     CREATE TABLE IF NOT EXISTS node_hist (
@@ -136,7 +136,7 @@ class NodeStore(ArtifactStore):
         self.path = Path(path)
         self.db_path = self.path / '__node_hist.db'
         self.path.mkdir(parents=True, exist_ok=True)
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with open_db(self.db_path) as conn:
             conn.executescript(_SCHEMA_SQL)
 
     def node_path(self, node_name, outer_idx, inner_idx):
@@ -243,7 +243,7 @@ class NodeStore(ArtifactStore):
                 ``train_shape``, ``warnings``, and, on failure, ``error``.
                 JSON-encoded.
         """
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with open_db(self.db_path) as conn:
             conn.execute(
                 "INSERT OR REPLACE INTO node_hist "
                 "(node_name, outer_idx, inner_idx, pipeline_version, data_version, status, "
@@ -273,7 +273,7 @@ class NodeStore(ArtifactStore):
         if where:
             sql += " WHERE " + " AND ".join(where)
         sql += " ORDER BY node_name, outer_idx, inner_idx"
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with open_db(self.db_path) as conn:
             conn.row_factory = sqlite3.Row
             rows = conn.execute(sql, params).fetchall()
         result = []
@@ -316,7 +316,7 @@ class NodeStore(ArtifactStore):
         sql = "DELETE FROM node_hist"
         if where:
             sql += " WHERE " + " AND ".join(where)
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with open_db(self.db_path) as conn:
             conn.execute(sql, params)
 
     def __repr__(self):

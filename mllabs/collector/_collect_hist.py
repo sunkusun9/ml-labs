@@ -2,7 +2,7 @@ import json
 import sqlite3
 from pathlib import Path
 
-from .._common import utc_now
+from .._common import open_db, utc_now
 
 _SCHEMA_SQL = """
     CREATE TABLE IF NOT EXISTS collect_hist (
@@ -42,7 +42,7 @@ class CollectHist:
     def __init__(self, path, name='collect_hist'):
         self.db_path = Path(path) / f'{name}.db'
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with open_db(self.db_path) as conn:
             conn.executescript(_SCHEMA_SQL)
 
     @staticmethod
@@ -58,7 +58,7 @@ class CollectHist:
                               outer_idx=outer_idx, inner_idx=inner_idx, **fields)])
 
     def record_all(self, rows):
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with open_db(self.db_path) as conn:
             conn.executemany(
                 "INSERT OR REPLACE INTO collect_hist "
                 "(collector_name, node_name, outer_idx, inner_idx, "
@@ -82,7 +82,7 @@ class CollectHist:
         if where:
             sql += " WHERE " + " AND ".join(where)
         sql += " ORDER BY collector_name, node_name, outer_idx, inner_idx"
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with open_db(self.db_path) as conn:
             conn.row_factory = sqlite3.Row
             rows = conn.execute(sql, params).fetchall()
         result = []
@@ -118,7 +118,7 @@ class CollectHist:
         sql = "DELETE FROM collect_hist"
         if where:
             sql += " WHERE " + " AND ".join(where)
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with open_db(self.db_path) as conn:
             conn.execute(sql, params)
 
     def __repr__(self):

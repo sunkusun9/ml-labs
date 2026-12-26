@@ -1,3 +1,4 @@
+import pickle as pkl
 from pathlib import Path
 
 from sklearn.model_selection import ShuffleSplit
@@ -10,6 +11,7 @@ from ._describer import desc_spec
 from ._logger import resolve_logger
 from .collector import Collectors
 from ._os_log import OsLogMixin
+from ._lock import OperationLock, OperationMixin, operation
 from ._common import (resolve_common_status, require_built_pipeline,
                       require_published_pipeline, error_payload)
 from ._pipeline import Pipeline, data_edges_stale, split_inputs_changed
@@ -51,7 +53,7 @@ class OuterFold:
 
 
 
-class Experimenter(OsLogMixin):
+class Experimenter(OperationMixin, OsLogMixin):
     """Executes and manages a Pipeline experiment on a single dataset.
 
     Splits data using *sp* (outer) and optionally *sp_v* (inner), then runs
@@ -122,6 +124,17 @@ class Experimenter(OsLogMixin):
             splitter_params=None, title=None,
             cache=None, trial_store=None
         ):
+        self._set_up(path, name, datastore, data, data_version, sp, sp_v,
+                     splitter_params, title, cache, trial_store)
+        self.outer_folds = self._make_outer_folds(self._compute_splits())
+        self.pipeline = Pipeline.empty()
+        with self._lock.hold('create', f"Experimenter {name!r}"):
+            self._save()
+            self._splitters_blob = self._store.splitters_blob()
+            self._mark_changed()
+
+    def _set_up(self, path, name, datastore, data, data_version, sp, sp_v,
+                splitter_params, title, cache, trial_store):
         self.name = name
         self.trial_store = trial_store
         self.datastore = datastore
@@ -131,6 +144,7 @@ class Experimenter(OsLogMixin):
         self.path = Path(path)
         self.path.mkdir(parents=True, exist_ok=True)
         self._store = ExperimenterStore(self.path)
+        self._lock = OperationLock(self.path)
         self.title = title
         self.sp = sp
         self.sp_v = sp_v
@@ -138,42 +152,15 @@ class Experimenter(OsLogMixin):
 
         self.cache = cache
         self.node_store = NodeStore(self.path / '__folds')
-        self.collectors = Collectors(self.path / 'collectors', datastore=datastore)
+        self.collectors = Collectors(self.path / 'collectors', datastore=datastore,
+                                     operation=self._operation)
 
-        self.outer_folds = self._make_outer_folds(self._compute_splits())
-        self.pipeline = Pipeline.empty()
-        self._save()
-        self._created_at = self._store.fetch()['created_at']
-
-    def refresh(self, logger=None):
-        meta = self._store.fetch() if ExperimenterStore.stored_at(self.path) else None
-        if meta is None:
-            raise RuntimeError(f"Experimenter {self.name!r} no longer exists at {self.path}")
-        changed = []
-        recreated = meta['created_at'] != self._created_at
-        if recreated or meta['data_version'] != self.data_version:
-            collectors = self.collectors
-            self.__dict__.update(Experimenter.load_experimenter(
-                self.path, self.datastore, cache=self.cache, trial_store=self.trial_store,
-            ).__dict__)
-            if recreated:
-                changed.append('recreated')
-            else:
-                changed.append(f'data v{self.data_version}')
-                self.collectors = collectors
-                for collector in collectors:
-                    collector._experimenter = None
-        elif meta['pipeline_version'] != self.pipeline_version:
-            pipeline = self._store.load_pipeline()
-            if pipeline is not None and pipeline.version != self.pipeline_version:
-                self.pipeline = pipeline
-                self.outer_folds = self._make_outer_folds(self._current_splits())
-                changed.append(f'pipeline v{pipeline.version}')
-        changed += [f'collector {name!r}' for name in self.collectors.refresh()]
-        if changed:
-            resolve_logger(logger).info(
-                f"Experimenter {self.name!r} was changed elsewhere, reloaded: {', '.join(changed)}")
-        return changed
+    def _reopen(self):
+        fresh = vars(self._open(self.path, self.datastore, self.cache, self.trial_store,
+                                held=self))
+        self.collectors.collectors = fresh.pop('collectors').collectors
+        del fresh['_lock']
+        self.__dict__.update(fresh)
 
     def _compute_splits(self):
         split_params = {}
@@ -251,29 +238,32 @@ class Experimenter(OsLogMixin):
             KeyError: If *path* holds no saved Experimenter, or *datastore*
                 no longer holds its pinned dataset version.
         """
+        return Experimenter._open(path, datastore, cache, trial_store)
+
+    @staticmethod
+    def _open(path, datastore, cache, trial_store, held=None):
         path = Path(path)
-        if not ExperimenterStore.stored_at(path):
-            raise KeyError(f"No experimenter saved at {path}")
-        store = ExperimenterStore(path)
-        meta = store.fetch()
-        if meta is None:
+        store = ExperimenterStore(path) if ExperimenterStore.stored_at(path) else None
+        meta = store.fetch() if store is not None else None
+        blob = store.splitters_blob() if store is not None else None
+        if meta is None or blob is None:
             raise KeyError(f"No experimenter saved at {path}")
 
-        splitters = store.load_splitters() or {}
-        # 'sp' has a non-None default; passing the stored None through would
-        # break the split rather than fall back to it.
-        split_kwargs = {k: v for k, v in splitters.items() if v is not None}
-        exp = Experimenter(
-            path, meta['name'], datastore, meta['data_name'],
-            data_version=meta['data_version'], title=meta.get('title'),
-            cache=cache, trial_store=trial_store,
-            **split_kwargs,
-        )
-        pipeline = store.load_pipeline()
-        if pipeline is not None:
-            exp._adopt(pipeline)
+        exp = object.__new__(Experimenter)
+        exp._change_id = meta['change_id']
+        exp._splitters_blob = blob
+        exp._set_up(path, meta['name'], datastore, meta['data_name'], meta['data_version'],
+                    title=meta['title'], cache=cache, trial_store=trial_store,
+                    **pkl.loads(blob))
+        same_splits = held is not None and (
+            (held.data_name, held.data_version, held._splitters_blob)
+            == (exp.data_name, exp.data_version, blob))
+        exp.outer_folds = exp._make_outer_folds(
+            held._current_splits() if same_splits else exp._compute_splits())
+        exp.pipeline = store.load_pipeline() or Pipeline.empty()
         return exp
 
+    @operation
     def set_pipeline(self, pipeline):
         """Adopt an already-loaded Pipeline. It must be a published version.
 
@@ -318,10 +308,6 @@ class Experimenter(OsLogMixin):
         """
         require_built_pipeline(pipeline)
         require_published_pipeline(pipeline)
-        self.refresh()
-        return self._adopt(pipeline)
-
-    def _adopt(self, pipeline):
         stale = self.stale_nodes(pipeline)
         if stale:
             self.reset_nodes(stale)
@@ -416,6 +402,7 @@ class Experimenter(OsLogMixin):
                     trials.append(name)
         return {'splits': splits, 'nodes': sorted(nodes), 'trials': trials}
 
+    @operation
     def rebind_data(self, version=None):
         """Move this Experimenter to another version of its dataset.
 
@@ -436,7 +423,6 @@ class Experimenter(OsLogMixin):
             ValueError: The new data does not fit the adopted Pipeline's
                 DataSource.
         """
-        self.refresh()
         version = self.datastore.resolve_version(self.data_name, version)
         plan = self.data_stale(version)
         if version == self.data_version:
@@ -502,6 +488,7 @@ class Experimenter(OsLogMixin):
             if (status := store.status(node_name)) is not None
         )
 
+    @operation
     def reset_nodes(self, nodes):
         """Reset Pipeline nodes, and every node downstream of them, to ``init``.
 
@@ -522,7 +509,6 @@ class Experimenter(OsLogMixin):
             list[str]: Every node reset, in topological order where the
             adopted Pipeline knows it.
         """
-        self.refresh()
         affected = set(nodes)
         for name in nodes:
             affected |= self.pipeline.descendants(name)
@@ -537,6 +523,7 @@ class Experimenter(OsLogMixin):
             self.cache.clear_nodes(reset)
         return reset
 
+    @operation
     def remove_trial_result(self, name):
         """Drop what this Experimenter has of Trial *name* — its results and its history.
 
@@ -692,6 +679,7 @@ class Experimenter(OsLogMixin):
             if r['status'] == 'error' and (node_set is None or r['node_name'] in node_set)
         ]
 
+    @operation
     def build(self, nodes=None, rebuild=False, n_jobs=1, gpu_id_list=None, logger=None):
         """Build Pipeline nodes.
 
@@ -710,7 +698,6 @@ class Experimenter(OsLogMixin):
         from ._executor import _execute_single, _execute_multi
         from ._tracker import LoggerExecuteTracker, NodeInfoTracker
         logger = resolve_logger(logger)
-        self.refresh(logger)
         pipeline = self.pipeline
         pipeline.check_data_compatibility(self.data)
         node_names = set(pipeline.get_node_names(nodes))
@@ -778,6 +765,7 @@ class Experimenter(OsLogMixin):
                     jobs.append(Job(name, spec, outer_idx, inner_idx, flow, need_gpu=need_gpu))
         return jobs
 
+    @operation
     def exp(self, trials, collectors=None, n_jobs=1, gpu_id_list=None, logger=None):
         """Run *trials* against the node graph and invoke matching Collectors.
 
@@ -814,7 +802,6 @@ class Experimenter(OsLogMixin):
         """
         from ._tracker import TrialHistTracker
         logger = resolve_logger(logger)
-        self.refresh(logger)
         pipeline = self.pipeline
         pipeline.check_data_compatibility(self.data)
         trial_store = self._require_trial_store()
@@ -851,11 +838,11 @@ class Experimenter(OsLogMixin):
             for name, outer_idx in outers:
                 c.abort_node(name, outer_idx)
 
+    @operation
     def recollect(self, collectors=None, trials=None, n_jobs=1, gpu_id_list=None,
                   logger=None):
         from ._tracker import RecollectTracker
         logger = resolve_logger(logger)
-        self.refresh(logger)
         self.pipeline.check_data_compatibility(self.data)
         trial_store = self._require_trial_store()
         targets = {c.name: c for c in self._collectors_named(collectors)}

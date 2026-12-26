@@ -6,4 +6,4 @@ class ProjectAnalysis:
         self._project = project
 
     def metric(self, experimenter, collector):
-        return MetricAnalyzer(self._project.experimenters[experimenter], collector)
+        return MetricAnalyzer(self._project._current_experimenter(experimenter), collector)

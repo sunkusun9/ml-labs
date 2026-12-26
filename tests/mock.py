@@ -6,6 +6,7 @@ need a real importable module path. Centralized here instead of duplicated
 per test file.
 """
 import numpy as np
+from sklearn.preprocessing import StandardScaler
 from mllabs.collector._base import Collector
 
 
@@ -244,3 +245,13 @@ class CountingPassThrough:
     def transform(self, X):
         type(self).calls += 1
         return X
+
+
+class HookScaler(StandardScaler):
+    """StandardScaler that calls ``hook`` before fitting, to act mid-run."""
+    hook = None
+
+    def fit(self, X, y=None, sample_weight=None):
+        if type(self).hook is not None:
+            type(self).hook()
+        return super().fit(X, y, sample_weight)

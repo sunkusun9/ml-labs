@@ -56,7 +56,7 @@ def test_nothing_reloads_when_nothing_changed(pair):
     a, b = pair
     e, t = b.experimenters['cv'], b.trainers['final']
     folds = e.outer_folds, t.train_folds
-    assert e.refresh() == [] and t.refresh() == []
+    e.build(), t.train()
     assert b.experimenters['cv'] is e and e.outer_folds is folds[0]
     assert b.trainers['final'] is t and t.train_folds is folds[1]
 
@@ -85,7 +85,7 @@ def test_adopted_pipeline(pair, capsys):
 def test_data_version(pair, data):
     a, b = pair
     e, t = b.experimenters['cv'], b.trainers['final']
-    collector = _acc(b)
+    _acc(b)
     a.set_trial(Trial('dt', TREE, EDGES))
     a.datasets.set('train', data.assign(f1=data['f1'] * 2))
     a.update_data(trainers=True)
@@ -94,7 +94,7 @@ def test_data_version(pair, data):
     assert e.data_version == 2
     assert {r['data_version'] for r in b.trials.get_hist(trial_name='dt')} == {2}
     assert e.data.data['f1'].equals(data['f1'] * 2)
-    assert e.collectors.get_collector('acc') is collector
+    assert e.collectors.names() == ['acc']
     t.reset_nodes(['std'])
     assert t.data_version == 2
 
@@ -105,11 +105,10 @@ def test_collectors(pair):
     registry = e.collectors
     _acc(a), _acc(a, 'other')
     assert b.get_collector('cv', 'acc') is not None and e.collectors is registry
-    kept, replaced = registry.get_collector('other'), registry.get_collector('acc')
+    e.build()
+    assert e.collectors is registry and sorted(registry.names()) == ['acc', 'other']
     _acc(a, include_train=True)
-    b.experimenters
-    assert registry.get_collector('other') is kept
-    assert registry.get_collector('acc') is not replaced
+    e.build()
     assert registry.get_collector('acc').include_train is True
 
     a.set_trial(Trial('dt', TREE, EDGES))
@@ -144,6 +143,7 @@ def test_recreated_under_the_same_name(pair):
     e, t = b.experimenters['cv'], b.trainers['final']
     a.set_experimenter('cv', 'train', sp=ShuffleSplit(3, random_state=1), exist='replace')
     a.set_trainer('final', 'train', splitter=ShuffleSplit(2, random_state=1), exist='replace')
+    e.build(), t.train()
     assert b.experimenters['cv'] is e and b.trainers['final'] is t
     assert _splits(e) == _splits(a.experimenters['cv']) and e.get_n_splits() == 3
     assert t.get_n_splits() == 2
