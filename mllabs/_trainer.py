@@ -116,6 +116,26 @@ class Trainer(OsLogMixin):
         split_indices = self._make_splits()
         self.train_folds = self._make_train_folds(split_indices)
         self.save()
+        self._created_at = self._store.fetch()['created_at']
+
+    def refresh(self, logger=None):
+        meta = self._store.fetch() if TrainerStore.stored_at(self.path) else None
+        if meta is None:
+            raise RuntimeError(f"Trainer {self.name!r} no longer exists at {self.path}")
+        changed = []
+        if meta['created_at'] != self._created_at:
+            changed.append('recreated')
+        else:
+            if meta['data_version'] != self.data_version:
+                changed.append(f"data v{meta['data_version']}")
+            if meta['pipeline_version'] != self.pipeline_version:
+                changed.append(f"pipeline v{meta['pipeline_version']}")
+        if changed:
+            self.__dict__.update(
+                Trainer.load_trainer(self.path, self.datastore, cache=self.cache).__dict__)
+            resolve_logger(logger).info(
+                f"Trainer {self.name!r} was changed elsewhere, reloaded: {', '.join(changed)}")
+        return changed
 
     @staticmethod
     def load_trainer(path, datastore, cache=None):
@@ -160,6 +180,7 @@ class Trainer(OsLogMixin):
         trainer.splitter_params = splits.get('splitter_params') or {}
         trainer.cache = cache
         trainer._store = store
+        trainer._created_at = meta['created_at']
         trainer.node_store = NodeStore(path)
         trainer.predictor_path = path / '__predictors'
         trainer.predictor_store = NodeStore(trainer.predictor_path)
@@ -169,7 +190,7 @@ class Trainer(OsLogMixin):
 
         pipeline = store.load_pipeline()
         if pipeline is not None:
-            trainer.set_pipeline(pipeline)
+            trainer._adopt(pipeline)
         return trainer
 
     @property
@@ -261,6 +282,10 @@ class Trainer(OsLogMixin):
         """
         require_built_pipeline(pipeline)
         require_published_pipeline(pipeline)
+        self.refresh()
+        return self._adopt(pipeline)
+
+    def _adopt(self, pipeline):
         pipeline.check_data_compatibility(self.data)
         # See Experimenter.set_pipeline: the empty Pipeline means nothing has
         # been adopted, so there is nothing to invalidate against.
@@ -569,6 +594,7 @@ class Trainer(OsLogMixin):
         A Predictor already retired stays that way — a rebuild request is not
         a resurrection.
         """
+        self.refresh()
         affected, predictor_names = self._reach_of(nodes)
         self._drop_artifacts(affected, predictor_names)
         for name in affected & predictor_names:
@@ -646,6 +672,7 @@ class Trainer(OsLogMixin):
             ValueError: The new data does not fit the adopted Pipeline's
                 DataSource.
         """
+        self.refresh()
         version = self.datastore.resolve_version(self.data_name, version)
         plan = self.data_stale(version)
         if version == self.data_version:
@@ -822,6 +849,7 @@ class Trainer(OsLogMixin):
         from ._tracker import LoggerExecuteTracker, NodeInfoTracker
 
         logger = resolve_logger(logger)
+        self.refresh(logger)
         pipeline = self.pipeline
         pipeline.check_data_compatibility(self.data)
 

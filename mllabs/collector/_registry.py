@@ -49,12 +49,25 @@ class Collectors:
         self.path = Path(path) if path is not None else None
         self._store = CollectorStore(self.path) if self.path is not None else None
         self.datastore = datastore
-        self.collectors = (
-            {e.name: self._build(e, self._store.get_params(e.name))
-             for e in self._store.list_entities()}
-            if self._store is not None else {}
-        )
+        self.collectors = {}
+        self._definitions = {}
+        self.refresh()
         self.hist = CollectHist(self.path) if self.path is not None else None
+
+    def refresh(self):
+        if self._store is None:
+            return []
+        stored = {e.name: (e, self._store.get_params(e.name))
+                  for e in self._store.list_entities()}
+        changed = sorted(n for n in stored.keys() | self._definitions.keys()
+                         if stored.get(n) != self._definitions.get(n))
+        if changed:
+            self.collectors = {
+                n: self._build(*d) if n in changed else self.collectors[n]
+                for n, d in stored.items()
+            }
+            self._definitions = stored
+        return changed
 
     @staticmethod
     def stored_data_bindings(path):
@@ -146,6 +159,7 @@ class Collectors:
         _validate_collector(collector, where)
         _validate_connector(connector, where)
         _validate_params(params, where)
+        self.refresh()
         if name in self.collectors:
             if exist == 'skip':
                 return self.collectors[name]
@@ -169,6 +183,7 @@ class Collectors:
         self.collectors[name] = obj
         if self._store is not None:
             self._store.register(entity, params)
+            self._definitions[name] = (self._store.get_entity(name), self._store.get_params(name))
         return obj
 
     def get_collector(self, name):
@@ -177,7 +192,9 @@ class Collectors:
     def remove_collector(self, name):
         """Drop *name* — its definition, its ``hist`` rows and its ``path``
         directory, which is the Collector's own storage."""
+        self.refresh()
         obj = self.collectors.pop(name, None)
+        self._definitions.pop(name, None)
         if self._store is not None:
             self._store.remove(name)
         if self.hist is not None:

@@ -300,7 +300,7 @@ display(Markdown(p.desc_node('scale')))  # one node and its neighbours
 
 ## Editing an existing pipeline
 
-The builder is backed by SQLite and reloads itself, so `project.pipeline` in a fresh session returns what you last defined. Asking twice gives the same object rather than a second builder over the same database, which would let two in-memory copies drift apart. `sync()` re-reads the database and reports what changed, including nodes whose *inherited* values moved because their group did.
+The builder is backed by SQLite and keeps no definitions of its own: every call reads the database, and every edit writes to it. `project.pipeline` in a fresh session returns what you last defined, and a node added from another process is there the next time you look or build. What `p.nodes` and `p.grps` return is the state at that moment, so read them again after an edit.
 
 ```python
 p.rename_grp('pre', 'preprocess')

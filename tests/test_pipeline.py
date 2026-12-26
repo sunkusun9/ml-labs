@@ -1333,143 +1333,77 @@ class TestPipelineSQLite:
         assert p2.nodes['n1'].grp == 'child'
 
 
-class TestPipelineSync:
-    def _make(self, tmp_path):
-        from sklearn.preprocessing import StandardScaler
-        p = PipelineBuilder(path=tmp_path, name='test')
-        p.set_grp('g1', processor='sklearn.preprocessing.StandardScaler', method='transform',
-                  edges={'X': '{x1}'})
-        p.set_node('n1', grp='g1')
-        return p
+class TestTwoBuildersOverOneDb:
+    SCALER = 'sklearn.preprocessing.StandardScaler'
 
-    def test_sync_no_db_raises(self):
-        p = PipelineBuilder()
-        with pytest.raises(ValueError):
-            p.sync()
+    @pytest.fixture
+    def pair(self, tmp_path):
+        a = PipelineBuilder(path=tmp_path, name='test')
+        b = PipelineBuilder(path=tmp_path, name='test')
+        a.set_grp('g1', processor=self.SCALER, method='transform', edges={'X': '{x1}'})
+        a.set_node('n1', grp='g1')
+        return a, b
 
-    def test_sync_no_change(self, tmp_path):
-        p = self._make(tmp_path)
-        result = p.sync()
-        assert result['datasource'] == 'skip'
-        assert result['grps'] == {'added': [], 'removed': [], 'updated': []}
-        assert result['nodes'] == {'added': [], 'removed': [], 'updated': []}
+    def test_same_identity(self, pair):
+        assert pair[0].pipeline_id == pair[1].pipeline_id
 
-    def test_sync_datasource_updated(self, tmp_path):
-        from sklearn.preprocessing import StandardScaler
-        p = self._make(tmp_path)
-        schema = {'f1': 'numerical', 'target': 'binary'}
-        # B changes datasource
-        p2 = PipelineBuilder(path=tmp_path, name='test')
-        p2.set_datasource(schema, targets=['target'])
-        # A syncs
-        result = p.sync()
-        assert result['datasource'] == 'updated'
-        assert p.datasource.schema == schema
-        assert p.datasource.targets == ['target']
+    def test_datasource(self, pair):
+        a, b = pair
+        b.set_datasource({'f1': 'numerical', 'target': 'binary'}, targets=['target'])
+        assert a.datasource.targets == ['target']
 
-    def test_sync_grp_added(self, tmp_path):
-        from sklearn.preprocessing import StandardScaler
-        p = self._make(tmp_path)
-        # B adds a new group
-        p2 = PipelineBuilder(path=tmp_path, name='test')
-        p2.set_grp('g2', processor='sklearn.preprocessing.StandardScaler', method='transform',
-                   edges={'X': 'n1:(*)'})
-        # A syncs
-        result = p.sync()
-        assert 'g2' in result['grps']['added']
-        assert 'g2' in p.grps
-        assert p.grps['g2'].processor == 'sklearn.preprocessing.StandardScaler'
+    def test_added_definitions_and_what_derives_from_them(self, pair):
+        a, b = pair
+        b.set_grp('child', parent='g1')
+        b.set_grp('g2', processor=self.SCALER, method='transform', edges={'X': 'n1:(*)'})
+        b.set_node('n2', grp='g2')
+        assert a.grps['g1'].children == ['child']
+        assert a.grps['g2'].nodes == ['n2']
+        assert a.nodes['n1'].output_edges == ['n2']
+        with pytest.raises(ValueError, match='dependent'):
+            a.remove_node('n1')
 
-    def test_sync_grp_removed(self, tmp_path):
-        from sklearn.preprocessing import StandardScaler
-        p = self._make(tmp_path)
-        # B removes the group
-        p2 = PipelineBuilder(path=tmp_path, name='test')
-        p2.remove_node('n1')
-        p2.remove_grp('g1')
-        # A syncs
-        result = p.sync()
-        assert 'g1' in result['grps']['removed']
-        assert 'g1' not in p.grps
+    def test_group_change_reaches_its_nodes(self, pair):
+        a, b = pair
+        b.set_grp('g1', processor=self.SCALER, method='transform', edges={'X': '{x1}'},
+                  params={'with_std': False})
+        assert a.get_node_spec('n1').params == {'with_std': False}
 
-    def test_sync_grp_updated(self, tmp_path):
-        from sklearn.preprocessing import StandardScaler
-        p = self._make(tmp_path)
-        # B updates params
-        p2 = PipelineBuilder(path=tmp_path, name='test')
-        p2.set_grp('g1', processor='sklearn.preprocessing.StandardScaler', method='transform',
-                   edges={'X': '{x1}'}, params={'with_std': False}, exist='replace')
-        # A syncs
-        result = p.sync()
-        assert 'g1' in result['grps']['updated']
-        assert p.grps['g1'].params == {'with_std': False}
+    def test_removed(self, pair):
+        a, b = pair
+        b.remove_node('n1')
+        b.remove_grp('g1')
+        assert set(a.nodes) == {None} and 'g1' not in a.grps
+        with pytest.raises(ValueError, match='not found'):
+            a.set_node('n2', grp='g1')
 
-    def test_sync_node_added(self, tmp_path):
-        from sklearn.preprocessing import StandardScaler
-        p = self._make(tmp_path)
-        # B adds a node
-        p2 = PipelineBuilder(path=tmp_path, name='test')
-        p2.set_node('n2', grp='g1')
-        # A syncs
-        result = p.sync()
-        assert 'n2' in result['nodes']['added']
-        assert 'n2' in p.nodes
+    def test_build_uses_what_the_other_added(self, pair):
+        a, b = pair
+        assert a.build().version == 1
+        b.set_node('n2', grp='g1')
+        assert set(a.build().nodes) == {None, 'n1', 'n2'}
+        assert b.build().version == a.build().version == 2
 
-    def test_sync_node_removed(self, tmp_path):
-        from sklearn.preprocessing import StandardScaler
-        p = self._make(tmp_path)
-        # B removes the node
-        p2 = PipelineBuilder(path=tmp_path, name='test')
-        p2.remove_node('n1')
-        # A syncs
-        result = p.sync()
-        assert 'n1' in result['nodes']['removed']
-        assert 'n1' not in p.nodes
+    def test_failed_operation_keeps_nothing(self, pair):
+        a, b = pair
+        b.set_node('n2', grp='g1', edges={'X': 'n1:(*)'})
+        with pytest.raises(ValueError, match='cycle'):
+            a.set_grp('g1', processor=self.SCALER, method='transform', edges={'X': 'n2:(*)'})
+        assert a.grps['g1'].edges == {'X': '{x1}'}
+        assert a._graph is None
 
-    def test_sync_node_updated(self, tmp_path):
-        from sklearn.preprocessing import StandardScaler
-        p = self._make(tmp_path)
-        # B updates grp
-        p2 = PipelineBuilder(path=tmp_path, name='test')
-        p2.set_grp('g1', processor='sklearn.preprocessing.StandardScaler', method='transform',
-                   edges={'X': '{x1}'}, params={'with_std': False}, exist='replace')
-        # A syncs
-        result = p.sync()
-        assert 'n1' in result['nodes']['updated']
-        assert p.nodes['n1'].get_spec(p.grps).params == {'with_std': False}
+    def test_stored_builder_is_detached(self, pair):
+        import pickle
+        a, _ = pair
+        a.build()
+        path = a._store.list_versions()[-1]['builder_path']
+        a.remove_node('n1')
+        with open(path, 'rb') as f:
+            stored = pickle.load(f)
+        assert set(stored.nodes) == {None, 'n1'} and stored.pipeline_id == a.pipeline_id
+        stored.set_node('n9', grp='g1')
+        assert 'n9' not in a.nodes
 
-    def test_sync_rebuilds_output_edges(self, tmp_path):
-        from sklearn.preprocessing import StandardScaler
-        p = self._make(tmp_path)
-        # B adds g2/n2 that references n1
-        p2 = PipelineBuilder(path=tmp_path, name='test')
-        p2.set_grp('g2', processor='sklearn.preprocessing.StandardScaler', method='transform',
-                   edges={'X': 'n1:(*)'})
-        p2.set_node('n2', grp='g2')
-        # A syncs
-        p.sync()
-        assert 'n2' in p.nodes['n1'].output_edges
-
-    def test_sync_rebuilds_children(self, tmp_path):
-        from sklearn.preprocessing import StandardScaler
-        p = self._make(tmp_path)
-        # B adds child group
-        p2 = PipelineBuilder(path=tmp_path, name='test')
-        p2.set_grp('g1child', parent='g1', processor='sklearn.preprocessing.StandardScaler',
-                   method='transform', edges={'X': '{x1}'})
-        # A syncs
-        p.sync()
-        assert 'g1child' in p.grps['g1'].children
-
-    def test_sync_rebuilds_grp_nodes(self, tmp_path):
-        from sklearn.preprocessing import StandardScaler
-        p = self._make(tmp_path)
-        # B adds another node to g1
-        p2 = PipelineBuilder(path=tmp_path, name='test')
-        p2.set_node('n2', grp='g1')
-        # A syncs
-        p.sync()
-        assert 'n2' in p.grps['g1'].nodes
 
 class TestBuild:
     """The snapshot ``build()``/``draft()`` share -> immutable Pipeline structure.

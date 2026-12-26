@@ -17,6 +17,7 @@ Three kinds of state live here:
 """
 import pickle as pkl
 import sqlite3
+from datetime import datetime, timezone
 from pathlib import Path
 
 from ._common import load_pipeline, save_pipeline
@@ -28,7 +29,8 @@ _SCHEMA_SQL = """
         data_version     INTEGER,
         title            TEXT,
         pipeline_version INTEGER,
-        splitters        BLOB
+        splitters        BLOB,
+        created_at       TEXT
     );
 """
 
@@ -76,7 +78,8 @@ class ExperimenterStore:
         values = [meta[c] for c in columns if c != 'name']
         with sqlite3.connect(str(self.db_path)) as conn:
             conn.execute(
-                f"INSERT OR IGNORE INTO experimenter (name) VALUES (?)", (meta['name'],)
+                "INSERT OR IGNORE INTO experimenter (name, created_at) VALUES (?, ?)",
+                (meta['name'], datetime.now(timezone.utc).isoformat()),
             )
             if assignments:
                 conn.execute(
@@ -109,7 +112,7 @@ class ExperimenterStore:
             row = conn.execute(query, params).fetchone()
         if row is None:
             return None
-        return {k: row[k] for k in _COLUMNS}
+        return {k: row[k] for k in _COLUMNS + ('created_at',)}
 
     def exists(self, name=None):
         return self.fetch(name) is not None
