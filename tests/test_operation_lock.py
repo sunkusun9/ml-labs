@@ -1,6 +1,8 @@
+import gc
 import multiprocessing as mp
 import os
 import threading
+from contextlib import suppress
 
 import numpy as np
 import pandas as pd
@@ -251,6 +253,30 @@ def test_promote_is_an_operation(project):
     with OperationLock(project.trainer_path('final')).hold('train', "Trainer 'final'"):
         _refused(lambda: project.promote('final', name, 'cv'))
     assert project.promote('final', name, 'cv') == [name]
+
+
+@pytest.mark.skipif(not os.path.isdir('/proc/self/fd'), reason='needs /proc')
+def test_no_database_stays_open(project):
+    def open_dbs():
+        links = []
+        for fd in os.listdir('/proc/self/fd'):
+            with suppress(OSError):
+                links.append(os.readlink(f'/proc/self/fd/{fd}'))
+        return [p for p in links if p.startswith(str(project.path)) and p.endswith('.db')]
+
+    gc.disable()
+    try:
+        project.set_collector('cv', 'acc', 'mllabs.collector.MetricCollector', CONNECTOR,
+                              params={'output_var': None, 'metric_func': {
+                                  '__callable__': 'sklearn.metrics.accuracy_score'}})
+        project.build('cv', os_log=False)
+        project.exp('cv', ['dt'], os_log=False)
+        project.train('final', [Predictor('dt', TREE, EDGES)], os_log=False)
+        project.analysis.metric('cv', 'acc').leaderboard()
+        Project(project.path).status()
+        assert open_dbs() == []
+    finally:
+        gc.enable()
 
 
 def test_removed_directory(project):

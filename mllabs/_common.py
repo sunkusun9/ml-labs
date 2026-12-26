@@ -1,10 +1,18 @@
 """Shared helpers between Experimenter and Trainer."""
 import os
 import pickle as pkl
+import sqlite3
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
 PIPELINE_FILE = 'pipeline.pkl'
+
+
+@contextmanager
+def open_db(path):
+    with closing(sqlite3.connect(str(path))) as conn, conn:
+        yield conn
 
 
 def utc_now():

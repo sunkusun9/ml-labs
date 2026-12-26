@@ -22,7 +22,7 @@ import pickle as pkl
 import sqlite3
 from pathlib import Path
 
-from ._common import load_pipeline, save_pipeline
+from ._common import load_pipeline, open_db, save_pipeline
 
 _SCHEMA_SQL = """
     CREATE TABLE IF NOT EXISTS trainer (
@@ -48,7 +48,7 @@ class TrainerStore:
         self.path = Path(path)
         self.db_path = self.path / f'{name}.db'
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with open_db(self.db_path) as conn:
             conn.executescript(_SCHEMA_SQL)
 
     @staticmethod
@@ -73,7 +73,7 @@ class TrainerStore:
         if 'name' not in meta:
             raise ValueError("trainer meta requires 'name'")
         columns = [c for c in _COLUMNS if c in meta and c != 'name']
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with open_db(self.db_path) as conn:
             conn.execute("INSERT OR IGNORE INTO trainer (name) VALUES (?)", (meta['name'],))
             if columns:
                 conn.execute(
@@ -86,7 +86,7 @@ class TrainerStore:
         """Update a single column without touching the rest of the row."""
         if column not in _COLUMNS or column == 'name':
             raise ValueError(f"Cannot set trainer column {column!r}")
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with open_db(self.db_path) as conn:
             conn.execute(f"UPDATE trainer SET {column} = ? WHERE name = ?", (value, name))
 
     def fetch(self, name=None):
@@ -100,7 +100,7 @@ class TrainerStore:
         if name is not None:
             query += " WHERE name = ?"
             params = (name,)
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with open_db(self.db_path) as conn:
             conn.row_factory = sqlite3.Row
             row = conn.execute(query, params).fetchone()
         if row is None:
@@ -112,7 +112,7 @@ class TrainerStore:
 
     def save_splits(self, name, splits):
         """Store ``{'splitter', 'splitter_params', 'split_indices'}`` as a blob."""
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with open_db(self.db_path) as conn:
             conn.execute("INSERT OR IGNORE INTO trainer (name) VALUES (?)", (name,))
             conn.execute("UPDATE trainer SET splits = ? WHERE name = ?",
                          (pkl.dumps(splits), name))
@@ -124,7 +124,7 @@ class TrainerStore:
         if name is not None:
             query += " WHERE name = ?"
             params = (name,)
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with open_db(self.db_path) as conn:
             row = conn.execute(query, params).fetchone()
         if row is None or row[0] is None:
             return None
@@ -144,7 +144,7 @@ class TrainerStore:
         if name is not None:
             query += " WHERE name = ?"
             params = (name,)
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with open_db(self.db_path) as conn:
             conn.execute(query, params)
 
     def __repr__(self):

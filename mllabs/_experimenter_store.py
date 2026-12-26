@@ -19,7 +19,7 @@ import pickle as pkl
 import sqlite3
 from pathlib import Path
 
-from ._common import load_pipeline, save_pipeline
+from ._common import load_pipeline, open_db, save_pipeline
 
 _SCHEMA_SQL = """
     CREATE TABLE IF NOT EXISTS experimenter (
@@ -46,7 +46,7 @@ class ExperimenterStore:
         self.path = Path(path)
         self.db_path = self.path / f'{name}.db'
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with open_db(self.db_path) as conn:
             conn.executescript(_SCHEMA_SQL)
 
     @staticmethod
@@ -75,7 +75,7 @@ class ExperimenterStore:
         columns = [c for c in _COLUMNS if c in meta]
         assignments = ', '.join(f"{c} = ?" for c in columns if c != 'name')
         values = [meta[c] for c in columns if c != 'name']
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with open_db(self.db_path) as conn:
             conn.execute("INSERT OR IGNORE INTO experimenter (name) VALUES (?)", (meta['name'],))
             if assignments:
                 conn.execute(
@@ -87,7 +87,7 @@ class ExperimenterStore:
         """Update a single column without touching the rest of the row."""
         if column not in _COLUMNS or column == 'name':
             raise ValueError(f"Cannot set experimenter column {column!r}")
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with open_db(self.db_path) as conn:
             conn.execute(
                 f"UPDATE experimenter SET {column} = ? WHERE name = ?", (value, name)
             )
@@ -103,7 +103,7 @@ class ExperimenterStore:
         if name is not None:
             query += " WHERE name = ?"
             params = (name,)
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with open_db(self.db_path) as conn:
             conn.row_factory = sqlite3.Row
             row = conn.execute(query, params).fetchone()
         if row is None:
@@ -115,7 +115,7 @@ class ExperimenterStore:
 
     def save_splitters(self, name, splitters):
         """Store ``{'sp', 'sp_v', 'splitter_params'}`` as a pickle blob."""
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with open_db(self.db_path) as conn:
             conn.execute("INSERT OR IGNORE INTO experimenter (name) VALUES (?)", (name,))
             conn.execute(
                 "UPDATE experimenter SET splitters = ? WHERE name = ?",
@@ -133,7 +133,7 @@ class ExperimenterStore:
         if name is not None:
             query += " WHERE name = ?"
             params = (name,)
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with open_db(self.db_path) as conn:
             row = conn.execute(query, params).fetchone()
         return None if row is None else row[0]
 
@@ -151,7 +151,7 @@ class ExperimenterStore:
         if name is not None:
             query += " WHERE name = ?"
             params = (name,)
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with open_db(self.db_path) as conn:
             conn.execute(query, params)
 
     def __repr__(self):

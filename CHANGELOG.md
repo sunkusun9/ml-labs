@@ -49,6 +49,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of the new version (#170)
 - Opening an Experimenter or Trainer saved its settings again, which could undo
   a change another process had just made. Opening now writes nothing (#170)
+- Database files stayed open after use, so on Windows removing or replacing an
+  Experimenter or Trainer could fail with `PermissionError` (#170)
 
 - A group could be put under its own child, a group could be renamed to the
   name of a node, and a node could join a group whose edges name a removed

@@ -10,8 +10,9 @@ Registration is :class:`~mllabs.Project`'s doing: an Experimenter or Trainer
 constructed directly, without going through a Project, is simply not in
 anyone's index.
 """
-import sqlite3
 from pathlib import Path
+
+from ._common import open_db
 
 _SCHEMA_SQL = """
     CREATE TABLE IF NOT EXISTS experimenters (name TEXT PRIMARY KEY);
@@ -25,20 +26,20 @@ class ProjectStore:
     def __init__(self, path, name='project'):
         self.db_path = Path(path) / f'{name}.db'
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with open_db(self.db_path) as conn:
             conn.executescript(_SCHEMA_SQL)
 
     def _register(self, table, name):
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with open_db(self.db_path) as conn:
             conn.execute(f"INSERT OR IGNORE INTO {table} (name) VALUES (?)", (name,))
 
     def _list(self, table):
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with open_db(self.db_path) as conn:
             return [r[0] for r in conn.execute(
                 f"SELECT name FROM {table} ORDER BY name").fetchall()]
 
     def _remove(self, table, name):
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with open_db(self.db_path) as conn:
             conn.execute(f"DELETE FROM {table} WHERE name = ?", (name,))
 
     def register_experimenter(self, name):

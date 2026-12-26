@@ -1,9 +1,8 @@
-import sqlite3
-
 import numpy as np
 import pandas as pd
 
 from ._base import Collector
+from .._common import open_db
 from .._edge_dsl import parse, eval_expr
 
 
@@ -93,26 +92,22 @@ class MetricCollector(Collector):
     def _db_path(self):
         return self.path / 'metrics.db'
 
-    def _get_conn(self):
-        fresh = not self._db_path.exists()
-        if fresh:
-            self.path.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(str(self._db_path))
-        if fresh:
-            conn.execute("""
-                CREATE TABLE IF NOT EXISTS metrics (
-                    node TEXT, idx INTEGER, inner_idx INTEGER,
-                    split TEXT, value REAL,
-                    PRIMARY KEY (node, idx, inner_idx, split)
-                )
-            """)
-        return conn
-
     def push(self, node, outer_idx, inner_idx, result):
         if result is not None and self.path is not None:
             rows = [(node, outer_idx, inner_idx, split, float(value))
                     for split, value in result.items()]
-            with self._get_conn() as conn:
+            fresh = not self._db_path.exists()
+            if fresh:
+                self.path.mkdir(parents=True, exist_ok=True)
+            with open_db(self._db_path) as conn:
+                if fresh:
+                    conn.execute("""
+                        CREATE TABLE IF NOT EXISTS metrics (
+                            node TEXT, idx INTEGER, inner_idx INTEGER,
+                            split TEXT, value REAL,
+                            PRIMARY KEY (node, idx, inner_idx, split)
+                        )
+                    """)
                 conn.executemany(
                     "INSERT OR REPLACE INTO metrics "
                     "(node, idx, inner_idx, split, value) VALUES (?,?,?,?,?)",
@@ -122,7 +117,7 @@ class MetricCollector(Collector):
     def _load_results(self, nodes):
         if not nodes or self.path is None or not self._db_path.exists():
             return {}
-        with sqlite3.connect(str(self._db_path)) as conn:
+        with open_db(self._db_path) as conn:
             rows = conn.execute(
                 "SELECT node, idx, inner_idx, split, value FROM metrics "
                 f"WHERE node IN ({','.join('?' * len(nodes))})", list(nodes)
@@ -135,7 +130,7 @@ class MetricCollector(Collector):
     def has_node(self, node):
         if self.path is None or not self._db_path.exists():
             return False
-        with sqlite3.connect(str(self._db_path)) as conn:
+        with open_db(self._db_path) as conn:
             row = conn.execute(
                 "SELECT 1 FROM metrics WHERE node = ? LIMIT 1", (node,)
             ).fetchone()
@@ -144,7 +139,7 @@ class MetricCollector(Collector):
     def reset_nodes(self, nodes):
         super().reset_nodes(nodes)
         if self.path is not None and self._db_path.exists():
-            with sqlite3.connect(str(self._db_path)) as conn:
+            with open_db(self._db_path) as conn:
                 conn.execute(
                     f"DELETE FROM metrics WHERE node IN ({','.join('?' * len(nodes))})",
                     list(nodes)
@@ -153,7 +148,7 @@ class MetricCollector(Collector):
     def _get_saved_nodes(self):
         if self.path is None or not self._db_path.exists():
             return []
-        with sqlite3.connect(str(self._db_path)) as conn:
+        with open_db(self._db_path) as conn:
             rows = conn.execute("SELECT DISTINCT node FROM metrics").fetchall()
         return [r[0] for r in rows]
 
