@@ -158,8 +158,7 @@ class Project:
         One per project. The builder *is* the ``open`` version: it is the only
         editable state there is, and building it publishes whatever it currently
         says (see :meth:`PipelineBuilder.build`). Asking twice gives the same
-        object rather than a second builder over the same db, which would let
-        two in-memory copies of the definitions drift apart.
+        object.
         """
         if self._pipeline is None:
             from ._pipeline import PipelineBuilder
@@ -189,8 +188,12 @@ class Project:
         return self._hold(self._trainers, self.list_trainers(), self._open_trainer)
 
     def _hold(self, held, names, open_one):
+        for name in set(held) - set(names):
+            del held[name]
         for name in names:
-            if name not in held:
+            if name in held:
+                held[name].refresh()
+            else:
                 held[name] = open_one(name)
         return held
 

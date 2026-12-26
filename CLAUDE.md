@@ -114,7 +114,8 @@ PipelineBuilder  — 가변. grps 계층, SQLite(pipeline.db), set_grp/set_node
   - **`processor`/`adapter`/`params` 스펙 검증** (`_validate_processor`/`_validate_adapter`/`_validate_params`) — 산 객체를 넘기면 `TypeError`. "Lazy resolution" 섹션 참조
 - `build()` → `Pipeline`(published, 버전 발급 — db 없으면 `ValueError`) / `draft()` → 같은 스냅샷을 등록 없이(`version=None, status='draft'`). 둘 다 `_snapshot()`을 공유
 - `get_node_names(query)`, `get_node_spec(name)`, `_find_descendants(name)`
-- `sync()`: DB가 source of truth. 그룹/노드 필드를 직접 값 비교(`diff()`)해 갱신하고, **그룹이 바뀌면 그 그룹(+자식 그룹) 소속 노드들의 attrs 캐시도 함께 무효화**해 `changes['nodes']['updated']`에 포함시킴(노드 자신의 행은 안 바뀌었어도 상속받는 값이 바뀌었으므로)
+- **path가 있으면 db가 유일한 상태다** — 그래프를 들고 있지 않다. 공개 메소드는 `@_operation`이 시작할 때 `_read_graph()`로 한 번 읽어 그 호출 동안만 `_graph`에 두고(중첩 호출은 공유), 끝나면 버린다. 밖에서 보는 `nodes`/`grps`는 부를 때마다 새로 읽은 값이라 고쳐도 저장되지 않는다. 다른 프로세스의 변경이 항상 보이므로 동기화 메소드가 없다(노드 100개 읽기 약 4ms)
+  - db 없는 빌더(`PipelineBuilder()`, `copy()`)는 `_graph`가 곧 원본이라 계속 들고 있다
 - **`serial` 없음** — 정의 변경을 표시하는 전역 신호를 두지 않는다. staleness는 `Pipeline.diff_from`의 값 비교, 버전은 `PipelineStore`의 단순 `max+1` 카운터가 담당(해시/dedup 없음)
 - `copy()`, `copy_nodes(node_names)` — 선택적 복사 (builder→builder)
 - `desc_pipeline(max_depth, direction)`, `desc_node(node_name, direction, show_params)`: Mermaid 다이어그램 — grp 계층이 필요하므로 **builder 전용**
@@ -221,8 +222,9 @@ PipelineBuilder  — 가변. grps 계층, SQLite(pipeline.db), set_grp/set_node
 - **`update_data(experimenters=True, trainers=False, dry_run=False)`**: 관리 중인 것들을 각자 데이터셋의 최신 버전으로 재바인딩 + 비용 보고 — `publish_pipeline`의 데이터판. "재바인딩" 섹션 참조
 - 경로: `pipeline_path`(property), `exp_path(name)`, `trainer_path(name)` — **collector 경로 없음**(레지스트리는 Experimenter 소유), **inferencer 경로도 없음**(아래 "Inferencer는 프로젝트 밖")
 - **레지스트리**: `experimenters`/`trainers` — `{name: 객체}`. 접근할 때마다 `list_*()`를 훑어 **아직 안 들고 있는 이름만** 연다(`datasets`를 주입해서 — 각자 저장된 이름+버전을 꺼냄). `list_experimenters()`/`list_trainers()`는 이름만 답하는 싼 질문이라 별개로 남는다
-  - **`set_*`가 만든 객체가 곧 레지스트리가 돌려주는 객체다** — "안 들고 있는 것만 연다"의 요점이 이것. 한 디렉토리에 살아있는 인스턴스가 둘이면 각자 자기 Collectors와 노드 캐시를 들고 있어서, 한쪽으로 가한 변경이 다른 쪽엔 안 보인다(`Project.pipeline`이 builder 하나를 고수하는 것과 같은 이유)
-  - 그래서 "다 훑었나" 플래그가 없다 — dict는 **내가 든 것** 하나만 뜻하고, 접근당 비용은 sqlite 쿼리 하나
+  - **`set_*`가 만든 객체가 곧 레지스트리가 돌려주는 객체다** — "안 들고 있는 것만 연다"의 요점이 이것. 한 디렉토리에 살아있는 인스턴스가 둘이면 각자 자기 Collectors와 노드 캐시를 들고 있어서, 노드 모델과 출력 캐시는 다른 쪽이 다시 만들어도 옛것이 남는다
+  - 그래서 "다 훑었나" 플래그가 없다 — dict는 **내가 든 것** 하나만 뜻한다. 접근할 때 색인에서 빠진 이름은 버리고, 든 것은 `refresh()`한다
+  - **`refresh()`**(Experimenter/Trainer/Collectors): 다른 프로세스가 바꾼 것을 따라간다. 자기 db의 `data_version`/`pipeline_version`/`created_at`(지우고 다시 만들었는지)과 Collector 정의를 비교해 다르면 다시 읽고 로그를 남긴다. 디렉토리가 없어졌으면 `RuntimeError`. 실행(`build`/`exp`/`recollect`/`train`)·채택·재바인딩·`reset_nodes`가 시작할 때 부른다. 복원 경로는 `set_pipeline`이 아니라 `_adopt`를 쓴다(안 그러면 refresh가 자기를 다시 부른다). 같은 버전으로 다시 빌드된 노드는 비교할 값이 없어 못 잡는다
 - **`set_experimenter(name, data, data_version=None, pipeline_version=None, exist='error', **kw)` / `set_trainer(...)`**: get-or-create. `exist`는 `set_collector`와 같은 세 모드 — `'error'`(기본, 이미 있으면 `ValueError`), `'skip'`(있으면 그대로 반환), `'replace'`(지우고 무조건 새로 만듦). **`'diff'` 모드는 없다** — `set_grp`/`set_node`의 `'diff'`는 필드 단위 in-place 갱신이라 값싸지만, 여기서 "재생성"은 split 재계산 + provenance 리셋이라(#128) 결과가 같은지 미리 알아보는 것 자체가 다시 만드는 것만큼 비싸다. `sp`/`sp_v`도 ref-spec이 아니라 산 객체라 `==` 비교를 신뢰할 수 없어서 필드 diff가 애초에 성립 안 함
   - `exist='error'`가 기본인 이유는 옛 `add_*`와 호출부 하위호환을 맞추기 위해서가 아니라, 실수로 덮어쓰는 사고를 막는 게 여전히 맞는 기본값이라서다 — `'skip'`/`'replace'`는 명시적 opt-in
   - `'skip'`은 이 프로젝트가 관리하는 이름일 때만 기존 것을 반환한다. 디렉토리는 있는데 색인엔 없는 경우(`stored_at`은 참, `managed`엔 없음)는 "돌려줄 기존 것"이 뭔지 답할 수 없어 그대로 `ValueError` — `'error'`/`'replace'`는 두 경우 다 처리(전자는 거부, 후자는 둘 다 지움)
@@ -232,7 +234,7 @@ PipelineBuilder  — 가변. grps 계층, SQLite(pipeline.db), set_grp/set_node
 - **`remove_experimenter(name)` / `remove_trainer(name)`**: 디렉토리 삭제 + 색인 해제 + 레지스트리에서 제거. **Experimenter는 `experiment_hist` 행까지** 지운다 — 이름이 그 이력의 키라서, 남겨두면 다음에 같은 이름으로 추가한 것이 물려받고 `exp()`가 돌린 적 없는 fold를 건너뛴다. Trial *정의*는 프로젝트 소유라 안 건드림. Trainer는 프로젝트 전역 이력이 없어 디렉토리뿐
   - 디스크 밖에 남는 것: 그 Experimenter/Trainer의 `DataCache` 항목(scope가 랜덤 id라 도달 불가능한 채 LRU에서 밀릴 때까지 남음), 이미 손에 든 파이썬 객체
 - **`remove_error_trials(experimenter=None)`**: 에러난 Trial을 전부 찾아 `remove_trial(name)`로 지운다. **검색만 `experimenter`로 좁혀지고 삭제는 안 좁혀진다** — `error_trials`/`pending_trials`처럼 이름을 주면 그 experimenter 이력에서만 에러를 찾지만, 찾은 이름은 언제나 `remove_trial`로 지워서 다른 experimenter의 결과까지 전부 걷어낸다(`remove_trial`이 이미 부분 삭제를 거부하므로 여기서 그 계약을 다시 쪼개지 않는다). 한 experimenter에서 에러났고 다른 experimenter에선 성공한 이름도 지운다 — "범위 안 어딘가에서 에러난 적 있나"를 묻는 것이지 "에러만 났나"가 아니다. 반환은 지운 이름 리스트(`TrialStore.get_hist` 정렬 순서, 알파벳순)
-- **Pipeline**: `pipeline` property(프로젝트당 하나인 `PipelineBuilder`, 두 번 물어도 같은 객체 — 한 db 위의 두 사본이 갈라지지 않게). `load_pipeline(version=None)`, `list_pipeline_versions()`, `remove_pipeline_version(version)`. 버전 lifecycle은 아래 "Pipeline 버전" 섹션
+- **Pipeline**: `pipeline` property(프로젝트당 하나인 `PipelineBuilder`, 두 번 물어도 같은 객체). `load_pipeline(version=None)`, `list_pipeline_versions()`, `remove_pipeline_version(version)`. 버전 lifecycle은 아래 "Pipeline 버전" 섹션
 - **`publish_pipeline(experimenters=True, trainers=False, dry_run=False)`**: 빌드 + 채택 전파 + 비용 보고. **순서가 존재 이유다** — `set_trial`은 최신 published를 찍고, 채택이 Experimenter에게 대조할 버전을 주고, `exp()`는 스탬프≠채택버전을 거절한다. 빌드만 하고 전파를 안 하면 다음에 저작한 Trial이 아무도 안 든 버전을 달게 되고, 그게 `exp()`에서 거절로 튀어나온다(원인에서 멀리 떨어진 자리). 이 순서는 여러 Experimenter/Trainer에 걸쳐서 **여기 말고 살 데가 없다**
   - **Trainer가 기본 제외인 이유**: 값이 다르다. Experimenter는 다음 `build()`가 다시 만드는 노드 아티팩트를 잃지만, Trainer 채택은 입력이 바뀐 Predictor를 **폐기**(terminal)한다. 작업 흐름도 실험 → 결과 확인 → Trainer 승격 순이라, 실험 중의 publish가 이미 학습된 것에 손댈 이유가 없다
   - 뒤처진 Trainer가 방치되는 게 아니다 — 자기 `pipeline.pkl` 사본과 Predictor의 버전 스탬프를 들고 자기 버전에서 계속 돌고, 어긋나면 `train()`이 거절한다
@@ -740,7 +742,7 @@ published라서 `versions` 테이블에 status 컬럼도 없다(행의 존재가
 - **`draft()`는 `build()`와 같은 스냅샷을 등록 없이 낸다**(`version=None, status='draft'`). 정의를 *보기* 위한 것 — `Project.stale_nodes`가 "지금 편집한 걸 채택하면 뭘 잃나"를 묻는 데 쓴다. 묻는 행위가 커밋이 되면 안 되므로. 채택은 불가: 번호가 없으면 그걸로 돈 실행이 무엇에 대한 것인지 말할 수 없고, Trial/Predictor를 대조할 대상도 없다
 - **강등이 없어서 pickle된 status가 영구히 정확하다.** `publish()`가 pickle 뜨기 전에 `status = PUBLISHED`를 박고, 그걸 뒤집는 호출이 없다 — 이미 내준 사본을 갱신할 방법이 없으므로 강등 가능한 상태를 두면 객체가 거짓말을 하게 된다. 상태를 둘로 줄인 이유 중 하나가 이것
 - **삭제는 최신만 불가**(`Project.remove_pipeline_version`). 최신이 곧 "번호를 안 주면 이것"이라, 지우면 다음 `set_experimenter`가 조용히 다른 정의를 채택한다. 그 외 버전은 자유 — 지워도 그걸로 돌린 것은 안 깨진다(각자 `pipeline.pkl` 사본을 가짐)
-- **publish는 built Pipeline과 빌더를 둘 다 저장**한다(`v{n}.pkl` / `v{n}_builder.pkl`). `build()`가 grp 상속을 해소해버려서 built 스냅샷은 편집 가능한 정의로 되돌아올 수 없기 때문 — 되돌리기 기능도, 빌더 스냅샷을 읽는 메소드도 아직 없고 파일만 남겨 그 문을 열어둔 것(피클된 빌더는 원래 db 경로를 들고 있으므로, 읽는 기능을 만들 땐 그 연결부터 끊어야 한다)
+- **publish는 built Pipeline과 빌더를 둘 다 저장**한다(`v{n}.pkl` / `v{n}_builder.pkl`). `build()`가 grp 상속을 해소해버려서 built 스냅샷은 편집 가능한 정의로 되돌아올 수 없기 때문 — 되돌리기 기능도, 빌더 스냅샷을 읽는 메소드도 아직 없고 파일만 남겨 그 문을 열어둔 것(빌더는 db와 끊긴 사본으로 저장한다)
   - `versions`엔 **번호만** 있다. 파일 위치는 번호와 `pipeline.db`가 있는 디렉토리로 계산한다(`_version_files`) — 그래서 프로젝트를 옮기거나 복사해도 자기 파일만 읽고 지운다
 
 **게이트는 두 층이다.**
@@ -998,7 +1000,7 @@ published라서 `versions` 테이블에 status 컬럼도 없다(행의 존재가
   exp/{name}/                       # Experimenter — 이름이 곧 식별자, 디렉토리 하나로 자족
     __exp.db                        # ExperimenterStore — 이 Experimenter 전용.
                                     #   experimenter(name PK, data_name, data_version, title,
-                                    #                pipeline_version, splitters BLOB)
+                                    #                pipeline_version, splitters BLOB, created_at)
     pipeline.pkl                    # 이 Experimenter가 채택한 Pipeline 사본
     collectors/                     # 이 Experimenter의 Collectors — 프로젝트 전역 레지스트리는 없다.
                                     #   Collector 데이터가 노드 이름만으로 키잉되므로
@@ -1025,7 +1027,7 @@ published라서 `versions` 테이블에 status 컬럼도 없다(행의 존재가
   trainers/{name}/
     __trainer.db                    # TrainerStore — 이 Trainer 전용.
                                     #   trainer(name PK, data_name, data_version, pipeline_version,
-                                    #           splits BLOB = splitter/splitter_params/split_indices)
+                                    #           splits BLOB = splitter/splitter_params/split_indices, created_at)
     pipeline.pkl                    # 이 Trainer가 채택한 Pipeline 사본
     __worker_logs/                  # worker_{i}.log(노드) / predictor_{i}.log(Predictor) / master.log
     __node_hist.db                  # 노드용 NodeStore — exp/{name}과 별개 base path

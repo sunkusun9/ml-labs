@@ -20,6 +20,7 @@ readable as their own thing.
 """
 import pickle as pkl
 import sqlite3
+from datetime import datetime, timezone
 from pathlib import Path
 
 from ._common import load_pipeline, save_pipeline
@@ -30,7 +31,8 @@ _SCHEMA_SQL = """
         data_name        TEXT,
         data_version     INTEGER,
         pipeline_version INTEGER,
-        splits           BLOB
+        splits           BLOB,
+        created_at       TEXT
     );
 """
 
@@ -73,7 +75,10 @@ class TrainerStore:
             raise ValueError("trainer meta requires 'name'")
         columns = [c for c in _COLUMNS if c in meta and c != 'name']
         with sqlite3.connect(str(self.db_path)) as conn:
-            conn.execute("INSERT OR IGNORE INTO trainer (name) VALUES (?)", (meta['name'],))
+            conn.execute(
+                "INSERT OR IGNORE INTO trainer (name, created_at) VALUES (?, ?)",
+                (meta['name'], datetime.now(timezone.utc).isoformat()),
+            )
             if columns:
                 conn.execute(
                     f"UPDATE trainer SET {', '.join(f'{c} = ?' for c in columns)} "
@@ -104,7 +109,7 @@ class TrainerStore:
             row = conn.execute(query, params).fetchone()
         if row is None:
             return None
-        return {k: row[k] for k in _COLUMNS}
+        return {k: row[k] for k in _COLUMNS + ('created_at',)}
 
     def exists(self, name=None):
         return self.fetch(name) is not None

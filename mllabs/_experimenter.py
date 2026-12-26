@@ -143,6 +143,37 @@ class Experimenter(OsLogMixin):
         self.outer_folds = self._make_outer_folds(self._compute_splits())
         self.pipeline = Pipeline.empty()
         self._save()
+        self._created_at = self._store.fetch()['created_at']
+
+    def refresh(self, logger=None):
+        meta = self._store.fetch() if ExperimenterStore.stored_at(self.path) else None
+        if meta is None:
+            raise RuntimeError(f"Experimenter {self.name!r} no longer exists at {self.path}")
+        changed = []
+        recreated = meta['created_at'] != self._created_at
+        if recreated or meta['data_version'] != self.data_version:
+            collectors = self.collectors
+            self.__dict__.update(Experimenter.load_experimenter(
+                self.path, self.datastore, cache=self.cache, trial_store=self.trial_store,
+            ).__dict__)
+            if recreated:
+                changed.append('recreated')
+            else:
+                changed.append(f'data v{self.data_version}')
+                self.collectors = collectors
+                for collector in collectors:
+                    collector._experimenter = None
+        elif meta['pipeline_version'] != self.pipeline_version:
+            pipeline = self._store.load_pipeline()
+            if pipeline is not None and pipeline.version != self.pipeline_version:
+                self.pipeline = pipeline
+                self.outer_folds = self._make_outer_folds(self._current_splits())
+                changed.append(f'pipeline v{pipeline.version}')
+        changed += [f'collector {name!r}' for name in self.collectors.refresh()]
+        if changed:
+            resolve_logger(logger).info(
+                f"Experimenter {self.name!r} was changed elsewhere, reloaded: {', '.join(changed)}")
+        return changed
 
     def _compute_splits(self):
         split_params = {}
@@ -240,7 +271,7 @@ class Experimenter(OsLogMixin):
         )
         pipeline = store.load_pipeline()
         if pipeline is not None:
-            exp.set_pipeline(pipeline)
+            exp._adopt(pipeline)
         return exp
 
     def set_pipeline(self, pipeline):
@@ -287,6 +318,10 @@ class Experimenter(OsLogMixin):
         """
         require_built_pipeline(pipeline)
         require_published_pipeline(pipeline)
+        self.refresh()
+        return self._adopt(pipeline)
+
+    def _adopt(self, pipeline):
         stale = self.stale_nodes(pipeline)
         if stale:
             self.reset_nodes(stale)
@@ -401,6 +436,7 @@ class Experimenter(OsLogMixin):
             ValueError: The new data does not fit the adopted Pipeline's
                 DataSource.
         """
+        self.refresh()
         version = self.datastore.resolve_version(self.data_name, version)
         plan = self.data_stale(version)
         if version == self.data_version:
@@ -486,6 +522,7 @@ class Experimenter(OsLogMixin):
             list[str]: Every node reset, in topological order where the
             adopted Pipeline knows it.
         """
+        self.refresh()
         affected = set(nodes)
         for name in nodes:
             affected |= self.pipeline.descendants(name)
@@ -673,6 +710,7 @@ class Experimenter(OsLogMixin):
         from ._executor import _execute_single, _execute_multi
         from ._tracker import LoggerExecuteTracker, NodeInfoTracker
         logger = resolve_logger(logger)
+        self.refresh(logger)
         pipeline = self.pipeline
         pipeline.check_data_compatibility(self.data)
         node_names = set(pipeline.get_node_names(nodes))
@@ -776,6 +814,7 @@ class Experimenter(OsLogMixin):
         """
         from ._tracker import TrialHistTracker
         logger = resolve_logger(logger)
+        self.refresh(logger)
         pipeline = self.pipeline
         pipeline.check_data_compatibility(self.data)
         trial_store = self._require_trial_store()
@@ -816,6 +855,7 @@ class Experimenter(OsLogMixin):
                   logger=None):
         from ._tracker import RecollectTracker
         logger = resolve_logger(logger)
+        self.refresh(logger)
         self.pipeline.check_data_compatibility(self.data)
         trial_store = self._require_trial_store()
         targets = {c.name: c for c in self._collectors_named(collectors)}
