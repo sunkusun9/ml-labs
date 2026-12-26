@@ -335,7 +335,7 @@ class TestPipelineVersionLocation:
         self._two_versions(tmp_path / 'proj')
         shutil.copytree(tmp_path / 'proj', tmp_path / 'copy')
         Project(tmp_path / 'copy').remove_pipeline_version(1)
-        for name in ('v1.pkl', 'v1_builder.pkl'):
+        for name in ('v1.pkl', 'v1_builder.db'):
             assert (tmp_path / 'proj' / 'pipeline' / name).exists()
             assert not (tmp_path / 'copy' / 'pipeline' / name).exists()
 
