@@ -1033,11 +1033,11 @@ class TestPipelineDesc:
         from mllabs._pipeline import PipelineBuilder
         p = PipelineBuilder()
         p.set_grp('g1', desc='group desc')
-        assert p.grps['g1'].copy().desc == 'group desc'
+        assert p.copy().grps['g1'].desc == 'group desc'
 
     def test_node_copy_preserves_desc(self, pipeline):
         pipeline.set_node('n1', 'g1', processor='mock._DummyProc', edges={'X': '{x1}'}, method='fit_transform', desc='node desc', exist='replace')
-        assert pipeline.nodes['n1'].copy().desc == 'node desc'
+        assert pipeline.copy().nodes['n1'].desc == 'node desc'
 
     # --- desc 변경은 affected_nodes에 영향 없음 ---
 

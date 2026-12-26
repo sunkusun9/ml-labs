@@ -509,18 +509,14 @@ class TestGroupHierarchy:
         assert attrs['edges']['X'] == '{a} + {b} + {c}'
         assert attrs['params'] == {'x': 1, 'y': 2, 'z': 3}
 
-    def test_attrs_caching(self, p):
-        p.set_grp('g1', processor=DummyStage)
-        attrs1 = p.grps['g1'].get_attrs(p.grps)
-        attrs2 = p.grps['g1'].get_attrs(p.grps)
-        assert attrs1 is attrs2
-
-    def test_update_attrs_invalidates_cache(self, p):
-        p.set_grp('g1', processor=DummyStage)
-        p.grps['g1'].get_attrs(p.grps)
-        assert p.grps['g1'].attrs is not None
-        p.grps['g1'].update_attrs()
-        assert p.grps['g1'].attrs is None
+    def test_a_group_cannot_go_under_its_own_child(self, p):
+        p.set_grp('gp')
+        p.set_grp('par', parent='gp')
+        p.set_grp('child', parent='par')
+        for parent in ('child', 'gp'):
+            with pytest.raises(ValueError, match='under it'):
+                p.set_grp('gp', parent=parent)
+        assert p.grps['gp'].parent is None
 
 
 class TestNodeAttrs:
@@ -591,14 +587,6 @@ class TestNodeAttrs:
         spec = p.get_node_spec('n1')
         adapter = resolve_node_adapter(spec.processor, spec.adapter)
         assert adapter is not None
-
-    def test_node_attrs_caching(self, p):
-        p.set_grp('g1', processor=DummyStage, method='transform',
-                  edges={'X': '{x1}'})
-        p.set_node('n1', grp='g1')
-        a1 = p.nodes['n1'].get_spec(p.grps)
-        a2 = p.nodes['n1'].get_spec(p.grps)
-        assert a1 is a2
 
 
 class TestNameValidation:
@@ -741,10 +729,14 @@ class TestRenameGrp:
         sp.rename_grp('stage1', 'renamed')
         assert sp.nodes['s1'].grp == 'renamed'
 
-    def test_invalidates_node_cache(self, sp):
-        sp.nodes['s1'].get_spec(sp.grps)
+    def test_keeps_what_the_nodes_resolve_to(self, sp):
+        before = sp.get_node_spec('s1')
         sp.rename_grp('stage1', 'renamed')
-        assert sp.nodes['s1'].spec is None
+        assert sp.get_node_spec('s1') == before
+
+    def test_target_is_a_node(self, sp):
+        with pytest.raises(ValueError, match='as a node'):
+            sp.rename_grp('stage1', 's1')
 
     def test_source_not_found(self, p):
         with pytest.raises(ValueError):
@@ -987,8 +979,8 @@ class TestGetParents:
 
 
 class TestAdapterAttrsCacheInvalidation:
-    """Changing an adapter spec anywhere up the group chain must invalidate the
-    cached resolved attrs of every group/node below it."""
+    """Changing an adapter spec anywhere up the group chain reaches every
+    group/node below it."""
 
     @staticmethod
     def _adapter(mode):
@@ -1009,13 +1001,13 @@ class TestAdapterAttrsCacheInvalidation:
                   edges={'X': '{x1}'}, adapter=self._adapter('both'), exist='diff')
         assert p.grps['g1'].adapter['__params__']['eval_mode'] == 'both'
 
-    def test_parent_grp_adapter_change_clears_child_grp_cache(self, p):
+    def test_parent_grp_adapter_change_reaches_child_grp(self, p):
         p.set_grp('parent', adapter=self._adapter('valid'))
         p.set_grp('child', parent='parent', processor=DummyStage,
                   method='transform', edges={'X': '{x1}'})
-        _ = p.grps['child'].get_attrs(p.grps)
         p.set_grp('parent', adapter=self._adapter('both'), exist='replace')
-        assert p.grps['child'].attrs is None
+        attrs = p.grps['child'].get_attrs(p.grps)
+        assert attrs['adapter']['__params__']['eval_mode'] == 'both'
 
     def test_parent_grp_adapter_change_reflected_in_node(self, p):
         p.set_grp('parent', adapter=self._adapter('valid'))
@@ -1050,7 +1042,7 @@ class TestDataSourceNode:
         assert 'targets' in attrs
 
     def test_datasource_property(self, p):
-        assert p.datasource is p.nodes[None]
+        assert p.datasource.get_attrs() == p.nodes[None].get_attrs()
         assert isinstance(p.datasource, _DataSourceNode)
 
     def test_set_datasource_basic(self, p):
@@ -1064,7 +1056,7 @@ class TestDataSourceNode:
         old_attrs = p.datasource.get_attrs()
         result = p.set_datasource(SCHEMA_SIMPLE, targets=['target'])
         assert result == 'skip'
-        assert p.datasource.get_attrs() is old_attrs
+        assert p.datasource.get_attrs() == old_attrs
 
     def test_set_datasource_invalid_type(self, p):
         with pytest.raises(ValueError, match='Invalid type'):
@@ -1200,7 +1192,9 @@ class TestPipelineSQLite:
 
     def test_path_none_no_db(self):
         p = PipelineBuilder()
-        assert p._store is None
+        assert p._store.db_path is None
+        with pytest.raises(ValueError, match='no db'):
+            p.build()
 
     def test_copy_no_db(self, tmp_path):
         from sklearn.preprocessing import StandardScaler
@@ -1208,7 +1202,9 @@ class TestPipelineSQLite:
         p.set_grp('g1', processor='sklearn.preprocessing.StandardScaler', method='transform',
                   edges={'X': '{x1}'})
         cp = p.copy()
-        assert cp._store is None
+        assert cp._store.db_path is None
+        cp.set_node('n1', grp='g1')
+        assert 'n1' not in p.nodes
 
     def test_set_grp_persists(self, tmp_path):
         from sklearn.preprocessing import StandardScaler
@@ -1390,19 +1386,101 @@ class TestTwoBuildersOverOneDb:
         with pytest.raises(ValueError, match='cycle'):
             a.set_grp('g1', processor=self.SCALER, method='transform', edges={'X': 'n2:(*)'})
         assert a.grps['g1'].edges == {'X': '{x1}'}
-        assert a._graph is None
+        assert a.nodes['n2'].output_edges == [] and a.nodes[None].output_edges == ['n1']
 
-    def test_stored_builder_is_detached(self, pair):
-        import pickle
+        with pytest.raises(ValueError, match='cycle'):
+            a.set_node('n1', grp='g1', edges={'X': 'n2:(*)'})
+        assert a.nodes['n1'].edges == {} and a.nodes['n2'].output_edges == []
+
+    def test_stored_definitions_are_a_copy(self, pair, tmp_path):
         a, _ = pair
         a.build()
-        path = a._store.list_versions()[-1]['builder_path']
         a.remove_node('n1')
-        with open(path, 'rb') as f:
-            stored = pickle.load(f)
+        stored = PipelineBuilder(path=tmp_path, name='v1_builder')
         assert set(stored.nodes) == {None, 'n1'} and stored.pipeline_id == a.pipeline_id
-        stored.set_node('n9', grp='g1')
-        assert 'n9' not in a.nodes
+        assert stored.grps['g1'].nodes == ['n1']
+
+
+class TestDefinitionsAreQueried:
+    SPEC = dict(processor=DummyStage, method='transform')
+
+    @pytest.fixture
+    def chain(self, p):
+        p.set_grp('base', **self.SPEC, edges={'X': '{x1}'})
+        p.set_grp('sub', parent='base')
+        p.set_node('a', grp='base')
+        p.set_node('b', grp='sub', edges={'X': '+ a:(*)'})
+        p.set_node('c', grp='sub', edges={'X': 'b:(*)'})
+        return p
+
+    def test_one_definition_never_reads_the_rest(self, chain, monkeypatch):
+        from mllabs._pipeline_store import DefinitionSession
+
+        def refuse(self):
+            raise AssertionError('read every definition')
+        for name in ('grps', 'nodes', 'refs'):
+            monkeypatch.setattr(DefinitionSession, name, refuse)
+
+        assert chain.get_node_spec('b').edges == {'X': '{x1} + a:(*)'}
+        assert chain.nodes['a'].output_edges == ['b'] and 'c' in chain.nodes
+        assert chain.get_parents('b') == ['sub', 'base']
+        assert chain.get_node_names('^[ab]$') == ['a', 'b']
+        assert chain.set_node('d', grp='sub')['result'] == 'new'
+        assert chain.set_node('b', grp='sub', edges={'X': 'a:(*)'})['affected_nodes'] == ['c']
+        assert chain.set_grp('sub', parent='base', params={'k': 1})['affected_nodes'] == ['b', 'c', 'd']
+        chain.rename_grp('sub', 'renamed')
+        chain.remove_node('d')
+        with pytest.raises(ValueError, match="2 dependent.*'b', 'c'"):
+            chain.remove_node('a')
+
+    def test_a_group_edit_moves_the_references_of_inheriting_nodes(self, chain):
+        chain.set_grp('reader', **self.SPEC, edges={'X': 'a:(*)'})
+        chain.set_node('r1', grp='reader')
+        chain.set_node('r2', grp='reader', edges={'X': '{x2}'})
+        assert chain.nodes['a'].output_edges == ['b', 'r1']
+        chain.set_grp('reader', **self.SPEC, edges={'X': 'c:(*)'})
+        assert chain.nodes['a'].output_edges == ['b']
+        assert chain.nodes['c'].output_edges == ['r1']
+
+    def test_joining_a_group_that_names_a_removed_node(self, chain):
+        chain.set_grp('reader', **self.SPEC, edges={'X': 'c:(*)'})
+        chain.remove_node('c')
+        with pytest.raises(ValueError, match="'c', which does not exist"):
+            chain.set_node('r', grp='reader')
+        assert 'r' not in chain.nodes
+
+    def test_stored_references_match_the_edges(self, p):
+        import random
+        from mllabs._edge_dsl import referenced_nodes
+        rng = random.Random(0)
+        names, grps = [f'n{i}' for i in range(8)], ['g0', 'g1', 'g2']
+        for g in grps:
+            p.set_grp(g, **self.SPEC, edges={'X': '{x1}'})
+        done = 0
+        for _ in range(300):
+            source = rng.choice(['{x1}', '{x2}', *(f'{n}:(*)' for n in names)])
+            edges = rng.choice([{}, {'X': source}, {'X': f'+ {source}'}, {'y': source}])
+            try:
+                op = rng.randrange(4)
+                if op < 2:
+                    p.set_node(rng.choice(names), grp=rng.choice(grps), edges=edges)
+                elif op == 2:
+                    p.set_grp(rng.choice(grps), **self.SPEC, edges=edges or {'X': '{x1}'},
+                              parent=rng.choice([None, *grps]))
+                else:
+                    p.remove_node(rng.choice(names))
+                done += 1
+            except ValueError:
+                pass
+            expected = {n: set() for n in p.nodes}
+            for n in expected:
+                if n is not None:
+                    for dsl in p.get_node_spec(n).edges.values():
+                        for src in referenced_nodes(dsl) & expected.keys():
+                            expected[src].add(n)
+            assert {n: set(node.output_edges) for n, node in p.nodes.items()} == expected
+            assert all(n not in p._find_descendants(n) for n in expected)
+        assert done > 80
 
 
 class TestBuild:
