@@ -16,6 +16,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `@kind:name` references in issue text, such as `@trial:b16` or
   `@data:train/v2`. `project.resolve(ref)` returns the object and
   `project.issues.list(ref=...)` the issues that mention it (#163)
+- `Experimenter.refresh()`, `Trainer.refresh()` and `Collectors.refresh()`
+  pick up what another process changed. Running, adopting, rebinding and
+  opening through a `Project` call them, and a reload is logged (#165)
+
+### Changed
+
+- `PipelineBuilder` with a database reads it for every operation instead of
+  keeping a copy in memory, so `build()` can no longer publish an outdated
+  definition. `p.nodes` and `p.grps` return the state at the time of the call:
+  changing the returned objects changes nothing (#165)
+- `project.experimenters` and `project.trainers` drop names that another
+  process removed (#165)
+- The Experimenter and Trainer databases have a new `created_at` column. Ones
+  written by earlier versions cannot be opened (#165)
+
+### Removed
+
+- `PipelineBuilder.sync()`, which has nothing left to synchronize (#165)
 
 ## [0.12.0] - 2026-12-25
 

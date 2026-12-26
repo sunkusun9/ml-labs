@@ -1,6 +1,8 @@
+import functools
 import re
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
 from ._describer import desc_pipeline, desc_node
 from ._pipeline_store import PipelineStore, DRAFT, PUBLISHED
 from ._edge_dsl import referenced_nodes, validate_edges, iter_segments, eval_expr
@@ -881,11 +883,28 @@ class Pipeline:
                 f"build_id={self.build_id[:8]}>")
 
 
+def _operation(method):
+    @functools.wraps(method)
+    def run(self, *args, **kwargs):
+        if self._graph is not None:
+            return method(self, *args, **kwargs)
+        self._graph = self._read_graph()
+        try:
+            return method(self, *args, **kwargs)
+        finally:
+            self._graph = None
+    return run
+
+
 class PipelineBuilder:
     """Node graph that describes an ML workflow.
 
     Holds groups (:class:`_PipelineGroup`) and nodes (:class:`_PipelineNode`).
     The implicit DataSource node is stored as ``nodes[None]``.
+
+    With a path, the database is the only state: every operation reads it and
+    nothing is kept in between, so a change made by another process is always
+    seen. Without one, the definitions live in memory.
 
     Attributes:
         grps (dict[str, _PipelineGroup]): All registered groups.
@@ -894,211 +913,68 @@ class PipelineBuilder:
     """
 
     def __init__(self, path=None, name='pipeline'):
-        self.grps = {'__datasource__': _PipelineGroup('__datasource__')}
-        self.nodes = {None: _DataSourceNode()}
         self._store = None
         self.pipeline_id = str(uuid.uuid4())
+        self._graph = SimpleNamespace(
+            grps={'__datasource__': _PipelineGroup('__datasource__')},
+            nodes={None: _DataSourceNode()},
+        )
 
         if path is not None:
             self._store = PipelineStore(path, name)
             if self._store.exists():
-                self._load_db()
+                self.pipeline_id = self._store.fetch_all()['pipeline_id'] or self.pipeline_id
             else:
                 self._store.initialize(self.nodes[None], self.pipeline_id)
+            self._graph = None
 
-    def _load_db(self):
+    @property
+    def grps(self):
+        return (self._graph or self._read_graph()).grps
+
+    @property
+    def nodes(self):
+        return (self._graph or self._read_graph()).nodes
+
+    def _read_graph(self):
         data = self._store.fetch_all()
 
-        if data['pipeline_id']:
-            self.pipeline_id = data['pipeline_id']
-
+        ds = _DataSourceNode()
         if data['datasource']:
-            ds = _DataSourceNode()
             ds.schema = data['datasource']['schema']
             ds.targets = data['datasource']['targets']
-            self.nodes[None] = ds
 
-        self.grps = {'__datasource__': _PipelineGroup('__datasource__')}
+        grps = {'__datasource__': _PipelineGroup('__datasource__')}
         for name, d in data['grps'].items():
-            self.grps[name] = _PipelineGroup(
-                name=name, processor=d['processor'],
-                edges=d['edges'], method=d['method'], parent=d['parent'],
-                adapter=d['adapter'], params=d['params'], desc=d['desc'],
-            )
-
-        self.nodes = {None: self.nodes[None]}
+            grps[name] = _PipelineGroup(name=name, **d)
+        nodes = {None: ds}
         for name, d in data['nodes'].items():
-            node = _PipelineNode(
-                name=name, grp=d['grp'], processor=d['processor'],
-                edges=d['edges'], method=d['method'], adapter=d['adapter'],
-                params=d['params'], desc=d['desc'],
-            )
-            self.nodes[name] = node
+            nodes[name] = _PipelineNode(name=name, **d)
 
-        self._rebuild_derived_state()
+        for name, grp in grps.items():
+            if grp.parent in grps:
+                grps[grp.parent].children.append(name)
 
-    def _rebuild_derived_state(self):
-        """Rebuild grp.children, grp.nodes, and node.output_edges from self.grps/self.nodes.
-
-        Called after self.grps/self.nodes have been (re)populated from the DB,
-        whether by a full load or a partial sync.
-        """
-        for name, grp in self.grps.items():
-            if name != '__datasource__':
-                grp.children = []
-                grp.nodes = []
-
-        for name, grp in self.grps.items():
-            if name == '__datasource__':
+        for name, node in nodes.items():
+            if name is None or node.grp not in grps:
                 continue
-            if grp.parent and grp.parent in self.grps:
-                if name not in self.grps[grp.parent].children:
-                    self.grps[grp.parent].children.append(name)
-
-        for name, node in self.nodes.items():
-            if name is None:
-                continue
-            node.output_edges = []
-            if node.grp in self.grps and name not in self.grps[node.grp].nodes:
-                self.grps[node.grp].nodes.append(name)
-
-        for name, node in list(self.nodes.items()):
-            if name is None or node.grp not in self.grps:
-                continue
-            spec = node.get_spec(self.grps)
-            for dsl_string in spec.edges.values():
+            grps[node.grp].nodes.append(name)
+            for dsl_string in node.get_spec(grps).edges.values():
                 for src_name in referenced_nodes(dsl_string):
-                    if src_name in self.nodes:
-                        src_node = self.nodes[src_name]
-                        if name not in src_node.output_edges:
-                            src_node.output_edges.append(name)
+                    if src_name in nodes and name not in nodes[src_name].output_edges:
+                        nodes[src_name].output_edges.append(name)
+
+        return SimpleNamespace(grps=grps, nodes=nodes)
 
     def _db_write(self, fn):
         if self._store is not None:
             self._store.execute(fn)
 
-    def sync(self):
-        """Update in-memory PipelineBuilder state to match the SQLite DB.
-
-        DB is always the source of truth. Each element is compared and
-        overwritten if different. After applying all changes, children,
-        grp.nodes, and output_edges are fully rebuilt.
-
-        Returns:
-            dict: {
-                'datasource': 'updated' | 'skip',
-                'grps': {'added': [...], 'removed': [...], 'updated': [...]},
-                'nodes': {'added': [...], 'removed': [...], 'updated': [...]},
-            }
-
-        Raises:
-            ValueError: If PipelineBuilder has no DB path.
-        """
-        if self._store is None:
-            raise ValueError("PipelineBuilder has no DB path; cannot sync")
-
-        changes = {
-            'datasource': 'skip',
-            'grps': {'added': [], 'removed': [], 'updated': []},
-            'nodes': {'added': [], 'removed': [], 'updated': []},
-        }
-
-        data = self._store.fetch_all()
-
-        # datasource
-        db_ds = data['datasource']
-        ds = self.nodes[None]
-        if db_ds and (db_ds['schema'] != ds.schema or db_ds['targets'] != ds.targets):
-            ds.schema = db_ds['schema']
-            ds.targets = db_ds['targets']
-            ds.update_spec()
-            changes['datasource'] = 'updated'
-
-        # grps
-        db_grps = data['grps']
-        mem_grp_names = set(self.grps.keys()) - {'__datasource__'}
-        db_grp_names = set(db_grps.keys())
-
-        for name in mem_grp_names - db_grp_names:
-            del self.grps[name]
-            changes['grps']['removed'].append(name)
-
-        for name in db_grp_names - mem_grp_names:
-            d = db_grps[name]
-            self.grps[name] = _PipelineGroup(
-                name=name, processor=d['processor'],
-                edges=d['edges'], method=d['method'], parent=d['parent'],
-                adapter=d['adapter'], params=d['params'], desc=d['desc'],
-            )
-            changes['grps']['added'].append(name)
-
-        for name in mem_grp_names & db_grp_names:
-            d = db_grps[name]
-            grp = self.grps[name]
-            changed = grp.diff(d['processor'], d['edges'], d['method'],
-                               d['parent'], d['adapter'], d['params'])
-            if changed or grp.desc != d['desc']:
-                grp.processor = d['processor']
-                grp.edges = d['edges']
-                grp.method = d['method']
-                grp.parent = d['parent']
-                grp.adapter = d['adapter']
-                grp.params = d['params']
-                grp.desc = d['desc']
-                grp.update_attrs()
-                changes['grps']['updated'].append(name)
-
-        # A grp's own field change doesn't touch its member nodes' db rows, so
-        # their attrs cache (which embeds the grp's inherited values) needs
-        # invalidating here explicitly — the node loop below only catches
-        # changes to a node's *own* row.
-        affected_by_grp = set()
-        for name in changes['grps']['updated']:
-            affected_by_grp.update(self._get_all_nodes_in_grp(self.grps[name]))
-
-        # nodes
-        db_nodes = data['nodes']
-        mem_node_names = set(self.nodes.keys()) - {None}
-        db_node_names = set(db_nodes.keys())
-
-        for name in mem_node_names - db_node_names:
-            del self.nodes[name]
-            changes['nodes']['removed'].append(name)
-
-        for name in db_node_names - mem_node_names:
-            d = db_nodes[name]
-            node = _PipelineNode(
-                name=name, grp=d['grp'], processor=d['processor'],
-                edges=d['edges'], method=d['method'], adapter=d['adapter'],
-                params=d['params'], desc=d['desc'],
-            )
-            self.nodes[name] = node
-            changes['nodes']['added'].append(name)
-
-        for name in mem_node_names & db_node_names:
-            d = db_nodes[name]
-            node = self.nodes[name]
-            changed = node.diff(d['grp'], d['processor'], d['edges'],
-                                d['method'], d['adapter'], d['params'])
-            if changed or node.desc != d['desc'] or name in affected_by_grp:
-                node.grp = d['grp']
-                node.processor = d['processor']
-                node.edges = d['edges']
-                node.method = d['method']
-                node.adapter = d['adapter']
-                node.params = d['params']
-                node.desc = d['desc']
-                node.update_spec()
-                changes['nodes']['updated'].append(name)
-
-        self._rebuild_derived_state()
-
-        return changes
-
     @property
     def datasource(self):
         return self.nodes[None]
 
+    @_operation
     def set_datasource(self, schema, targets=None):
         """Define the input data schema and target columns.
 
@@ -1148,6 +1024,7 @@ class PipelineBuilder:
         """
         _check_data_compatibility(self.datasource.schema, data)
 
+    @_operation
     def build(self):
         """Resolve group inheritance and return an immutable, published :class:`Pipeline`.
 
@@ -1180,6 +1057,7 @@ class PipelineBuilder:
         self._version(pipeline)
         return pipeline
 
+    @_operation
     def draft(self):
         """The same snapshot :meth:`build` makes, unregistered.
 
@@ -1240,8 +1118,11 @@ class PipelineBuilder:
             pipeline.version = current.version
             pipeline.status = PUBLISHED
             return
-        self._store.publish(pipeline, self)
+        detached = self.copy()
+        detached.pipeline_id = self.pipeline_id
+        self._store.publish(pipeline, detached)
 
+    @_operation
     def copy(self):
         """Return a deep copy of the entire pipeline.
 
@@ -1249,10 +1130,13 @@ class PipelineBuilder:
             PipelineBuilder: New pipeline with all groups and nodes copied.
         """
         ret = PipelineBuilder()
-        ret.grps = {k: v.copy() for k, v in self.grps.items()}
-        ret.nodes = {k: v.copy() for k, v in self.nodes.items()}
+        ret._graph = SimpleNamespace(
+            grps={k: v.copy() for k, v in self.grps.items()},
+            nodes={k: v.copy() for k, v in self.nodes.items()},
+        )
         return ret
 
+    @_operation
     def copy_nodes(self, node_names):
         """Return a copy containing the specified nodes and all their ancestors.
 
@@ -1391,6 +1275,7 @@ class PipelineBuilder:
             self.grps[child_name].update_attrs()
             self._cascade_clear_attrs(child_name)
 
+    @_operation
     def set_grp(
             self, name, processor=None, edges=None, method=None, parent=None, adapter=None, params=None, desc=None, exist='diff'
         ):
@@ -1513,6 +1398,7 @@ class PipelineBuilder:
     def get_grp(self, name):
         return self.grps.get(name, None)
     
+    @_operation
     def rename_grp(self, name_from, name_to):
         self._validate_name(name_to)
 
@@ -1546,6 +1432,7 @@ class PipelineBuilder:
             conn.execute("UPDATE grps SET parent = ? WHERE parent = ?", (name_to, name_from))
         self._db_write(_do_rename)
 
+    @_operation
     def remove_grp(self, name):
         if name not in self.grps:
             raise ValueError(f"Group '{name}' not found")
@@ -1564,6 +1451,7 @@ class PipelineBuilder:
         del self.grps[name]
         self._db_write(lambda conn: conn.execute("DELETE FROM grps WHERE name = ?", (name,)))
 
+    @_operation
     def get_parents(self, node_name):
         if node_name not in self.nodes:
             return []
@@ -1594,6 +1482,7 @@ class PipelineBuilder:
         """
         return _select_node_names(self.nodes, query)
 
+    @_operation
     def remove_node(self, name):
         if name not in self.nodes:
             raise ValueError(f"Node '{name}' not found")
@@ -1636,6 +1525,7 @@ class PipelineBuilder:
                         if node_name not in parent_node.output_edges:
                             parent_node.output_edges.append(node_name)
 
+    @_operation
     def set_node(
         self, name, grp, processor=None, edges=None, method=None, adapter=None, params=None, desc=None, exist='diff'
     ):
@@ -1770,6 +1660,7 @@ class PipelineBuilder:
     def get_node(self, name):
         return self.nodes.get(name, None)
 
+    @_operation
     def get_node_spec(self, name):
         """Fully resolved :class:`ProcessorSpec` for a node (group hierarchy merged).
 
@@ -1785,6 +1676,7 @@ class PipelineBuilder:
         node = self.get_node(name)
         return node.get_spec(self.grps)
 
+    @_operation
     def desc_pipeline(self, max_depth=None, direction='TD'):
         """파이프라인 구조를 Mermaid Markdown으로 반환
 
@@ -1794,6 +1686,7 @@ class PipelineBuilder:
         """
         return desc_pipeline(self, max_depth, direction)
 
+    @_operation
     def desc_node(self, node_name, direction='TD', show_params=False):
         """특정 노드까지의 연결 구조를 Mermaid Markdown으로 반환
 

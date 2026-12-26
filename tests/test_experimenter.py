@@ -945,7 +945,7 @@ class TestSaveLoad:
         meta = exp._store.fetch()
         assert meta['name'] == exp.name
         assert set(meta.keys()) == {'name', 'data_name', 'data_version', 'title',
-                                    'pipeline_version'}
+                                    'pipeline_version', 'created_at'}
 
     def test_splitters_live_in_the_store(self, exp):
         """Not a side file — the store owns them, as a blob (sklearn splitters
