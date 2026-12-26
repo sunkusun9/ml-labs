@@ -10,6 +10,7 @@ from ._trial import Trial
 from ._edge_dsl import parse, eval_expr, referenced_nodes
 from ._logger import resolve_logger
 from ._os_log import OsLogMixin
+from ._lock import OperationLock, OperationMixin, operation
 from ._pipeline import Pipeline, data_edges_stale, split_inputs_changed
 from ._serialize import _obj_to_ref, serialize_value
 from ._common import (resolve_common_status, require_built_pipeline,
@@ -44,7 +45,7 @@ class TrainFold:
         return None
 
 
-class Trainer(OsLogMixin):
+class Trainer(OperationMixin, OsLogMixin):
     """Runs cross-validation training on a subset of Pipeline nodes.
 
     No ``Project`` dependency, and nothing to inject but a ``datastore`` and a
@@ -106,6 +107,7 @@ class Trainer(OsLogMixin):
         self.splitter_params = splitter_params if splitter_params is not None else {}
         self.cache = cache
         self._store = TrainerStore(self.path)
+        self._lock = OperationLock(self.path)
         self.node_store = NodeStore(self.path)
         self.predictor_path = self.path / '__predictors'
         self.predictor_store = NodeStore(self.predictor_path)
@@ -115,27 +117,14 @@ class Trainer(OsLogMixin):
 
         split_indices = self._make_splits()
         self.train_folds = self._make_train_folds(split_indices)
-        self.save()
-        self._created_at = self._store.fetch()['created_at']
+        with self._lock.hold('create', f"Trainer {name!r}"):
+            self._save()
+            self._mark_changed()
 
-    def refresh(self, logger=None):
-        meta = self._store.fetch() if TrainerStore.stored_at(self.path) else None
-        if meta is None:
-            raise RuntimeError(f"Trainer {self.name!r} no longer exists at {self.path}")
-        changed = []
-        if meta['created_at'] != self._created_at:
-            changed.append('recreated')
-        else:
-            if meta['data_version'] != self.data_version:
-                changed.append(f"data v{meta['data_version']}")
-            if meta['pipeline_version'] != self.pipeline_version:
-                changed.append(f"pipeline v{meta['pipeline_version']}")
-        if changed:
-            self.__dict__.update(
-                Trainer.load_trainer(self.path, self.datastore, cache=self.cache).__dict__)
-            resolve_logger(logger).info(
-                f"Trainer {self.name!r} was changed elsewhere, reloaded: {', '.join(changed)}")
-        return changed
+    def _reopen(self):
+        fresh = vars(Trainer.load_trainer(self.path, self.datastore, cache=self.cache))
+        del fresh['_lock']
+        self.__dict__.update(fresh)
 
     @staticmethod
     def load_trainer(path, datastore, cache=None):
@@ -180,17 +169,14 @@ class Trainer(OsLogMixin):
         trainer.splitter_params = splits.get('splitter_params') or {}
         trainer.cache = cache
         trainer._store = store
-        trainer._created_at = meta['created_at']
+        trainer._lock = OperationLock(path)
+        trainer._change_id = meta['change_id']
         trainer.node_store = NodeStore(path)
         trainer.predictor_path = path / '__predictors'
         trainer.predictor_store = NodeStore(trainer.predictor_path)
         trainer.predictor_defs = PredictorStore(trainer.predictor_path)
-        trainer.pipeline = Pipeline.empty()
+        trainer.pipeline = store.load_pipeline() or Pipeline.empty()
         trainer.train_folds = trainer._make_train_folds(splits.get('split_indices'))
-
-        pipeline = store.load_pipeline()
-        if pipeline is not None:
-            trainer._adopt(pipeline)
         return trainer
 
     @property
@@ -239,6 +225,7 @@ class Trainer(OsLogMixin):
     # node selection
     # ------------------------------------------------------------------
 
+    @operation
     def set_pipeline(self, pipeline):
         """Adopt an already-loaded Pipeline. It must be a published version.
 
@@ -282,10 +269,6 @@ class Trainer(OsLogMixin):
         """
         require_built_pipeline(pipeline)
         require_published_pipeline(pipeline)
-        self.refresh()
-        return self._adopt(pipeline)
-
-    def _adopt(self, pipeline):
         pipeline.check_data_compatibility(self.data)
         # See Experimenter.set_pipeline: the empty Pipeline means nothing has
         # been adopted, so there is nothing to invalidate against.
@@ -579,6 +562,7 @@ class Trainer(OsLogMixin):
         if self.cache is not None:
             self.cache.clear_nodes(affected)
 
+    @operation
     def reset_nodes(self, nodes):
         """Drop *nodes*' artifacts so the next :meth:`train` rebuilds them.
 
@@ -594,8 +578,7 @@ class Trainer(OsLogMixin):
         A Predictor already retired stays that way — a rebuild request is not
         a resurrection.
         """
-        self.refresh()
-        affected, predictor_names = self._reach_of(nodes)
+        affected,predictor_names = self._reach_of(nodes)
         self._drop_artifacts(affected, predictor_names)
         for name in affected & predictor_names:
             if self.predictor_defs.get_status(name) != RETIRED:
@@ -652,6 +635,7 @@ class Trainer(OsLogMixin):
                                  if self.predictor_defs.get_status(n) != RETIRED),
         }
 
+    @operation
     def rebind_data(self, version=None):
         """Move this Trainer to another version of its dataset.
 
@@ -672,8 +656,7 @@ class Trainer(OsLogMixin):
             ValueError: The new data does not fit the adopted Pipeline's
                 DataSource.
         """
-        self.refresh()
-        version = self.datastore.resolve_version(self.data_name, version)
+        version =self.datastore.resolve_version(self.data_name, version)
         plan = self.data_stale(version)
         if version == self.data_version:
             return plan
@@ -703,6 +686,7 @@ class Trainer(OsLogMixin):
             for fold in self.train_folds
         ]
 
+    @operation
     def remove_predictor(self, name):
         """Erase *name* from this Trainer entirely — definition, artifacts,
         history.
@@ -725,6 +709,7 @@ class Trainer(OsLogMixin):
             self.cache.clear_nodes([name])
         self.save()
 
+    @operation
     def purge_retired(self):
         """Remove every retired Predictor. Returns the names removed."""
         names = self.predictor_defs.list_names(status=RETIRED)
@@ -804,6 +789,7 @@ class Trainer(OsLogMixin):
                 jobs.append(Job(name, spec, split_idx, 0, flow, need_gpu=need_gpu))
         return jobs
 
+    @operation
     def train(self, predictors=None, n_jobs=1, gpu_id_list=None, logger=None):
         """Train *predictors* and the Pipeline nodes they read, across all splits.
 
@@ -849,7 +835,6 @@ class Trainer(OsLogMixin):
         from ._tracker import LoggerExecuteTracker, NodeInfoTracker
 
         logger = resolve_logger(logger)
-        self.refresh(logger)
         pipeline = self.pipeline
         pipeline.check_data_compatibility(self.data)
 
@@ -1076,8 +1061,12 @@ class Trainer(OsLogMixin):
     # save / load
     # ------------------------------------------------------------------
 
+    @operation
     def save(self):
         """Persist meta and splits. Artifacts and Predictors save themselves."""
+        self._save()
+
+    def _save(self):
         split_indices = self._current_split_indices()
         self._store.save({
             'name': self.name,

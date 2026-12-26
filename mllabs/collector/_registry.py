@@ -1,9 +1,11 @@
 import functools
 import shutil
+from contextlib import nullcontext
 from pathlib import Path
 
 from ._collect_hist import CollectHist
 from ._store import CollectorEntity, CollectorStore, _validate_collector, _validate_connector
+from .._lock import operation
 from .._serialize import resolve_processor, resolve_instance, resolve_ref_values
 from .._pipeline import _validate_params
 
@@ -43,31 +45,20 @@ class Collectors:
             the registry is memory-only — nothing is persisted, history included.
         datastore (DataStore, optional): Where a ``data_param`` dataset is
             read from. Needed only by Collectors that declare one.
+        operation (callable, optional): The owning Experimenter's lock, taken
+            by every method that changes the registry.
     """
 
-    def __init__(self, path=None, datastore=None):
+    def __init__(self, path=None, datastore=None, operation=None):
         self.path = Path(path) if path is not None else None
         self._store = CollectorStore(self.path) if self.path is not None else None
+        self._operation = operation or (lambda name, logger=None: nullcontext())
         self.datastore = datastore
-        self.collectors = {}
-        self._definitions = {}
-        self.refresh()
+        self.collectors = {} if self._store is None else {
+            e.name: self._build(e, self._store.get_params(e.name))
+            for e in self._store.list_entities()
+        }
         self.hist = CollectHist(self.path) if self.path is not None else None
-
-    def refresh(self):
-        if self._store is None:
-            return []
-        stored = {e.name: (e, self._store.get_params(e.name))
-                  for e in self._store.list_entities()}
-        changed = sorted(n for n in stored.keys() | self._definitions.keys()
-                         if stored.get(n) != self._definitions.get(n))
-        if changed:
-            self.collectors = {
-                n: self._build(*d) if n in changed else self.collectors[n]
-                for n, d in stored.items()
-            }
-            self._definitions = stored
-        return changed
 
     @staticmethod
     def stored_data_bindings(path):
@@ -117,6 +108,7 @@ class Collectors:
     # registration
     # ------------------------------------------------------------------
 
+    @operation
     def set_collector(self, name, collector, connector, path=None, params=None,
                       data_version=None, exist='skip'):
         """Build and register a Collector from its parts.
@@ -159,7 +151,6 @@ class Collectors:
         _validate_collector(collector, where)
         _validate_connector(connector, where)
         _validate_params(params, where)
-        self.refresh()
         if name in self.collectors:
             if exist == 'skip':
                 return self.collectors[name]
@@ -183,18 +174,16 @@ class Collectors:
         self.collectors[name] = obj
         if self._store is not None:
             self._store.register(entity, params)
-            self._definitions[name] = (self._store.get_entity(name), self._store.get_params(name))
         return obj
 
     def get_collector(self, name):
         return self.collectors.get(name)
 
+    @operation
     def remove_collector(self, name):
         """Drop *name* — its definition, its ``hist`` rows and its ``path``
         directory, which is the Collector's own storage."""
-        self.refresh()
         obj = self.collectors.pop(name, None)
-        self._definitions.pop(name, None)
         if self._store is not None:
             self._store.remove(name)
         if self.hist is not None:
@@ -206,6 +195,7 @@ class Collectors:
     def names(self):
         return list(self.collectors)
 
+    @operation
     def remove_results(self, node_name):
         """Drop everything collected for *node_name* — data and history both.
 

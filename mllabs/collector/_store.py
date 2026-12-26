@@ -2,6 +2,7 @@ import json
 import sqlite3
 from pathlib import Path
 
+from .._common import open_db
 from .._serialize import serialize_to_json, deserialize_from_json
 from .._pipeline import _ref_hint
 
@@ -104,11 +105,11 @@ class CollectorStore:
         self.path = Path(path)
         self.db_path = self.path / f'{name}.db'
         self.path.mkdir(parents=True, exist_ok=True)
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with open_db(self.db_path) as conn:
             conn.executescript(_SCHEMA_SQL)
 
     def register(self, entity, params=None):
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with open_db(self.db_path) as conn:
             conn.execute(
                 "INSERT OR REPLACE INTO collectors "
                 "(name, collector, connector, params, path, data_version) "
@@ -118,11 +119,11 @@ class CollectorStore:
             )
 
     def remove(self, name):
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with open_db(self.db_path) as conn:
             conn.execute("DELETE FROM collectors WHERE name = ?", (name,))
 
     def get_params(self, name):
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with open_db(self.db_path) as conn:
             conn.row_factory = sqlite3.Row
             row = conn.execute(
                 "SELECT params FROM collectors WHERE name = ?", (name,)
@@ -132,7 +133,7 @@ class CollectorStore:
         return deserialize_from_json(row['params'])
 
     def get_entity(self, name):
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with open_db(self.db_path) as conn:
             conn.row_factory = sqlite3.Row
             row = conn.execute(
                 "SELECT * FROM collectors WHERE name = ?", (name,)
@@ -140,13 +141,13 @@ class CollectorStore:
         return self._row_to_entity(row) if row else None
 
     def list_entities(self):
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with open_db(self.db_path) as conn:
             conn.row_factory = sqlite3.Row
             rows = conn.execute("SELECT * FROM collectors ORDER BY rowid").fetchall()
         return [self._row_to_entity(r) for r in rows]
 
     def names(self):
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with open_db(self.db_path) as conn:
             return [r[0] for r in conn.execute(
                 "SELECT name FROM collectors ORDER BY rowid").fetchall()]
 

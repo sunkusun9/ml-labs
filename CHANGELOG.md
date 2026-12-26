@@ -16,9 +16,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `@kind:name` references in issue text, such as `@trial:b16` or
   `@data:train/v2`. `project.resolve(ref)` returns the object and
   `project.issues.list(ref=...)` the issues that mention it (#163)
-- `Experimenter.refresh()`, `Trainer.refresh()` and `Collectors.refresh()`
-  pick up what another process changed. Running, adopting, rebinding and
-  opening through a `Project` call them, and a reload is logged (#165)
+- An Experimenter or Trainer is locked while an operation changes it: running,
+  adopting a pipeline, rebinding data, resetting, removing, registering
+  Collectors and promoting. A second operation, from another process or another
+  object, fails at once with `mllabs.LockedError`, which names the process, its
+  operation and when it started. The lock goes away when its process dies.
+  Queries take no lock (#170)
+- An open Experimenter or Trainer that another process changed reopens itself
+  when its next operation starts, and logs it (#165, #170)
 
 ### Changed
 
@@ -32,10 +37,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   by an earlier version cannot be edited or built (#168)
 - `project.experimenters` and `project.trainers` drop names that another
   process removed (#165)
-- The Experimenter and Trainer databases have a new `created_at` column. Ones
-  written by earlier versions cannot be opened (#165)
+- The Experimenter and Trainer databases have a new `change_id` column. Ones
+  written by earlier versions cannot be opened (#170)
+- `publish_pipeline`, `update_data` and `remove_trial` lock every run they
+  affect before changing anything. Redefining a Trial needs every Experimenter
+  to be idle; adding a new one does not (#170)
 
 ### Fixed
+
+- Nodes built while another process adopted a new pipeline were kept as results
+  of the new version (#170)
+- Opening an Experimenter or Trainer saved its settings again, which could undo
+  a change another process had just made. Opening now writes nothing (#170)
+- Database files stayed open after use, so on Windows removing or replacing an
+  Experimenter or Trainer could fail with `PermissionError` (#170)
 
 - A group could be put under its own child, a group could be renamed to the
   name of a node, and a node could join a group whose edges name a removed

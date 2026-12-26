@@ -133,7 +133,7 @@ class ProjectRefs:
             return project.trainers[target]
         owner, _, item = target.partition('/')
         if kind == 'collector':
-            return project.experimenters[owner].collectors.get_collector(item)
+            return project.get_collector(owner, item)
         if kind == 'predictor':
             return project.trainers[owner].predictor_defs.get_by_name(item)
         return project.issues.file(int(owner), item)
@@ -161,7 +161,7 @@ class ProjectRefs:
             found = target in project.list_trainers()
         elif kind == 'collector':
             found = (owner in project.list_experimenters()
-                     and item in project.experimenters[owner].collectors)
+                     and project.get_collector(owner, item) is not None)
         elif kind == 'predictor':
             found = (owner in project.list_trainers()
                      and project.trainers[owner].predictor_defs.get_by_name(item) is not None)

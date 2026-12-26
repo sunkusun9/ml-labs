@@ -80,6 +80,19 @@ project.experimenters['cv5'] is e      # True
 
 `list_experimenters()` answers the cheaper question — which names exist — without opening anything.
 
+### Using a project from two places
+
+Two notebooks, or a notebook and a script, can have the same project open. Each Experimenter and Trainer is locked while an operation changes it, so a second one fails at once instead of mixing results:
+
+```
+LockedError: Experimenter 'cv5' is in use, so 'publish_pipeline' cannot start:
+process 4312 is running 'exp' since 2026-12-26T11:06:41+00:00
+```
+
+Queries such as `status()` work during a run, and so does adding new Trials. The lock goes away when its process ends, even if it was killed.
+
+An object you already hold follows changes made elsewhere when its next operation starts. Until then, values such as `e.pipeline_version` can be out of date; `project.status()` always reads the current ones.
+
 ## Where the project stands
 
 ```python

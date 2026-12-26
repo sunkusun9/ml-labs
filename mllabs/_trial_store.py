@@ -46,7 +46,7 @@ import re
 import sqlite3
 from pathlib import Path
 
-from ._common import utc_now
+from ._common import open_db, utc_now
 from ._store import ArtifactStore
 from ._trial import Trial
 
@@ -102,7 +102,7 @@ class TrialStore(ArtifactStore):
     def __init__(self, path, name='trials'):
         self.db_path = Path(path) / f'{name}.db'
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with open_db(self.db_path) as conn:
             conn.executescript(_SCHEMA_SQL)
 
     # ------------------------------------------------------------------
@@ -118,7 +118,7 @@ class TrialStore(ArtifactStore):
         Args:
             trial (Trial): Trial to register.
         """
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with open_db(self.db_path) as conn:
             conn.execute(
                 "INSERT OR REPLACE INTO trials "
                 "(name, desc, processor, method, adapter, params, edges, tag, "
@@ -142,7 +142,7 @@ class TrialStore(ArtifactStore):
         just backed by its own table rather than derived from the rows it
         names, since a Trial name (unlike a version) is never reused.
         """
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with open_db(self.db_path) as conn:
             cur = conn.execute("INSERT INTO trial_seq DEFAULT VALUES")
             return cur.lastrowid
 
@@ -172,7 +172,7 @@ class TrialStore(ArtifactStore):
         Collectors' own data, which no single store can see: that is
         ``Project.remove_trial(name)``.
         """
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with open_db(self.db_path) as conn:
             conn.execute("DELETE FROM trials WHERE name = ?", (name,))
 
     def has(self, trial):
@@ -201,7 +201,7 @@ class TrialStore(ArtifactStore):
 
     def get_by_name(self, name):
         """Stored definition for *name* as a :class:`~mllabs.Trial`, or ``None``."""
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with open_db(self.db_path) as conn:
             conn.row_factory = sqlite3.Row
             row = conn.execute(
                 "SELECT * FROM trials WHERE name = ?", (name,)
@@ -242,7 +242,7 @@ class TrialStore(ArtifactStore):
         if where:
             sql += " WHERE " + " AND ".join(where)
         sql += " ORDER BY rowid"
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with open_db(self.db_path) as conn:
             conn.row_factory = sqlite3.Row
             rows = conn.execute(sql, params).fetchall()
         return [self._row_to_trial(r) for r in rows]
@@ -297,7 +297,7 @@ class TrialStore(ArtifactStore):
                 ``train_shape``, ``warnings``, and, on failure, ``error``.
                 JSON-encoded.
         """
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with open_db(self.db_path) as conn:
             conn.execute(
                 "INSERT OR REPLACE INTO experiment_hist "
                 "(trial_name, experimenter, outer_idx, inner_idx, "
@@ -328,7 +328,7 @@ class TrialStore(ArtifactStore):
         if where:
             sql += " WHERE " + " AND ".join(where)
         sql += " ORDER BY trial_name, experimenter, outer_idx, inner_idx"
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with open_db(self.db_path) as conn:
             conn.row_factory = sqlite3.Row
             rows = conn.execute(sql, params).fetchall()
         result = []
@@ -362,7 +362,7 @@ class TrialStore(ArtifactStore):
         sql = "DELETE FROM experiment_hist"
         if where:
             sql += " WHERE " + " AND ".join(where)
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with open_db(self.db_path) as conn:
             conn.execute(sql, params)
 
     def __repr__(self):
