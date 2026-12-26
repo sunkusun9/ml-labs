@@ -13,6 +13,7 @@ from ._predictor import Predictor
 from ._predictor_store import PredictorStore
 from ._project import Project
 from ._data_store import DataStore
+from ._issues import Issue, Issues
 from .collector import Collector, Collectors, CollectHist, CollectorEntity, CollectorStore, MetricCollector, ProbToLabel, StackingCollector, ModelAttrCollector, SHAPCollector, OutputCollector, ProcessCollector
 from .filter import DataFilter, RandomFilter, IndexFilter
 
@@ -49,6 +50,8 @@ __all__ = [
     'PredictorStore',
     'Project',
     'DataStore',
+    'Issue',
+    'Issues',
     'BaseLogger',
     'DefaultLogger',
     'ProgressSessionLogger',

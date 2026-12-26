@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `project.issues` keeps hypotheses and conclusions with the project, one
+  markdown file per issue: `add`, `note`, `close`, `reopen`, `get`, `list`,
+  `file` and `check`. Files, matplotlib figures and DataFrames can be attached
+  (#163)
+- `@kind:name` references in issue text, such as `@trial:b16` or
+  `@data:train/v2`. `project.resolve(ref)` returns the object and
+  `project.issues.list(ref=...)` the issues that mention it (#163)
+
 ## [0.12.0] - 2026-12-25
 
 `Project` covers the stretch between running Trials and training the chosen

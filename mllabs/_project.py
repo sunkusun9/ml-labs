@@ -21,6 +21,8 @@ from ._trial import Trial
 from ._trial_store import TrialStore
 from ._project_store import ProjectStore
 from ._common import error_payload
+from ._issues import Issues
+from ._refs import ProjectRefs
 from .analysis import ProjectAnalysis
 
 
@@ -68,6 +70,7 @@ class Project:
         self.store = ProjectStore(self.path)
         self.datasets = DataStore(self.path / 'data')
         self.analysis = ProjectAnalysis(self)
+        self.issues = Issues(self)
         self._pipeline = None
         self._experimenters = {}
         self._trainers = {}
@@ -1270,6 +1273,9 @@ class Project:
         Pipeline copy. What is lost is what their provenance points at.
         """
         self._pipeline_store().remove_version(version)
+
+    def resolve(self, ref):
+        return ProjectRefs(self).resolve(ref)
 
     def _pipeline_store(self):
         return self.pipeline._store
