@@ -37,7 +37,7 @@ class Project:
           data/               DataStore — named, versioned datasets
           pipeline/           pipeline.db — the working copy, which is the
                                builder itself and never a version — plus
-                               v{n}.pkl and v{n}_builder.pkl per published one
+                               v{n}.pkl and v{n}_builder.db per published one
           exp/{name}/         Experimenter — its own store, Pipeline copy,
                                NodeStore and Collectors, all self-contained
           trainers/{name}/    Trainer (same, own NodeStore)
@@ -1251,12 +1251,11 @@ class Project:
         minting: nothing was defined, so nothing was changed. Version 1 is the
         first real definition.
         """
-        from ._pipeline import Pipeline, PipelineBuilder
+        from ._pipeline import Pipeline
         store = self._pipeline_store()
         if store.list_versions():
             return
-        store.publish(Pipeline.empty(self.pipeline.pipeline_id),
-                      PipelineBuilder(), version=0)
+        store.publish(Pipeline.empty(self.pipeline.pipeline_id), version=0)
 
     def list_pipeline_versions(self):
         """Every published version: ``{version, path, builder_path}`` rows.

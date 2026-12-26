@@ -112,10 +112,13 @@ PipelineBuilder  — 가변. grps 계층, SQLite(pipeline.db), set_grp/set_node
 - `set_grp(exist='diff'|'skip'|'error'|'replace')`, `set_node(exist=...)`, `rename_grp`, `remove_grp`, `remove_node`
   - `role`/`tag` 파라미터 없음
   - **`processor`/`adapter`/`params` 스펙 검증** (`_validate_processor`/`_validate_adapter`/`_validate_params`) — 산 객체를 넘기면 `TypeError`. "Lazy resolution" 섹션 참조
-- `build()` → `Pipeline`(published, 버전 발급 — db 없으면 `ValueError`) / `draft()` → 같은 스냅샷을 등록 없이(`version=None, status='draft'`). 둘 다 `_snapshot()`을 공유
+- `build()` → `Pipeline`(published, 버전 발급 — db 없으면 `ValueError`) / `draft()` → 같은 스냅샷을 등록 없이(`version=None, status='draft'`). `build()`가 `draft()`를 부른 뒤 번호를 준다
 - `get_node_names(query)`, `get_node_spec(name)`, `_find_descendants(name)`
-- **path가 있으면 db가 유일한 상태다** — 그래프를 들고 있지 않다. 공개 메소드는 `@_operation`이 시작할 때 `_read_graph()`로 한 번 읽어 그 호출 동안만 `_graph`에 두고(중첩 호출은 공유), 끝나면 버린다. 밖에서 보는 `nodes`/`grps`는 부를 때마다 새로 읽은 값이라 고쳐도 저장되지 않는다. 다른 프로세스의 변경이 항상 보이므로 동기화 메소드가 없다(노드 100개 읽기 약 4ms)
-  - db 없는 빌더(`PipelineBuilder()`, `copy()`)는 `_graph`가 곧 원본이라 계속 들고 있다
+- **db가 곧 그래프다** — 빌더는 정의를 하나도 들고 있지 않고, 메소드마다 필요한 행만 조회하고 쓴다. 노드/그룹 하나는 한 행, 상속은 부모 그룹 행들(`_read_chain`), 하위 그룹·소속 노드는 `WHERE`, 하위 노드·순환 검사는 재귀 쿼리. **전체를 읽는 건 결과가 전체인 것뿐**(`_Graph`): `build`/`draft`, `desc_*`, `nodes`/`grps`의 `items()`/`values()`
+  - SQL은 전부 `DefinitionSession`(`_pipeline_store.py`)에 있고 평범한 dict를 준다. `store.session(write=)`이 트랜잭션 하나 — 중첩 호출은 바깥 것에 합류하므로 검사와 저장이 같은 상태를 보고, 예외면 롤백된다. 메모리 상태를 되돌리는 코드가 없는 이유다
+  - **`refs(node, src)`**: 누가 누구를 읽나(`src` NULL = DataSource). 참조는 edges DSL 안에 있고 그룹에서 상속되기도 해서 SQL만으로는 역방향을 못 찾는다. `set_node`는 그 노드, `set_grp`는 아래 노드 전부의 행을 정의와 같은 트랜잭션에서 고친다(`_save_refs`). 없는 노드를 읽게 되는 정의는 여기서 거부
+  - `nodes`/`grps`는 조회용 뷰(`_Definitions`, `Mapping`)다. `p.nodes['std']`는 한 행을 읽고, 받은 객체를 고쳐도 저장되지 않는다
+  - path가 없으면(`PipelineBuilder()`, `copy()`) SQLite `:memory:` — 코드 경로가 하나다
 - **`serial` 없음** — 정의 변경을 표시하는 전역 신호를 두지 않는다. staleness는 `Pipeline.diff_from`의 값 비교, 버전은 `PipelineStore`의 단순 `max+1` 카운터가 담당(해시/dedup 없음)
 - `copy()`, `copy_nodes(node_names)` — 선택적 복사 (builder→builder)
 - `desc_pipeline(max_depth, direction)`, `desc_node(node_name, direction, show_params)`: Mermaid 다이어그램 — grp 계층이 필요하므로 **builder 전용**
@@ -141,13 +144,13 @@ PipelineBuilder  — 가변. grps 계층, SQLite(pipeline.db), set_grp/set_node
 - **`_PipelineGroup`**: 노드 그룹 — builder 내부 전용
   - 속성: `name`, `processor`, `edges`, `method`, `parent`, `adapter`, `params`, `desc`
   - `children`: 자식 그룹명 리스트, `nodes`: 소속 노드명 리스트
-  - `get_attrs(grps)`: 상위 그룹 속성 병합하여 **dict** 반환 (`desc`는 상속 안 됨) — 그룹은 실행 단위가 아니라 상속 해소용이라 `ProcessorSpec`이 아님. 캐시는 `self.attrs`/`update_attrs()`
+  - `get_attrs(grps)`: 상위 그룹 속성 병합하여 **dict** 반환 (`desc`는 상속 안 됨) — 그룹은 실행 단위가 아니라 상속 해소용이라 `ProcessorSpec`이 아님
   - `diff(processor, edges, method, parent, adapter, params)`: 달라진 필드명 리스트 반환 (`desc` 제외 → desc-only 변경은 rebuild 미유발)
 
 - **`_PipelineNode`**: 개별 노드 — builder 내부 전용
   - 속성: `name`, `grp`, `processor`, `edges`, `method`, `adapter`, `params`, `desc`
   - `output_edges`: 이 노드를 입력으로 사용하는 노드명 리스트
-  - `get_spec(grps)`: 그룹 속성과 노드 속성을 병합해 `ProcessorSpec` 반환(캐시 `self.spec`, 무효화 `update_spec()`)
+  - `get_spec(grps)`: 그룹 속성과 노드 속성을 병합해 `ProcessorSpec` 반환 — `grps`는 부모 사슬만 있으면 된다
   - `diff(grp, processor, edges, method, adapter, params)`: 달라진 필드명 리스트 반환 (`desc` 제외)
   - `set_grp`/`set_node`: `desc` 파라미터 수락; exist='diff' skip 경로에서도 `desc`는 업데이트됨
 
@@ -742,7 +745,7 @@ published라서 `versions` 테이블에 status 컬럼도 없다(행의 존재가
 - **`draft()`는 `build()`와 같은 스냅샷을 등록 없이 낸다**(`version=None, status='draft'`). 정의를 *보기* 위한 것 — `Project.stale_nodes`가 "지금 편집한 걸 채택하면 뭘 잃나"를 묻는 데 쓴다. 묻는 행위가 커밋이 되면 안 되므로. 채택은 불가: 번호가 없으면 그걸로 돈 실행이 무엇에 대한 것인지 말할 수 없고, Trial/Predictor를 대조할 대상도 없다
 - **강등이 없어서 pickle된 status가 영구히 정확하다.** `publish()`가 pickle 뜨기 전에 `status = PUBLISHED`를 박고, 그걸 뒤집는 호출이 없다 — 이미 내준 사본을 갱신할 방법이 없으므로 강등 가능한 상태를 두면 객체가 거짓말을 하게 된다. 상태를 둘로 줄인 이유 중 하나가 이것
 - **삭제는 최신만 불가**(`Project.remove_pipeline_version`). 최신이 곧 "번호를 안 주면 이것"이라, 지우면 다음 `set_experimenter`가 조용히 다른 정의를 채택한다. 그 외 버전은 자유 — 지워도 그걸로 돌린 것은 안 깨진다(각자 `pipeline.pkl` 사본을 가짐)
-- **publish는 built Pipeline과 빌더를 둘 다 저장**한다(`v{n}.pkl` / `v{n}_builder.pkl`). `build()`가 grp 상속을 해소해버려서 built 스냅샷은 편집 가능한 정의로 되돌아올 수 없기 때문 — 되돌리기 기능도, 빌더 스냅샷을 읽는 메소드도 아직 없고 파일만 남겨 그 문을 열어둔 것(빌더는 db와 끊긴 사본으로 저장한다)
+- **publish는 built Pipeline과 빌더를 둘 다 저장**한다(`v{n}.pkl` / `v{n}_builder.db`). `build()`가 grp 상속을 해소해버려서 built 스냅샷은 편집 가능한 정의로 되돌아올 수 없기 때문 — 되돌리기 기능도, 빌더 스냅샷을 읽는 메소드도 아직 없고 파일만 남겨 그 문을 열어둔 것(정의 행만 옮긴 별도 db. 읽을 땐 `PipelineBuilder(path, 'v1_builder').copy()` — 직접 `build()`하면 버전 번호가 1부터라 같은 디렉토리의 `v1.pkl`을 덮는다)
   - `versions`엔 **번호만** 있다. 파일 위치는 번호와 `pipeline.db`가 있는 디렉토리로 계산한다(`_version_files`) — 그래서 프로젝트를 옮기거나 복사해도 자기 파일만 읽고 지운다
 
 **게이트는 두 층이다.**
@@ -989,12 +992,12 @@ published라서 `versions` 테이블에 status 컬럼도 없다(행의 존재가
     {name}/v{n}.pkl                 #   버전마다 하나
 
   pipeline/                         # 프로젝트당 하나
-    pipeline.db                     # PipelineBuilder 노드/그룹 정의(= open 버전)
+    pipeline.db                     # PipelineBuilder 노드/그룹 정의(= open 버전) + refs(node, src)
                                     #   + versions(version PK)
                                     #   status 컬럼 없음 — 행이 있으면 published,
                                     #   draft는 여기 안 온다
     v{n}.pkl                        # 버전별 빌드 결과 Pipeline — 채택용
-    v{n}_builder.pkl                # 그 버전을 낸 빌더 — built 스냅샷은 grp가 해소돼
+    v{n}_builder.db                 # 그 버전을 낸 정의의 사본 — built 스냅샷은 grp가 해소돼
                                     #   편집 가능한 정의로 돌아올 수 없으므로 별도로 남긴다
 
   exp/{name}/                       # Experimenter — 이름이 곧 식별자, 디렉토리 하나로 자족

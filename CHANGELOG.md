@@ -22,14 +22,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- `PipelineBuilder` with a database reads it for every operation instead of
-  keeping a copy in memory, so `build()` can no longer publish an outdated
-  definition. `p.nodes` and `p.grps` return the state at the time of the call:
-  changing the returned objects changes nothing (#165)
+- `PipelineBuilder` keeps no definitions in memory. Each method queries and
+  writes only the rows it needs, in one transaction, so `build()` can no longer
+  publish an outdated definition and a failed edit leaves nothing behind.
+  `p.nodes` and `p.grps` are read-only views: changing a returned object
+  changes nothing (#165, #168)
+- `pipeline.db` has a new `refs` table, and a published version stores its
+  definitions as `v{n}_builder.db` instead of a pickle. A `pipeline.db` written
+  by an earlier version cannot be edited or built (#168)
 - `project.experimenters` and `project.trainers` drop names that another
   process removed (#165)
 - The Experimenter and Trainer databases have a new `created_at` column. Ones
   written by earlier versions cannot be opened (#165)
+
+### Fixed
+
+- A group could be put under its own child, a group could be renamed to the
+  name of a node, and a node could join a group whose edges name a removed
+  node. All three now raise `ValueError` (#168)
 
 ### Removed
 

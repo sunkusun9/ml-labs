@@ -1,20 +1,23 @@
 """SQLite persistence for Pipeline groups, nodes, and datasource.
 
-All table/schema knowledge lives here. Pipeline deals only with in-memory
-_PipelineGroup/_PipelineNode/_DataSourceNode objects and plain dicts returned
-by fetch_all(); it does not know column names or table structure.
+All table/schema knowledge lives here. The database is the graph: a
+:class:`DefinitionSession` answers questions about it with queries and hands
+out plain dicts, one row at a time unless everything is asked for.
 """
 import json
 import pickle as pkl
 import sqlite3
+from contextlib import contextmanager
 from pathlib import Path
 
+from ._serialize import deserialize_from_json, serialize_to_json
+
 _SCHEMA_SQL = """
-    CREATE TABLE IF NOT EXISTS meta (
+    CREATE TABLE meta (
         key TEXT PRIMARY KEY,
         value TEXT
     );
-    CREATE TABLE IF NOT EXISTS grps (
+    CREATE TABLE grps (
         name TEXT PRIMARY KEY,
         processor TEXT,
         edges TEXT,
@@ -24,7 +27,8 @@ _SCHEMA_SQL = """
         params TEXT,
         desc TEXT
     );
-    CREATE TABLE IF NOT EXISTS nodes (
+    CREATE INDEX grps_parent ON grps(parent);
+    CREATE TABLE nodes (
         name TEXT PRIMARY KEY,
         grp TEXT NOT NULL,
         processor TEXT,
@@ -34,15 +38,28 @@ _SCHEMA_SQL = """
         params TEXT,
         desc TEXT
     );
-    CREATE TABLE IF NOT EXISTS datasource (
+    CREATE INDEX nodes_grp ON nodes(grp);
+    CREATE TABLE refs (
+        node TEXT NOT NULL,
+        src TEXT,
+        UNIQUE (node, src)
+    );
+    CREATE INDEX refs_src ON refs(src);
+    CREATE TABLE datasource (
         id INTEGER PRIMARY KEY CHECK (id = 1),
         schema TEXT NOT NULL,
         targets TEXT NOT NULL
     );
-    CREATE TABLE IF NOT EXISTS versions (
+    CREATE TABLE versions (
         version INTEGER PRIMARY KEY
     );
+    INSERT INTO datasource (id, schema, targets) VALUES (1, '{}', '[]');
+    INSERT INTO grps (name, edges, params) VALUES ('__datasource__', '{}', '{}');
 """
+
+_GRP_COLUMNS = ('name', 'processor', 'edges', 'method', 'parent', 'adapter', 'params', 'desc')
+_NODE_COLUMNS = ('name', 'grp', 'processor', 'edges', 'method', 'adapter', 'params', 'desc')
+_JSON_COLUMNS = {'processor', 'edges', 'adapter', 'params'}
 
 #: A version in ``versions``. Every row is one: being stored is what publishing
 #: *is*, so the table needs no column to say so.
@@ -53,131 +70,247 @@ PUBLISHED = 'published'
 DRAFT = 'draft'
 
 
-class PipelineStore:
-    """SQLite-backed persistence for a single Pipeline's ``{name}.db`` file."""
+def _encode(obj, columns):
+    values = [getattr(obj, c) for c in columns]
+    return [serialize_to_json(v) if c in _JSON_COLUMNS and v is not None else v
+            for c, v in zip(columns, values)]
 
-    def __init__(self, path, name='pipeline'):
-        self.db_path = Path(path) / f'{name}.db'
+
+def _decode(row):
+    if row is None:
+        return None
+    ret = {c: deserialize_from_json(row[c]) if c in _JSON_COLUMNS else row[c]
+           for c in row.keys()}
+    ret['edges'] = ret['edges'] or {}
+    ret['params'] = ret['params'] or {}
+    return ret
+
+
+class DefinitionSession:
+    """Queries over the definitions, inside one transaction.
+
+    ``None`` stands for the DataSource wherever a node name is taken.
+    """
+
+    def __init__(self, conn):
+        self.conn = conn
+
+    def _names(self, sql, *args):
+        return [r[0] for r in self.conn.execute(sql, args)]
+
+    def _save(self, table, columns, obj):
+        self.conn.execute(
+            f"INSERT INTO {table} ({', '.join(columns)}) "
+            f"VALUES ({', '.join('?' * len(columns))}) "
+            f"ON CONFLICT(name) DO UPDATE SET "
+            f"{', '.join(f'{c} = excluded.{c}' for c in columns[1:])}",
+            _encode(obj, columns),
+        )
+
+    def pipeline_id(self):
+        return self._names("SELECT value FROM meta WHERE key = 'pipeline_id'")[0]
+
+    def datasource(self):
+        row = self.conn.execute("SELECT schema, targets FROM datasource").fetchone()
+        return {'schema': json.loads(row['schema']), 'targets': json.loads(row['targets'])}
+
+    def save_datasource(self, schema, targets):
+        self.conn.execute("UPDATE datasource SET schema = ?, targets = ?",
+                          (json.dumps(schema), json.dumps(targets)))
+
+    # -- groups --------------------------------------------------------
+
+    def grp(self, name):
+        return _decode(self.conn.execute("SELECT * FROM grps WHERE name = ?", (name,)).fetchone())
+
+    def grps(self):
+        return [_decode(r) for r in self.conn.execute("SELECT * FROM grps ORDER BY rowid")]
+
+    def grp_names(self):
+        return self._names("SELECT name FROM grps ORDER BY rowid")
+
+    def grp_chain(self, name):
+        """*name* and its ancestors, nearest first."""
+        return [_decode(r) for r in self.conn.execute("""
+            WITH RECURSIVE up(name, depth) AS (
+                SELECT ?, 0
+                UNION ALL
+                SELECT grps.parent, depth + 1 FROM grps JOIN up USING (name)
+                WHERE grps.parent IS NOT NULL
+            )
+            SELECT grps.* FROM grps JOIN up USING (name) ORDER BY depth
+        """, (name,))]
+
+    def children(self, name):
+        return self._names("SELECT name FROM grps WHERE parent = ? ORDER BY rowid", name)
+
+    def members(self, name):
+        return self._names("SELECT name FROM nodes WHERE grp = ? ORDER BY rowid", name)
+
+    def members_below(self, name):
+        """Nodes in *name* or any group under it."""
+        return self._names("""
+            WITH RECURSIVE below(name) AS (
+                SELECT ? UNION SELECT grps.name FROM grps JOIN below ON grps.parent = below.name
+            )
+            SELECT nodes.name FROM nodes JOIN below ON nodes.grp = below.name ORDER BY nodes.rowid
+        """, name)
+
+    def save_grp(self, grp):
+        self._save('grps', _GRP_COLUMNS, grp)
+
+    def rename_grp(self, name_from, name_to):
+        self.conn.execute("UPDATE grps SET name = ? WHERE name = ?", (name_to, name_from))
+        self.conn.execute("UPDATE grps SET parent = ? WHERE parent = ?", (name_to, name_from))
+        self.conn.execute("UPDATE nodes SET grp = ? WHERE grp = ?", (name_to, name_from))
+
+    def remove_grp(self, name):
+        self.conn.execute("DELETE FROM grps WHERE name = ?", (name,))
+
+    # -- nodes ---------------------------------------------------------
+
+    def node(self, name):
+        return _decode(self.conn.execute("SELECT * FROM nodes WHERE name = ?", (name,)).fetchone())
+
+    def nodes(self):
+        return [_decode(r) for r in self.conn.execute("SELECT * FROM nodes ORDER BY rowid")]
+
+    def node_names(self):
+        return self._names("SELECT name FROM nodes ORDER BY rowid")
+
+    def save_node(self, node):
+        self._save('nodes', _NODE_COLUMNS, node)
+
+    def remove_node(self, name):
+        self.conn.execute("DELETE FROM nodes WHERE name = ?", (name,))
+        self.conn.execute("DELETE FROM refs WHERE node = ?", (name,))
+
+    # -- who reads whom ------------------------------------------------
+
+    def refs(self):
+        return [tuple(r) for r in self.conn.execute(
+            "SELECT refs.src, refs.node FROM refs JOIN nodes ON nodes.name = refs.node "
+            "ORDER BY nodes.rowid")]
+
+    def save_refs(self, name, sources):
+        self.conn.execute("DELETE FROM refs WHERE node = ?", (name,))
+        self.conn.executemany("INSERT INTO refs (node, src) VALUES (?, ?)",
+                              [(name, src) for src in sources])
+
+    def sources(self, name):
+        return self._names("SELECT src FROM refs WHERE node = ?", name)
+
+    def readers(self, name):
+        return self._names(
+            "SELECT nodes.name FROM refs JOIN nodes ON nodes.name = refs.node "
+            "WHERE refs.src IS ? ORDER BY nodes.rowid", name)
+
+    def descendants(self, name):
+        """Every node downstream of *name*; includes *name* itself only in a cycle."""
+        return self._names("""
+            WITH RECURSIVE below(name) AS (
+                SELECT node FROM refs WHERE src IS ?
+                UNION SELECT refs.node FROM refs JOIN below ON refs.src = below.name
+            )
+            SELECT name FROM below
+        """, name)
+
+    def with_ancestors(self, names):
+        return self._names("""
+            WITH RECURSIVE up(name) AS (
+                SELECT value FROM json_each(?)
+                UNION SELECT refs.src FROM refs JOIN up ON refs.node = up.name
+                WHERE refs.src IS NOT NULL
+            )
+            SELECT nodes.name FROM nodes JOIN up USING (name) ORDER BY nodes.rowid
+        """, json.dumps(list(names)))
+
+
+class PipelineStore:
+    """A Pipeline's definitions in ``{name}.db``, or in memory without a path."""
+
+    def __init__(self, path=None, name='pipeline'):
+        self.db_path = None if path is None else Path(path) / f'{name}.db'
+        self._memory = self._connect(':memory:') if path is None else None
+        self._session = None
+
+    @staticmethod
+    def _connect(target):
+        conn = sqlite3.connect(target, isolation_level=None, check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        return conn
 
     def exists(self):
-        return self.db_path.exists()
+        return self.db_path is not None and self.db_path.exists()
 
-    def initialize(self, datasource_node, pipeline_id):
-        """Create the schema and seed it with the initial DataSource + meta rows."""
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        with sqlite3.connect(str(self.db_path)) as conn:
-            conn.executescript(_SCHEMA_SQL)
-            self.write_datasource(conn, datasource_node)
-            conn.execute("INSERT INTO meta (key, value) VALUES ('version', '1')")
+    def initialize(self, pipeline_id):
+        if self.db_path is not None:
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        conn = self._memory or self._connect(str(self.db_path))
+        try:
+            conn.executescript(f"BEGIN; {_SCHEMA_SQL} COMMIT;")
             conn.execute("INSERT INTO meta (key, value) VALUES ('pipeline_id', ?)", (pipeline_id,))
+        finally:
+            if conn is not self._memory:
+                conn.close()
 
-    def fetch_all(self):
-        """Read the full DB state.
+    @contextmanager
+    def session(self, write=False):
+        """One transaction. A nested call joins the one already open, so a check
+        and the write it guards see the same definitions."""
+        if self._session is not None:
+            yield self._session
+            return
+        conn = self._memory or self._connect(str(self.db_path))
+        try:
+            conn.execute('BEGIN IMMEDIATE' if write else 'BEGIN')
+            self._session = DefinitionSession(conn)
+            yield self._session
+            conn.execute('COMMIT')
+        finally:
+            self._session = None
+            if conn.in_transaction:
+                conn.execute('ROLLBACK')
+            if conn is not self._memory:
+                conn.close()
 
-        Returns:
-            dict: ``{'pipeline_id', 'datasource', 'grps', 'nodes'}`` — ``grps``/
-            ``nodes`` are ``{name: {...}}`` dicts (values already JSON-deserialized),
-            in ``rowid`` (insertion) order. ``datasource`` is ``None`` if absent.
-        """
-        from ._serialize import deserialize_from_json
-
-        with sqlite3.connect(str(self.db_path)) as conn:
-            conn.row_factory = sqlite3.Row
-
-            pipeline_id = None
-            row = conn.execute("SELECT value FROM meta WHERE key = 'pipeline_id'").fetchone()
-            if row:
-                pipeline_id = row['value']
-
-            datasource = None
-            row = conn.execute("SELECT * FROM datasource WHERE id = 1").fetchone()
-            if row:
-                datasource = {
-                    'schema': json.loads(row['schema']),
-                    'targets': json.loads(row['targets']),
-                }
-
-            grps = {}
-            for row in conn.execute("SELECT * FROM grps ORDER BY rowid").fetchall():
-                grps[row['name']] = {
-                    'processor': deserialize_from_json(row['processor']),
-                    'edges': deserialize_from_json(row['edges']) or {},
-                    'method': row['method'],
-                    'parent': row['parent'],
-                    'adapter': deserialize_from_json(row['adapter']),
-                    'params': deserialize_from_json(row['params']) or {},
-                    'desc': row['desc'],
-                }
-
-            nodes = {}
-            for row in conn.execute("SELECT * FROM nodes ORDER BY rowid").fetchall():
-                nodes[row['name']] = {
-                    'grp': row['grp'],
-                    'processor': deserialize_from_json(row['processor']),
-                    'edges': deserialize_from_json(row['edges']) or {},
-                    'method': row['method'],
-                    'adapter': deserialize_from_json(row['adapter']),
-                    'params': deserialize_from_json(row['params']) or {},
-                    'desc': row['desc'],
-                }
-
-        return {'pipeline_id': pipeline_id, 'datasource': datasource, 'grps': grps, 'nodes': nodes}
-
-    def execute(self, fn):
-        """Run *fn(conn)* in a single connection/transaction. *fn* may issue
-        arbitrary statements (including several of the ``write_*``/raw SQL
-        below) to share one transaction."""
-        with sqlite3.connect(str(self.db_path)) as conn:
-            fn(conn)
-
-    def write_grp(self, conn, grp):
-        from ._serialize import serialize_to_json
-        conn.execute(
-            "INSERT OR REPLACE INTO grps "
-            "(name, processor, edges, method, parent, adapter, params, desc) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (grp.name,
-             serialize_to_json(grp.processor) if grp.processor is not None else None,
-             serialize_to_json(grp.edges),
-             grp.method, grp.parent,
-             serialize_to_json(grp.adapter) if grp.adapter is not None else None,
-             serialize_to_json(grp.params),
-             grp.desc)
-        )
-
-    def write_node(self, conn, node):
-        from ._serialize import serialize_to_json
-        conn.execute(
-            "INSERT OR REPLACE INTO nodes "
-            "(name, grp, processor, edges, method, adapter, params, desc) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (node.name, node.grp,
-             serialize_to_json(node.processor) if node.processor is not None else None,
-             serialize_to_json(node.edges),
-             node.method,
-             serialize_to_json(node.adapter) if node.adapter is not None else None,
-             serialize_to_json(node.params),
-             node.desc)
-        )
-
-    def write_datasource(self, conn, ds):
-        conn.execute(
-            "INSERT OR REPLACE INTO datasource (id, schema, targets) VALUES (1, ?, ?)",
-            (json.dumps(ds.schema), json.dumps(ds.targets))
-        )
+    def copy_to(self, other, node_names=None):
+        """Copy the definitions into *other*, or only *node_names* with their
+        ancestors and groups. Versions stay behind."""
+        with self.session() as src, other.session(write=True) as dst:
+            nodes = src.node_names() if node_names is None else src.with_ancestors(node_names)
+            if node_names is None:
+                grps = src.grp_names()
+            else:
+                grps = {g['name'] for n in nodes for g in src.grp_chain(src.node(n)['grp'])}
+            for table, column, names in (
+                ('datasource', None, None), ('grps', 'name', grps),
+                ('nodes', 'name', nodes), ('refs', 'node', nodes),
+            ):
+                where, args = '', ()
+                if column is not None:
+                    where = f"WHERE {column} IN (SELECT value FROM json_each(?))"
+                    args = (json.dumps(list(names)),)
+                rows = [tuple(r) for r in src.conn.execute(
+                    f"SELECT * FROM {table} {where} ORDER BY rowid", args)]
+                if rows:
+                    dst.conn.executemany(
+                        f"INSERT OR REPLACE INTO {table} VALUES ({', '.join('?' * len(rows[0]))})",
+                        rows)
 
     # ------------------------------------------------------------------
     # built Pipeline versions
     # ------------------------------------------------------------------
 
-    def publish(self, pipeline, builder, version=None):
+    def publish(self, pipeline, version=None):
         """Freeze *pipeline* as the next version; return the version number.
 
         Two artifacts, because they answer different needs. ``v{n}.pkl`` is the
         built Pipeline, which is what an Experimenter or Trainer adopts.
-        ``v{n}_builder.pkl`` is *builder* itself, kept because ``build()``
-        resolves group inheritance away — a built snapshot has no groups left to
-        edit, so it could never come back as a working definition.
+        ``v{n}_builder.db`` is a copy of the definitions it was built from, kept
+        because ``build()`` resolves group inheritance away — a built snapshot
+        has no groups left to edit, so it could never come back as a working
+        definition.
 
         Nothing is demoted. Every stored version stays :data:`PUBLISHED` and
         stays adoptable; the newest is merely the one an omitted version number
@@ -186,32 +319,30 @@ class PipelineStore:
 
         Args:
             pipeline (Pipeline): The built Pipeline to freeze.
-            builder (PipelineBuilder): The definition it was built from.
             version (int, optional): Number to publish under. Defaults to the
                 next one. ``Project`` passes 0 to seed the empty baseline, so
                 that "there is always a published version" holds from the
                 moment a project exists.
         """
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with self.session(write=True) as db:
             if version is None:
-                row = conn.execute(
-                    "SELECT COALESCE(MAX(version), 0) FROM versions"
-                ).fetchone()
-                version = row[0] + 1
+                version = db._names("SELECT COALESCE(MAX(version), 0) + 1 FROM versions")[0]
             files = self._version_files(version)
             pipeline.version = version
             pipeline.status = PUBLISHED
             with open(files['path'], 'wb') as f:
                 pkl.dump(pipeline, f)
-            with open(files['builder_path'], 'wb') as f:
-                pkl.dump(builder, f)
-            conn.execute("INSERT INTO versions (version) VALUES (?)", (version,))
+            Path(files['builder_path']).unlink(missing_ok=True)
+            definitions = PipelineStore(self.db_path.parent, f'v{version}_builder')
+            definitions.initialize(db.pipeline_id())
+            self.copy_to(definitions)
+            db.conn.execute("INSERT INTO versions (version) VALUES (?)", (version,))
         return version
 
     def _version_files(self, version):
         return {'version': version,
                 'path': str(self.db_path.parent / f'v{version}.pkl'),
-                'builder_path': str(self.db_path.parent / f'v{version}_builder.pkl')}
+                'builder_path': str(self.db_path.parent / f'v{version}_builder.db')}
 
     def load_version(self, version=None):
         """A stored Pipeline by number, or the latest one if *version* is omitted."""
@@ -227,14 +358,12 @@ class PipelineStore:
         """
         if not self.exists():
             return None
-        with sqlite3.connect(str(self.db_path)) as conn:
-            row = conn.execute(
-                "SELECT version FROM versions WHERE version = ?", (version,)
-            ).fetchone()
-        return PUBLISHED if row else None
+        with self.session() as db:
+            found = db._names("SELECT version FROM versions WHERE version = ?", version)
+        return PUBLISHED if found else None
 
     def remove_version(self, version):
-        """Delete a stored version and both its pickles. Not the latest one.
+        """Delete a stored version and both its files. Not the latest one.
 
         The latest is what an omitted version number resolves to, so deleting
         it would silently move that pointer: the next ``set_experimenter`` would
@@ -247,40 +376,38 @@ class PipelineStore:
             KeyError: If there is no such version.
             ValueError: If it is the latest one.
         """
-        row = self._version_row(version)
-        if row['version'] == self._version_row()['version']:
-            raise ValueError(
-                f"Pipeline version {version} is the latest one, which is what "
-                f"an omitted version resolves to. Publish a newer definition "
-                f"first, or remove an older version."
-            )
-        for key in ('path', 'builder_path'):
-            Path(row[key]).unlink(missing_ok=True)
-        with sqlite3.connect(str(self.db_path)) as conn:
-            conn.execute("DELETE FROM versions WHERE version = ?", (version,))
+        if not self.exists():
+            raise KeyError(f"No pipeline db at {self.db_path}")
+        with self.session(write=True) as db:
+            row = self._version_row(version)
+            if row['version'] == self._version_row()['version']:
+                raise ValueError(
+                    f"Pipeline version {version} is the latest one, which is what "
+                    f"an omitted version resolves to. Publish a newer definition "
+                    f"first, or remove an older version."
+                )
+            for key in ('path', 'builder_path'):
+                Path(row[key]).unlink(missing_ok=True)
+            db.conn.execute("DELETE FROM versions WHERE version = ?", (version,))
 
     def list_versions(self):
         if not self.exists():
             return []
-        with sqlite3.connect(str(self.db_path)) as conn:
-            rows = conn.execute("SELECT version FROM versions ORDER BY version").fetchall()
-        return [self._version_files(version) for version, in rows]
+        with self.session() as db:
+            versions = db._names("SELECT version FROM versions ORDER BY version")
+        return [self._version_files(v) for v in versions]
 
     def _version_row(self, version=None):
         if not self.exists():
             raise KeyError(f"No pipeline db at {self.db_path}")
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with self.session() as db:
             if version is None:
-                row = conn.execute(
-                    "SELECT version FROM versions ORDER BY version DESC LIMIT 1"
-                ).fetchone()
+                found = db._names("SELECT version FROM versions ORDER BY version DESC LIMIT 1")
             else:
-                row = conn.execute(
-                    "SELECT version FROM versions WHERE version = ?", (version,)
-                ).fetchone()
-        if not row:
+                found = db._names("SELECT version FROM versions WHERE version = ?", version)
+        if not found:
             raise KeyError(
                 f"No pipeline version in {self.db_path}" if version is None
                 else f"No pipeline version {version!r} in {self.db_path}"
             )
-        return self._version_files(row[0])
+        return self._version_files(found[0])
