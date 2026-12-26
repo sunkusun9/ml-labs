@@ -9,7 +9,7 @@ same object.
 Components still work standalone — a Project is a convenience over them, not a
 requirement.
 """
-import shutil
+from contextlib import ExitStack, contextmanager, nullcontext
 from pathlib import Path
 
 from ._cache import DataCache
@@ -22,6 +22,7 @@ from ._trial_store import TrialStore
 from ._project_store import ProjectStore
 from ._common import error_payload
 from ._issues import Issues
+from ._lock import OperationLock, removing
 from ._refs import ProjectRefs
 from .analysis import ProjectAnalysis
 
@@ -191,11 +192,36 @@ class Project:
         for name in set(held) - set(names):
             del held[name]
         for name in names:
-            if name in held:
-                held[name].refresh()
-            else:
+            if name not in held:
                 held[name] = open_one(name)
         return held
+
+    def _current_experimenter(self, name):
+        return self._current(name, self.list_experimenters(), self._experimenters,
+                             self._open_experimenter)
+
+    def _current_trainer(self, name):
+        return self._current(name, self.list_trainers(), self._trainers, self._open_trainer)
+
+    def _current(self, name, names, held, open_one):
+        if name not in names:
+            raise KeyError(name)
+        run = held.get(name)
+        if run is None:
+            run = held[name] = open_one(name)
+        return run if run._is_current() else open_one(name)
+
+    @contextmanager
+    def _operate_on(self, operation, runs):
+        with ExitStack() as stack:
+            for run in runs:
+                stack.enter_context(run._operation(operation))
+            yield
+
+    @staticmethod
+    def _run(run, operation, os_log, *args, logger=None, **kwargs):
+        with run._operation(operation, logger), run.os_log() if os_log else nullcontext():
+            return getattr(run, operation)(*args, logger=logger, **kwargs)
 
     def set_experimenter(self, name, data, data_version=None, pipeline_version=None,
                          exist='error', **kwargs):
@@ -257,7 +283,8 @@ class Project:
                 if name in managed:
                     self.remove_experimenter(name)
                 else:
-                    shutil.rmtree(path)
+                    with removing(path, f'Experimenter {name!r}'):
+                        pass
             else:
                 raise ValueError(f'Unknown exist mode: {exist!r}')
         exp = Experimenter(
@@ -298,7 +325,8 @@ class Project:
                 if name in managed:
                     self.remove_trainer(name)
                 else:
-                    shutil.rmtree(path)
+                    with removing(path, f'Trainer {name!r}'):
+                        pass
             else:
                 raise ValueError(f'Unknown exist mode: {exist!r}')
         trainer = Trainer(
@@ -321,9 +349,10 @@ class Project:
         Raises:
             KeyError: If this project manages no Experimenter named *name*.
         """
-        self._drop('Experimenter', name, self.list_experimenters(), 'exp')
-        self.store.remove_experimenter(name)
-        self.trials.remove_hist(experimenter=name)
+        self._require_managed('Experimenter', name, self.list_experimenters())
+        with removing(self.path / 'exp' / name, f'Experimenter {name!r}'):
+            self.store.remove_experimenter(name)
+            self.trials.remove_hist(experimenter=name)
         self._experimenters.pop(name, None)
 
     def remove_trainer(self, name):
@@ -335,8 +364,9 @@ class Project:
         Raises:
             KeyError: If this project manages no Trainer named *name*.
         """
-        self._drop('Trainer', name, self.list_trainers(), 'trainers')
-        self.store.remove_trainer(name)
+        self._require_managed('Trainer', name, self.list_trainers())
+        with removing(self.path / 'trainers' / name, f'Trainer {name!r}'):
+            self.store.remove_trainer(name)
         self._trainers.pop(name, None)
 
     def list_experimenters(self):
@@ -364,12 +394,9 @@ class Project:
                 f'holds one. Constructing over it would restart it.'
             )
 
-    def _drop(self, kind, name, managed, sub):
+    def _require_managed(self, kind, name, managed):
         if name not in managed:
             raise KeyError(f'No {kind} named {name!r} in this project')
-        path = self.path / sub / name
-        if path.is_dir():
-            shutil.rmtree(path)
 
     def _open_experimenter(self, name):
         from ._experimenter import Experimenter
@@ -451,18 +478,24 @@ class Project:
                     f"'{trial.name}'. Give one of them another name."
                 )
         trials = list(by_name.values())
-        changed =[t for t in trials if not self.trials.has(t)]
-        for trial in changed:
-            built = self.trials.get_hist(trial_name=trial.name, status='built')
-            if built:
-                where = sorted({r['experimenter'] for r in built})
-                raise ValueError(
-                    f"Trial '{trial.name}' already ran successfully in {where} and "
-                    f"cannot be redefined — its history would then describe a "
-                    f"definition that never produced it. Use a new name, or "
-                    f"project.remove_trial({trial.name!r}) to drop the results too."
-                )
-        self.trials.register_all(changed)
+        changed = [t for t in trials if not self.trials.has(t)]
+        redefined = any(self.trials.get_by_name(t.name) is not None for t in changed)
+        with ExitStack() as stack:
+            if redefined:
+                for name in self.list_experimenters():
+                    stack.enter_context(OperationLock(self.exp_path(name)).hold(
+                        'set_trials', f'Experimenter {name!r}'))
+            for trial in changed:
+                built = self.trials.get_hist(trial_name=trial.name, status='built')
+                if built:
+                    where = sorted({r['experimenter'] for r in built})
+                    raise ValueError(
+                        f"Trial '{trial.name}' already ran successfully in {where} and "
+                        f"cannot be redefined — its history would then describe a "
+                        f"definition that never produced it. Use a new name, or "
+                        f"project.remove_trial({trial.name!r}) to drop the results too."
+                    )
+            self.trials.register_all(changed)
         return [t.name for t in changed]
 
     def _stamp_version(self, trial):
@@ -595,9 +628,9 @@ class Project:
             list[str]: Trial names.
         """
         if experimenter is not None:
-            version = self.experimenters[experimenter].pipeline_version
-            return [t.name for t in self._unfinished_trials(experimenter)
-                    if t.pipeline_version == version]
+            e = self._current_experimenter(experimenter)
+            return [t.name for t in self._unfinished_trials(e)
+                    if t.pipeline_version == e.pipeline_version]
         pending = []
         for trial in self.trials.list_trials():
             rows = self.trials.get_hist(trial_name=trial.name)
@@ -606,12 +639,11 @@ class Project:
         return pending
 
     def mismatched_trials(self, experimenter):
-        version = self.experimenters[experimenter].pipeline_version
-        return [t.name for t in self._unfinished_trials(experimenter)
-                if t.pipeline_version != version]
+        e = self._current_experimenter(experimenter)
+        return [t.name for t in self._unfinished_trials(e)
+                if t.pipeline_version != e.pipeline_version]
 
-    def _unfinished_trials(self, experimenter):
-        e = self.experimenters[experimenter]
+    def _unfinished_trials(self, e):
         return [t for t in self.trials.list_trials() if e._pending_folds(t.name)]
 
     def status(self):
@@ -630,7 +662,7 @@ class Project:
 
         experimenters = {}
         for name in self.list_experimenters():
-            e = self.experimenters[name]
+            e = self._current_experimenter(name)
             folds = [(o, i) for o, fold in enumerate(e.outer_folds)
                      for i in range(len(fold.train_data_flows))]
             experimenters[name] = {
@@ -641,7 +673,7 @@ class Project:
 
         trainers = {}
         for name in self.list_trainers():
-            t = self.trainers[name]
+            t = self._current_trainer(name)
             statuses = t.predictor_statuses()
             nodes = t._nodes_for([p for p in t.predictors if statuses[p.name] != RETIRED])
             folds = [(i, 0) for i in range(len(t.train_folds))]
@@ -749,7 +781,7 @@ class Project:
             KeyError: If this project manages no Experimenter named
                 *experimenter*.
         """
-        return self.experimenters[experimenter].collectors.get_collector(name)
+        return self._current_experimenter(experimenter).collectors.get_collector(name)
 
     def get_collect_hist(self, experimenter, collector_name=None, node_name=None,
                          status=None, pipeline_version=None, data_version=None):
@@ -808,13 +840,9 @@ class Project:
                 ``with e.os_log():``) — the same guard ``open_os_log`` always
                 enforces, just surfaced through the proxy.
         """
-        e = self.experimenters[experimenter]
-        if os_log:
-            with e.os_log():
-                return e.build(nodes=nodes, rebuild=rebuild, n_jobs=n_jobs,
-                               gpu_id_list=gpu_id_list, logger=logger)
-        return e.build(nodes=nodes, rebuild=rebuild, n_jobs=n_jobs,
-                       gpu_id_list=gpu_id_list, logger=logger)
+        return self._run(self.experimenters[experimenter], 'build', os_log,
+                         nodes=nodes, rebuild=rebuild, n_jobs=n_jobs,
+                         gpu_id_list=gpu_id_list, logger=logger)
 
     def exp(self, experimenter, trials, collectors=None, n_jobs=1,
            gpu_id_list=None, logger=None, os_log=True):
@@ -839,28 +867,25 @@ class Project:
                 possible for one opened outside this project's registry), or
                 if it already has OS log capture open — see :meth:`build`.
         """
-        e = self.experimenters[experimenter]
-        if os_log:
-            with e.os_log():
-                return e.exp(trials, collectors=collectors, n_jobs=n_jobs,
-                            gpu_id_list=gpu_id_list, logger=logger)
-        return e.exp(trials, collectors=collectors, n_jobs=n_jobs,
-                     gpu_id_list=gpu_id_list, logger=logger)
+        return self._run(self.experimenters[experimenter], 'exp', os_log, trials,
+                         collectors=collectors, n_jobs=n_jobs,
+                         gpu_id_list=gpu_id_list, logger=logger)
 
     def recollect(self, experimenter, collectors=None, trials=None, n_jobs=1,
                   gpu_id_list=None, logger=None, os_log=True):
-        e = self.experimenters[experimenter]
-        if os_log:
-            with e.os_log():
-                return e.recollect(collectors=collectors, trials=trials, n_jobs=n_jobs,
-                                   gpu_id_list=gpu_id_list, logger=logger)
-        return e.recollect(collectors=collectors, trials=trials, n_jobs=n_jobs,
-                           gpu_id_list=gpu_id_list, logger=logger)
+        return self._run(self.experimenters[experimenter], 'recollect', os_log,
+                         collectors=collectors, trials=trials, n_jobs=n_jobs,
+                         gpu_id_list=gpu_id_list, logger=logger)
 
     def promote(self, trainer, trials, experimenter):
         t = self.trainers[trainer]
-        e = self.experimenters[experimenter]
+        e = self._current_experimenter(experimenter)
         names = [trials] if isinstance(trials, str) else list(trials)
+        with t._operation('promote'):
+            return self._promote(t, names, e)
+
+    def _promote(self, t, names, e):
+        trainer, experimenter = t.name, e.name
 
         predictors = []
         for name in names:
@@ -905,13 +930,8 @@ class Project:
 
     def train(self, trainer, predictors=None, n_jobs=1, gpu_id_list=None,
               logger=None, os_log=True):
-        t = self.trainers[trainer]
-        if os_log:
-            with t.os_log():
-                return t.train(predictors, n_jobs=n_jobs, gpu_id_list=gpu_id_list,
-                               logger=logger)
-        return t.train(predictors, n_jobs=n_jobs, gpu_id_list=gpu_id_list,
-                       logger=logger)
+        return self._run(self.trainers[trainer], 'train', os_log, predictors,
+                         n_jobs=n_jobs, gpu_id_list=gpu_id_list, logger=logger)
 
     def collect_errors(self, experimenter=None, collectors=None):
         """Collection failures across the project, one dict each.
@@ -936,7 +956,7 @@ class Project:
         """
         return [{'experimenter': name, **row}
                 for name in self._experimenter_names(experimenter)
-                for row in self.experimenters[name].collect_errors(collectors)]
+                for row in self._current_experimenter(name).collect_errors(collectors)]
 
     def uncollected_trials(self, experimenter=None, collectors=None):
         """Trials that ran but left a matching Collector nothing.
@@ -957,7 +977,7 @@ class Project:
             nested rather than flattened so the answer stays readable when a
             Trial name appears under more than one Experimenter.
         """
-        return {name: self.experimenters[name].uncollected_trials(collectors)
+        return {name: self._current_experimenter(name).uncollected_trials(collectors)
                 for name in self._experimenter_names(experimenter)}
 
     def stale_nodes(self, pipeline=None, experimenter=None, trainer=None):
@@ -1014,9 +1034,9 @@ class Project:
         trainer_names = ([trainer] if trainer is not None
                          else ([] if named else self.list_trainers()))
         return {
-            'experimenters': {name: self.experimenters[name].stale_nodes(pipeline)
+            'experimenters': {name: self._current_experimenter(name).stale_nodes(pipeline)
                               for name in exp_names},
-            'trainers': {name: self.trainers[name].stale_nodes(pipeline)
+            'trainers': {name: self._current_trainer(name).stale_nodes(pipeline)
                          for name in trainer_names},
         }
 
@@ -1053,10 +1073,16 @@ class Project:
             ValueError: If this project has no dataset, which opening an
                 Experimenter needs.
         """
-        self.trials.remove(name)
-        self.trials.remove_hist(trial_name=name)
-        for exp in self.experimenters.values():
-            exp.remove_trial_result(name)
+        self._remove_trials([name])
+
+    def _remove_trials(self, names):
+        experimenters = list(self.experimenters.values())
+        with self._operate_on('remove_trial', experimenters):
+            for name in names:
+                self.trials.remove(name)
+                self.trials.remove_hist(trial_name=name)
+                for exp in experimenters:
+                    exp.remove_trial_result(name)
 
     def remove_error_trials(self, experimenter=None):
         """Find every Trial with an errored fold and remove it entirely.
@@ -1087,8 +1113,8 @@ class Project:
             r['trial_name']
             for r in self.trials.get_hist(experimenter=experimenter, status='error')
         )
-        for name in names:
-            self.remove_trial(name)
+        if names:
+            self._remove_trials(names)
         return list(names)
 
     # ------------------------------------------------------------------
@@ -1148,8 +1174,9 @@ class Project:
         apart because they are not the same loss (see
         :meth:`Trainer.retiring_predictors`).
 
-        Propagation is sequential and not atomic: if one raises, the ones
-        before it have already adopted. Repeating the call is the repair,
+        Every run it moves is locked before anything is built, so a busy one
+        refuses the whole call. Propagation itself is sequential: if one
+        raises, the ones before it have already adopted. Repeating the call is the repair,
         adoption being idempotent once the version is held.
 
         Args:
@@ -1170,25 +1197,32 @@ class Project:
             ``{name: {'nodes': [...], 'retired': [...]}}``. ``version`` is
             ``None`` for a dry run — a draft carries no number.
         """
-        pipeline = self.pipeline.draft() if dry_run else self.pipeline.build()
-        selected_exps = self.experimenters if experimenters else {}
-        selected_trainers = self.trainers if trainers else {}
-
-        report = {
-            'version': pipeline.version,
-            'experimenters': {name: exp.stale_nodes(pipeline)
-                              for name, exp in selected_exps.items()},
-            'trainers': {name: {'nodes': t.stale_nodes(pipeline),
-                                'retired': t.retiring_predictors(pipeline)}
-                         for name, t in selected_trainers.items()},
-        }
-        if dry_run:
-            return report
-        for exp in selected_exps.values():
-            exp.set_pipeline(pipeline)
-        for trainer in selected_trainers.values():
-            trainer.set_pipeline(pipeline)
+        exps, chosen_trainers = self._selected(experimenters, trainers, dry_run)
+        runs = [*exps.values(), *chosen_trainers.values()]
+        with nullcontext() if dry_run else self._operate_on('publish_pipeline', runs):
+            pipeline = self.pipeline.draft() if dry_run else self.pipeline.build()
+            report = {
+                'version': pipeline.version,
+                'experimenters': {name: exp.stale_nodes(pipeline)
+                                  for name, exp in exps.items()},
+                'trainers': {name: {'nodes': t.stale_nodes(pipeline),
+                                    'retired': t.retiring_predictors(pipeline)}
+                             for name, t in chosen_trainers.items()},
+            }
+            if not dry_run:
+                for run in runs:
+                    run.set_pipeline(pipeline)
         return report
+
+    def _selected(self, experimenters, trainers, dry_run):
+        if dry_run:
+            return (
+                {n: self._current_experimenter(n) for n in self.list_experimenters()}
+                if experimenters else {},
+                {n: self._current_trainer(n) for n in self.list_trainers()}
+                if trainers else {})
+        return (dict(self.experimenters) if experimenters else {},
+                dict(self.trainers) if trainers else {})
 
     def update_data(self, experimenters=True, trainers=False, dry_run=False):
         """Rebind managed runs to the latest version of their datasets.
@@ -1216,25 +1250,25 @@ class Project:
         Raises:
             ValueError: A run's new data does not fit its Pipeline.
         """
-        selected = {
-            'experimenters': self.experimenters if experimenters else {},
-            'trainers': self.trainers if trainers else {},
-        }
+        selected = dict(zip(('experimenters', 'trainers'),
+                            self._selected(experimenters, trainers, dry_run)))
         report = {kind: {} for kind in selected}
         moves = []
-        for kind, runs in selected.items():
-            for name, run in runs.items():
-                latest = self.datasets.latest(run.data_name)
-                if latest == run.data_version:
-                    continue
-                run.pipeline.check_data_compatibility(
-                    wrap(self.datasets.get(run.data_name, latest)))
-                report[kind][name] = {'from': run.data_version, 'to': latest,
-                                      **run.data_stale(latest)}
-                moves.append((run, latest))
-        if not dry_run:
-            for run, latest in moves:
-                run.rebind_data(latest)
+        with nullcontext() if dry_run else self._operate_on(
+                'update_data', [run for runs in selected.values() for run in runs.values()]):
+            for kind, runs in selected.items():
+                for name, run in runs.items():
+                    latest = self.datasets.latest(run.data_name)
+                    if latest == run.data_version:
+                        continue
+                    run.pipeline.check_data_compatibility(
+                        wrap(self.datasets.get(run.data_name, latest)))
+                    report[kind][name] = {'from': run.data_version, 'to': latest,
+                                          **run.data_stale(latest)}
+                    moves.append((run, latest))
+            if not dry_run:
+                for run, latest in moves:
+                    run.rebind_data(latest)
         return report
 
     def _seed_base_version(self):

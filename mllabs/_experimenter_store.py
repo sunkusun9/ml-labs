@@ -17,7 +17,6 @@ Three kinds of state live here:
 """
 import pickle as pkl
 import sqlite3
-from datetime import datetime, timezone
 from pathlib import Path
 
 from ._common import load_pipeline, save_pipeline
@@ -30,11 +29,11 @@ _SCHEMA_SQL = """
         title            TEXT,
         pipeline_version INTEGER,
         splitters        BLOB,
-        created_at       TEXT
+        change_id        TEXT
     );
 """
 
-_COLUMNS = ('name', 'data_name', 'data_version', 'title', 'pipeline_version')
+_COLUMNS = ('name', 'data_name', 'data_version', 'title', 'pipeline_version', 'change_id')
 
 #: Basename of the Experimenter's own db, without the ``.db`` suffix.
 DB_NAME = '__exp'
@@ -77,10 +76,7 @@ class ExperimenterStore:
         assignments = ', '.join(f"{c} = ?" for c in columns if c != 'name')
         values = [meta[c] for c in columns if c != 'name']
         with sqlite3.connect(str(self.db_path)) as conn:
-            conn.execute(
-                "INSERT OR IGNORE INTO experimenter (name, created_at) VALUES (?, ?)",
-                (meta['name'], datetime.now(timezone.utc).isoformat()),
-            )
+            conn.execute("INSERT OR IGNORE INTO experimenter (name) VALUES (?)", (meta['name'],))
             if assignments:
                 conn.execute(
                     f"UPDATE experimenter SET {assignments} WHERE name = ?",
@@ -112,7 +108,7 @@ class ExperimenterStore:
             row = conn.execute(query, params).fetchone()
         if row is None:
             return None
-        return {k: row[k] for k in _COLUMNS + ('created_at',)}
+        return {k: row[k] for k in _COLUMNS}
 
     def exists(self, name=None):
         return self.fetch(name) is not None
@@ -128,6 +124,10 @@ class ExperimenterStore:
 
     def load_splitters(self, name=None):
         """The stored splitters dict, or ``None`` if there are none."""
+        blob = self.splitters_blob(name)
+        return None if blob is None else pkl.loads(blob)
+
+    def splitters_blob(self, name=None):
         query = "SELECT splitters FROM experimenter"
         params = ()
         if name is not None:
@@ -135,9 +135,7 @@ class ExperimenterStore:
             params = (name,)
         with sqlite3.connect(str(self.db_path)) as conn:
             row = conn.execute(query, params).fetchone()
-        if row is None or row[0] is None:
-            return None
-        return pkl.loads(row[0])
+        return None if row is None else row[0]
 
     def save_pipeline(self, pipeline):
         """Write the Pipeline this Experimenter adopted, beside the db."""

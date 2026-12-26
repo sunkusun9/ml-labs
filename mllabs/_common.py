@@ -1,4 +1,5 @@
 """Shared helpers between Experimenter and Trainer."""
+import os
 import pickle as pkl
 from datetime import datetime, timezone
 from pathlib import Path
@@ -28,8 +29,10 @@ def save_pipeline(path, pipeline):
     """
     path = Path(path)
     path.mkdir(parents=True, exist_ok=True)
-    with open(path / PIPELINE_FILE, 'wb') as f:
+    tmp = path / f'{PIPELINE_FILE}.tmp'
+    with open(tmp, 'wb') as f:
         pkl.dump(pipeline, f)
+    os.replace(tmp, path / PIPELINE_FILE)
 
 
 def load_pipeline(path):
