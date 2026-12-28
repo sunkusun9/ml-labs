@@ -214,10 +214,10 @@ To ask what is still owed a run:
 
 ```python
 project.pending_trials(experimenter=e.name)       # errored, never run, or interrupted
-project.mismatched_trials(e.name)                 # unfinished, but for another pipeline version
+project.mismatched_trials(e.name)                 # unfinished, but exp() would refuse them
 ```
 
-The first list is exactly what `exp()` would run, so it can be passed straight in. Trials defined against a pipeline version this Experimenter has not adopted would be refused there, so they are reported by the second call instead. A Trial with every fold built appears in neither, whatever its version.
+The first list is exactly what `exp()` would run, so it can be passed straight in. The second names unfinished Trials that `exp()` refuses: those defined against a pipeline version this Experimenter has not adopted, and those whose finished folds are [no longer reproducible](#moving-to-another-version). A Trial with every fold built appears in neither, whatever its version.
 
 Without `experimenter=`, `pending_trials()` returns only Trials that errored somewhere or never ran anywhere. A Trial is not meant to run in every Experimenter, so there is no single fold grid to judge an interruption against.
 
@@ -244,33 +244,46 @@ e.get_worker_logs()          # {'master': ..., 0: ..., 1: ...}
 
 While the capture is open and `n_jobs > 1`, each worker gets its own log file too.
 
-## Rebinding to another data version
+## Moving to another version
 
-An Experimenter is bound to one version of its dataset. Adding a new version to `project.datasets` changes nothing for it until it is rebound:
+A Trial's results are a record. Moving the Experimenter to another pipeline or data version never deletes them and never runs the Trial again. What the move does is decide whether each Trial would still come out the same:
+
+| State | `project.trials.reproducible(e.name)` | Meaning |
+|---|---|---|
+| not run | name absent | no fold has succeeded here |
+| reproducible | `True` | nothing it reads has changed since it ran |
+| not reproducible | `False` | a node or column it reads has changed since |
+
+- The change goes one way. Restoring the old definition later does not make a Trial reproducible again.
+- Each Experimenter has its own state for a Trial.
+- `reproducible` means the same definitions and data. A model without a fixed seed can still score differently.
+- Only reproducible Trials can be [recollected](collectors.md#filling-in-what-is-missing).
+- `exp()` refuses to continue a partly finished Trial whose finished folds are no longer reproducible, so results from different conditions do not mix. Start it over with `remove_trial_result(name)`, or author it under a new name.
+
+`leaderboard()` shows the state, and `project.status()` counts `trials_not_reproducible`. To see what a pipeline would affect before adopting it, use `e.stale_nodes(pipeline)` and `e.stale_trials(pipeline)`.
+
+### A new data version
+
+An Experimenter is bound to one version of its dataset. Adding a new version to `project.datasets` changes nothing for it until you move it. Data versions only move forward, to the latest:
 
 ```python
 project.datasets.set('train', df.assign(new_feature=...))   # → 2
 
-e.data_stale()          # preview: {'splits': False, 'nodes': [...], 'trials': [...]}
-e.rebind_data()         # act — same answer, now applied; None means latest
-e.rebind_data(1)        # back to an older version works the same way
+e.data_stale()                       # preview: {'splits': False, 'nodes': [...], 'trials': [...]}
+project.update_data(dry_run=True)    # the same for every Experimenter
+project.update_data()                # checks them all first, then moves them
+project.update_data(trainers=True)   # Trainers too
 ```
 
-What gets dropped is judged from the per-column `since` the `DataStore` keeps — the old data is never loaded:
+What changes is judged from the per-column `since` the `DataStore` keeps — the old data is never loaded:
 
-1. **Split inputs.** If the rows changed (`rows_since`), or a column named in `splitter_params` changed, the splits are recomputed and everything goes. Otherwise the existing split indices are kept as they are.
+1. **Split inputs.** If the rows changed (`rows_since`), or a column named in `splitter_params` changed, the splits are recomputed, every node is reset and no Trial stays reproducible. Otherwise the existing split indices are kept as they are.
 2. **Nodes.** A node whose DataSource segments resolve to different columns, or read a column whose `since` changed, is reset — along with everything downstream. A dtype selector on the DataSource (`*@numeric`) cannot be resolved from column names alone, so it counts as changed.
-3. **Trials** that ran here, by the same rule. A Trial reading a node the current Pipeline no longer has cannot be judged and is dropped too. Their results in this Experimenter (history and collected data) are removed so the next `exp()` reruns them.
+3. **Trials** that ran here, by the same rule, become not reproducible. So does a Trial reading a node the current Pipeline no longer has, since it cannot be checked.
 
-Everything else is kept, and its history keeps the `data_version` it actually ran on — every row in `experiment_hist`, `node_hist` and `collect_hist` is stamped, and `get_hist(data_version=...)` filters by it.
+History keeps the `data_version` it actually ran on — every row in `experiment_hist`, `node_hist` and `collect_hist` is stamped, and `get_hist(data_version=...)` filters by it.
 
-The new data must satisfy the Pipeline's DataSource schema; if it does not, nothing changes. To move every managed Experimenter (and optionally Trainer) to its dataset's latest version at once:
-
-```python
-project.update_data(dry_run=True)    # {'experimenters': {name: {from, to, splits, nodes, trials}}, 'trainers': {}}
-project.update_data()                # checks them all first, then rebinds
-project.update_data(trainers=True)
-```
+The new data must satisfy the Pipeline's DataSource schema; if it does not, nothing changes.
 
 ## Related
 

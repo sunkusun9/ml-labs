@@ -41,7 +41,7 @@ project.datasets.diff('train', 1, 2)   # {'rows_changed', 'added', 'removed', 'c
 
 - Names match `^[a-z][a-z0-9_]*$`; versions start at 1 and are never reused.
 - Comparison is by value. Rows are the same when the index (pandas) or row count matches; columns are compared by dtype, then values.
-- Every column records `since` — the version its current values date from — and each version records `rows_since` for row identity. `diff` and rebinding (see [Rebinding to another version](experimenter-trials.md#rebinding-to-another-data-version)) read these without loading old data.
+- Every column records `since` — the version its current values date from — and each version records `rows_since` for row identity. `diff` and `update_data()` (see [A new data version](experimenter-trials.md#a-new-data-version)) read these without loading old data.
 - A bound version is never overwritten: `set` only adds versions, and a run keeps reading the one it is bound to.
 
 `project.data_bindings()` lists who uses which version — `{(kind, name): (dataset, version)}` for every Experimenter, Trainer and Collector, read from their metadata without opening them. `project.remove_data_version(name, version)` refuses a version that appears there, and the latest one (the next `set` compares against it); any other version can go.
@@ -63,7 +63,7 @@ t = project.trainers['final']
 project.remove_experimenter('cv5')     # deletes the directory
 ```
 
-The second argument names the dataset, and is required. `data_version=` pins a version; omitted, the latest at creation. The dataset is fixed for the run's life — only its version can change later, by rebinding.
+The second argument names the dataset, and is required. `data_version=` pins a version; omitted, the latest at creation. The dataset is fixed for the run's life — only its version can change later, with `project.update_data()`.
 
 `set_*` defaults to strictly an addition: a taken name raises (`exist='error'`). Constructing an Experimenter splits the data afresh and resets its provenance, so doing that over an existing one is damage rather than a reopen — and an accessor that quietly created when the name was free would turn a typo into a second Experimenter instead of an error. Pass `exist='skip'` to get the existing one back untouched instead of raising, or `exist='replace'` to drop it and build fresh — unconditionally, since there is no cheap way to tell in advance that recomputing splits would have been a no-op.
 
@@ -113,9 +113,9 @@ An Experimenter counts every registered Trial in exactly one of:
 | `trials_error` | unfinished, with a failed fold |
 | `trials_partial` | some folds built, none failed |
 | `trials_not_started` | never run here — Trials are project-wide, so this includes any not meant for this Experimenter |
-| `trials_mismatched` | unfinished, but defined against another pipeline version |
+| `trials_mismatched` | unfinished, and `exp()` would refuse it: defined against another pipeline version, or its finished folds are no longer reproducible |
 
-`error`, `partial` and `not_started` together are what `pending_trials(name)` lists. `trials_uncollected` is a separate count: the Trials `recollect(name)` would fill. A Trainer counts its Predictors by status: `trained`, `init`, `error`, `retired`.
+`error`, `partial` and `not_started` together are what `pending_trials(name)` lists. Two counts are separate: `trials_not_reproducible` is how many of the done Trials are [no longer reproducible](experimenter-trials.md#moving-to-another-version), and `trials_uncollected` is how many `recollect(name)` would fill. A Trainer counts its Predictors by status: `trained`, `init`, `error`, `retired`.
 
 The first call opens every Experimenter and Trainer, which loads their data.
 

@@ -251,6 +251,16 @@ def _ds_columns_unchanged(edges, old_source, new_source):
     return True
 
 
+def pipeline_edges_stale(edges, stale_nodes, old, new):
+    for dsl_string in edges.values():
+        reads = referenced_nodes(dsl_string)
+        if reads & stale_nodes or reads - set(new.nodes) - {None}:
+            return True
+    old_schema, new_schema = old.datasource.schema, new.datasource.schema
+    return old_schema != new_schema and not _ds_columns_unchanged(
+        edges, _SchemaColumns(old_schema), _SchemaColumns(new_schema))
+
+
 def data_edges_stale(edges, stale_nodes, old_since, new_since):
     for dsl_string in edges.values():
         for name, expr in iter_segments(dsl_string):

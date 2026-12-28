@@ -14,7 +14,8 @@ from ._os_log import OsLogMixin
 from ._lock import OperationLock, OperationMixin, operation
 from ._common import (resolve_common_status, require_built_pipeline,
                       require_published_pipeline, error_payload)
-from ._pipeline import Pipeline, data_edges_stale, split_inputs_changed
+from ._pipeline import (Pipeline, data_edges_stale, pipeline_edges_stale,
+                        split_inputs_changed)
 
 
 
@@ -291,11 +292,10 @@ class Experimenter(OperationMixin, OsLogMixin):
         Moving between versions diffs the two Pipelines (:meth:`Pipeline.diff_from`)
         and drops exactly the node artifacts the change invalidates: nodes
         whose definition or inputs differ, everything downstream of them, and
-        nodes that no longer exist. Trials are left as-is — a Trial's
-        ``TrialStore.experiment_hist`` rows document the pipeline version it
-        actually ran against, which stays valid even
-        after a newer version is adopted; rerunning it is a separate,
-        explicit action.
+        nodes that no longer exist. A Trial's results and history are kept —
+        they document what ran, on which version. Those that read something
+        the change reaches (:meth:`stale_trials`) are marked not reproducible,
+        for good.
 
         Args:
             pipeline (Pipeline): Already-built, already-published Pipeline.
@@ -309,6 +309,7 @@ class Experimenter(OperationMixin, OsLogMixin):
         require_built_pipeline(pipeline)
         require_published_pipeline(pipeline)
         stale = self.stale_nodes(pipeline)
+        self._mark_trials(self.stale_trials(pipeline))
         if stale:
             self.reset_nodes(stale)
         self.pipeline = pipeline
@@ -349,8 +350,31 @@ class Experimenter(OperationMixin, OsLogMixin):
             return []
         return sorted(pipeline.diff_from(self.pipeline))
 
+    def stale_trials(self, pipeline):
+        stale = set(self.stale_nodes(pipeline))
+        if self.pipeline.is_empty:
+            return []
+        return self._trials_where(
+            lambda edges: pipeline_edges_stale(edges, stale, self.pipeline, pipeline))
+
+    def _trials_where(self, is_stale):
+        if self.trial_store is None:
+            return []
+        names = []
+        for name, reproducible in self.trial_store.reproducible(self.name).items():
+            if not reproducible:
+                continue
+            trial = self.trial_store.get_by_name(name)
+            if trial is None or is_stale(trial.edges):
+                names.append(name)
+        return names
+
+    def _mark_trials(self, names):
+        if names:
+            self.trial_store.mark_not_reproducible(names, self.name)
+
     def data_stale(self, version=None):
-        """What :meth:`rebind_data` to *version* would invalidate, without doing it.
+        """What moving to *version* of the dataset would reach, without moving.
 
         Decided from ``DataStore.since`` alone — neither version is loaded:
 
@@ -361,15 +385,16 @@ class Experimenter(OperationMixin, OsLogMixin):
           changed between the versions, and everything reading such a node.
           A DataSource dtype selector (``*@numeric``) cannot be checked this
           way and counts as stale.
-        - **trials**: Trials with history here that read a stale node or a
-          changed column — or that read a node no longer in the Pipeline, or
-          whose definition is gone, since they cannot be checked.
+        - **trials**: reproducible Trials that read a stale node or a changed
+          column — or that read a node no longer in the Pipeline, or whose
+          definition is gone, since they cannot be checked. Moving marks them
+          not reproducible and keeps their results.
 
-        What is not listed gives the same result on the new version and is kept.
+        What is not listed gives the same result on the new version.
 
         Args:
             version (int, optional): Target version of this Experimenter's
-                dataset. ``None`` means the latest; an older one is allowed.
+                dataset. ``None`` means the latest.
 
         Returns:
             dict: ``{'splits': bool, 'nodes': [...], 'trials': [...]}``, names
@@ -389,50 +414,22 @@ class Experimenter(OperationMixin, OsLogMixin):
         else:
             nodes = self.pipeline.data_stale_nodes(old[1], new[1])
 
-        trials = []
-        if self.trial_store is not None:
-            ran = sorted({r['trial_name']
-                          for r in self.trial_store.get_hist(experimenter=self.name)})
-            known = set(self.pipeline.nodes)
-            for name in ran:
-                trial = self.trial_store.get_by_name(name)
-                if (splits or trial is None
-                        or trial.node_names() - known
-                        or data_edges_stale(trial.edges, nodes, old[1], new[1])):
-                    trials.append(name)
+        trials = self._trials_where(lambda edges: (
+            splits
+            or pipeline_edges_stale(edges, nodes, self.pipeline, self.pipeline)
+            or data_edges_stale(edges, nodes, old[1], new[1])))
         return {'splits': splits, 'nodes': sorted(nodes), 'trials': trials}
 
     @operation
-    def rebind_data(self, version=None):
-        """Move this Experimenter to another version of its dataset.
-
-        The dataset name is fixed at creation; only the version moves. What
-        :meth:`data_stale` lists is dropped — node artifacts reset, Trial
-        results and history removed so the next ``build()`` / ``exp()`` redoes
-        them — and the rest is kept. The new data is checked against the
-        Pipeline first, so an incompatible version changes nothing.
-
-        Args:
-            version (int, optional): Target version. ``None`` means the latest.
-
-        Returns:
-            dict: The :meth:`data_stale` report that was acted on.
-
-        Raises:
-            KeyError: No such version.
-            ValueError: The new data does not fit the adopted Pipeline's
-                DataSource.
-        """
-        version = self.datastore.resolve_version(self.data_name, version)
+    def _move_data(self, version):
         plan = self.data_stale(version)
         if version == self.data_version:
             return plan
         data = wrap(self.datastore.get(self.data_name, version))
         self.pipeline.check_data_compatibility(data)
 
+        self._mark_trials(plan['trials'])
         self.reset_nodes(plan['nodes'])
-        for name in plan['trials']:
-            self.remove_trial_result(name)
 
         raw_splits = None if plan['splits'] else self._current_splits()
         self.data_version = version
@@ -866,17 +863,18 @@ class Experimenter(OperationMixin, OsLogMixin):
             found = trial_store.list_trials()
 
         gaps, skipped = {}, []
+        reproducible = trial_store.reproducible(self.name)
         for trial in found:
             trial_gaps = self._collect_gaps(trial, targets)
             if not trial_gaps:
                 continue
-            if trial.pipeline_version != self.pipeline_version:
+            if not reproducible[trial.name]:
                 if explicit:
                     raise ValueError(
-                        f"Trial '{trial.name}' is defined against pipeline version "
-                        f"{trial.pipeline_version}, and this Experimenter has "
-                        f"adopted version {self.pipeline_version}. Adopt that "
-                        f"version here to collect from it again."
+                        f"Trial '{trial.name}' is not reproducible here: a node or "
+                        f"column it reads has changed since it ran, so what a new "
+                        f"run collects would not belong with its results. Author "
+                        f"it under a new name to run it on the current versions."
                     )
                 skipped.append(trial.name)
                 continue
@@ -885,8 +883,8 @@ class Experimenter(OperationMixin, OsLogMixin):
                 by_trial.setdefault(trial.name, (trial, []))[1].append(outer_idx)
 
         if skipped:
-            logger.info(f"Skipped {len(skipped)} trial(s) defined against another "
-                        f"pipeline version: {skipped}")
+            logger.info(f"Skipped {len(skipped)} trial(s) that are not "
+                        f"reproducible: {skipped}")
         if not gaps:
             logger.info("Nothing to recollect")
             return
@@ -991,6 +989,29 @@ class Experimenter(OperationMixin, OsLogMixin):
         open_outers = {o for o, i in folds if status.get((o, i)) != 'built'}
         return [f for f in folds if f[0] in open_outers]
 
+    def _refusal(self, trial, pending):
+        if trial.pipeline_version != self.pipeline_version:
+            return (
+                f"Trial '{trial.name}' is defined against pipeline version "
+                f"{trial.pipeline_version}, and this Experimenter has "
+                f"adopted version {self.pipeline_version}. Its results "
+                f"would describe a definition it did not run on. Adopt "
+                f"that version here, or author the Trial under a new name "
+                f"against this one."
+            )
+        open_outers = {o for o, _ in pending}
+        rows = self.trial_store.get_hist(
+            trial_name=trial.name, experimenter=self.name, status='built')
+        if any(not r['reproducible'] and r['outer_idx'] not in open_outers for r in rows):
+            return (
+                f"Trial '{trial.name}' is partly finished, and a node or column it "
+                f"reads has changed since. Its remaining folds would mix with "
+                f"results from other conditions. Start it over with "
+                f"remove_trial_result('{trial.name}'), or author it under a "
+                f"new name."
+            )
+        return None
+
     def _make_jobs(self, trials):
         """Expand Trial names into one Job per fold that still needs running.
 
@@ -1017,7 +1038,8 @@ class Experimenter(OperationMixin, OsLogMixin):
         than run. Its outcome would be filed under a definition it never ran
         on, and collected results are keyed by node name and fold with no
         version in them at all, so two versions of one name would overwrite
-        each other's metrics with nothing to say which won.
+        each other's metrics with nothing to say which won. So is one whose
+        finished outer folds are no longer reproducible.
 
         **The version is checked only where a job would be created.** A name
         with every fold already built produces nothing to file, so it passes
@@ -1055,15 +1077,9 @@ class Experimenter(OperationMixin, OsLogMixin):
             pending = self._pending_folds(name)
             if not pending:
                 continue
-            if trial.pipeline_version != self.pipeline_version:
-                raise ValueError(
-                    f"Trial '{name}' is defined against pipeline version "
-                    f"{trial.pipeline_version}, and this Experimenter has "
-                    f"adopted version {self.pipeline_version}. Its results "
-                    f"would describe a definition it did not run on. Adopt "
-                    f"that version here, or author the Trial under a new name "
-                    f"against this one."
-                )
+            refusal = self._refusal(trial, pending)
+            if refusal is not None:
+                raise ValueError(refusal)
             jobs.extend(self._trial_jobs(trial, pending))
         return jobs
 

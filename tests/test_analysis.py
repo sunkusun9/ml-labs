@@ -109,8 +109,12 @@ class TestMetricAnalyzer:
         assert set(board.index) == {'a', 'b'}
         assert list(board.columns) == [
             'test', 'train', 'valid', 'missing_folds', 'processor', 'desc', 'tag',
-            'pipeline_version', 'data_version']
-        assert (board['missing_folds'] == 0).all()
+            'pipeline_version', 'data_version', 'reproducible']
+        assert (board['missing_folds'] == 0).all() and board['reproducible'].all()
+        project.trials.mark_not_reproducible(['b'], 'cv')
+        _define(project, 'waiting')
+        marked = analyzer.leaderboard(['a', 'b', 'waiting'])['reproducible']
+        assert marked['a'] and not marked['b'] and pd.isna(marked['waiting'])
         row = board.loc['a']
         assert (row['processor'], row['desc'], row['tag']) == (TREE, 'about a', ['t'])
         assert (row['pipeline_version'], row['data_version']) == (0, 1)
