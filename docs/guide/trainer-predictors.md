@@ -30,11 +30,11 @@ t = Trainer.load_trainer(project.trainer_path('final'), project.datasets)   # a 
 
 Reopening replays the **stored split indices** rather than recomputing them, so the folds are exactly the ones that were trained — which also lets a Trainer with no splitter reopen at all.
 
-The dataset (`'train'`) is bound by name and version exactly as for an Experimenter. Rebinding follows the same rules — see [Rebinding to another data version](experimenter-trials.md#rebinding-to-another-data-version) — with two differences:
+The dataset (`'train'`) is bound by name and version exactly as for an Experimenter. Moving to a new version follows the same rules — see [A new data version](experimenter-trials.md#a-new-data-version) — with two differences:
 
 ```python
-t.data_stale()     # {'splits': ..., 'nodes': [...], 'predictors': [...]}
-t.rebind_data()
+t.data_stale()                       # {'splits': ..., 'nodes': [...], 'predictors': [...]}
+project.update_data(trainers=True)
 ```
 
 - A Predictor reached by the change goes back to `init`, not `retired`. Its definition is unchanged, so retraining it gives the same kind of model on the new data — unlike a Pipeline version switch, where the inputs themselves changed.

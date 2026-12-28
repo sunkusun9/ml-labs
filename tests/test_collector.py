@@ -1737,7 +1737,7 @@ class TestRecollect:
         assert mock.FlakyPredictor.fits == 102
         assert e.uncollected_trials() == {'acc': []}
 
-    def test_another_version_is_skipped_or_refused(self, built_exp):
+    def test_a_trial_not_reproducible_is_skipped_or_refused(self, built_exp):
         project, e = built_exp.project, built_exp.e
         _run(built_exp, collectors=[])
         self._acc(e)
@@ -1747,8 +1747,19 @@ class TestRecollect:
         project.build(e.name)
         e.recollect()
         assert self._collect_rows(e, 'acc') == []
-        with pytest.raises(ValueError, match='pipeline version 1'):
+        with pytest.raises(ValueError, match='not reproducible'):
             e.recollect(trials=['dt'])
+
+    def test_a_reproducible_trial_of_an_older_version_is_recollected(self, built_exp):
+        project, e = built_exp.project, built_exp.e
+        _run(built_exp, collectors=[])
+        self._acc(e)
+        project.pipeline.set_node('added', grp='scale')
+        project.publish_pipeline()
+        assert e.pipeline_version != project.trials.get_by_name('dt').pipeline_version
+        project.build(e.name)
+        e.recollect()
+        assert e.uncollected_trials() == {'acc': []}
 
     def test_bad_names(self, built_exp):
         with pytest.raises(KeyError):

@@ -24,9 +24,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Queries take no lock (#170)
 - An open Experimenter or Trainer that another process changed reopens itself
   when its next operation starts, and logs it (#165, #170)
+- Each Trial is tracked as reproducible or not in each Experimenter. It is
+  reproducible once it succeeds, and stops being so, for good, when the
+  Experimenter moves to a pipeline or data version in which a node or column it
+  reads has changed. See `project.trials.reproducible(experimenter)`, the
+  `reproducible` column of `leaderboard()` and `trials_not_reproducible` in
+  `project.status()`. `Experimenter.stale_trials(pipeline)` previews it (#172)
 
 ### Changed
 
+- Moving to another data version keeps the results and history of the Trials it
+  affects. They used to be deleted and run again (#172)
+- `recollect()` fills in only reproducible Trials, and does so whatever pipeline
+  version they were defined against (#172)
+- `exp()` refuses to continue a partly finished Trial whose finished folds are
+  no longer reproducible (#172)
+- `experiment_hist` in `trials.db` has a new `reproducible` column. Projects
+  written by earlier versions cannot run Trials or read their status (#172)
 - `PipelineBuilder` keeps no definitions in memory. Each method queries and
   writes only the rows it needs, in one transaction, so `build()` can no longer
   publish an outdated definition and a failed edit leaves nothing behind.
@@ -58,6 +72,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- `Experimenter.rebind_data()` and `Trainer.rebind_data()`. Data versions only
+  move forward, through `project.update_data()` (#172)
 - `PipelineBuilder.sync()`, which has nothing left to synchronize (#165)
 
 ## [0.12.0] - 2026-12-25

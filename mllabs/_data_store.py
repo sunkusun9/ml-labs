@@ -51,7 +51,7 @@ class DataStore:
     Each version records, per column, the version its current values date
     from (``since``), and the same for row identity (``rows_since``). That is
     enough to say what changed between any two versions — :meth:`diff`,
-    and the rebinding checks in ``Experimenter.data_stale`` — without loading
+    and the checks in ``Experimenter.data_stale`` — without loading
     either one.
 
     ``Project`` owns one at ``{project}/data/`` as ``project.datasets``; it can
@@ -266,7 +266,7 @@ class DataStore:
         return [dict(r) for r in rows]
 
     def since(self, name, version):
-        """What rebinding compares: ``(rows_since, {col: since})`` of one version.
+        """What ``data_stale`` compares: ``(rows_since, {col: since})`` of one version.
 
         Two versions agree on a column exactly when its ``since`` is the same
         in both, and on row identity when ``rows_since`` is.

@@ -93,7 +93,7 @@ def test_changes_during_a_run_are_refused(project, hook, data):
     def attempts():
         return [_refused(fn) for fn in (
             lambda: e.set_pipeline(other.load_pipeline(0)),
-            e.rebind_data, e.build, lambda: e.exp(['dt']), e.recollect,
+            lambda: e._move_data(2), e.build, lambda: e.exp(['dt']), e.recollect,
             lambda: e.reset_nodes(['std']), lambda: e.remove_trial_result('dt'),
             lambda: e.collectors.remove_collector('acc'),
             lambda: other.set_collector('cv', 'acc', 'mllabs.collector.MetricCollector', CONNECTOR),
@@ -113,7 +113,7 @@ def test_changes_during_training_are_refused(project, hook):
 
     def attempts():
         return [_refused(fn) for fn in (
-            lambda: t.set_pipeline(other.load_pipeline(0)), t.rebind_data, t.train,
+            lambda: t.set_pipeline(other.load_pipeline(0)), lambda: t._move_data(1), t.train,
             lambda: t.reset_nodes(['std']), lambda: t.remove_predictor('dt'),
             t.purge_retired, t.save, lambda: other.remove_trainer('final'))]
     calls = hook(attempts)
@@ -158,16 +158,16 @@ def test_opening_and_queries_write_nothing(project):
     assert _files(project.path) == before
 
 
-def test_opening_keeps_a_rebind_made_meanwhile(project, data, monkeypatch):
+def test_opening_keeps_a_move_made_meanwhile(project, data, monkeypatch):
     project.datasets.set('train', data.assign(f2=0.0))
     load = ExperimenterStore.load_pipeline
 
-    def rebind_first(store):
+    def move_first(store):
         monkeypatch.setattr(ExperimenterStore, 'load_pipeline', load)
-        project.experimenters['cv'].rebind_data()
+        project.update_data()
         return load(store)
     held = project.experimenters['cv']
-    monkeypatch.setattr(ExperimenterStore, 'load_pipeline', rebind_first)
+    monkeypatch.setattr(ExperimenterStore, 'load_pipeline', move_first)
     opened = Experimenter.load_experimenter(held.path, project.datasets)
     assert ExperimenterStore(held.path).fetch()['data_version'] == 2
     assert opened.data_version == 1

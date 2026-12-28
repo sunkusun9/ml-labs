@@ -73,6 +73,7 @@ _SCHEMA_SQL = """
         status           TEXT,
         recorded_at      TEXT,
         info             TEXT,
+        reproducible     INTEGER,
         PRIMARY KEY (trial_name, experimenter, outer_idx, inner_idx)
     );
     CREATE INDEX IF NOT EXISTS idx_hist_experimenter
@@ -301,12 +302,28 @@ class TrialStore(ArtifactStore):
             conn.execute(
                 "INSERT OR REPLACE INTO experiment_hist "
                 "(trial_name, experimenter, outer_idx, inner_idx, "
-                "pipeline_version, data_version, status, recorded_at, info) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "pipeline_version, data_version, status, recorded_at, info, reproducible) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (trial_name, experimenter, outer_idx, inner_idx,
                  pipeline_version, data_version, status, recorded_at or utc_now(),
-                 json.dumps(info) if info is not None else None),
+                 json.dumps(info) if info is not None else None,
+                 1 if status == 'built' else None),
             )
+
+    def reproducible(self, experimenter):
+        with open_db(self.db_path) as conn:
+            rows = conn.execute(
+                "SELECT trial_name, MIN(reproducible) FROM experiment_hist "
+                "WHERE experimenter = ? AND status = 'built' "
+                "GROUP BY trial_name ORDER BY trial_name", (experimenter,)).fetchall()
+        return {name: bool(value) for name, value in rows}
+
+    def mark_not_reproducible(self, trial_names, experimenter):
+        with open_db(self.db_path) as conn:
+            conn.executemany(
+                "UPDATE experiment_hist SET reproducible = 0 "
+                "WHERE trial_name = ? AND experimenter = ? AND status = 'built'",
+                [(name, experimenter) for name in trial_names])
 
     def get_hist(self, trial_name=None, experimenter=None, pipeline_version=None,
                  status=None, data_version=None):
