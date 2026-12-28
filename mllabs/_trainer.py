@@ -603,7 +603,7 @@ class Trainer(OperationMixin, OsLogMixin):
         return splits, affected, predictor_names
 
     def data_stale(self, version=None):
-        """What :meth:`rebind_data` to *version* would invalidate, without doing it.
+        """What moving to *version* of the dataset would invalidate, without moving.
 
         Same rules as ``Experimenter.data_stale`` — splits, then nodes, from
         ``DataStore.since`` alone — with Predictors in place of Trials: a
@@ -615,7 +615,7 @@ class Trainer(OperationMixin, OsLogMixin):
 
         Args:
             version (int, optional): Target version of this Trainer's dataset.
-                ``None`` means the latest; an older one is allowed.
+                ``None`` means the latest.
 
         Returns:
             dict: ``{'splits': bool, 'nodes': [...], 'predictors': [...]}``,
@@ -636,27 +636,7 @@ class Trainer(OperationMixin, OsLogMixin):
         }
 
     @operation
-    def rebind_data(self, version=None):
-        """Move this Trainer to another version of its dataset.
-
-        Drops what :meth:`data_stale` lists and sets the affected Predictors
-        back to ``init``; the rest is kept. The split indices are kept unless
-        the split inputs changed, in which case they are recomputed and saved.
-        The new data is checked against the Pipeline first, so an
-        incompatible version changes nothing.
-
-        Args:
-            version (int, optional): Target version. ``None`` means the latest.
-
-        Returns:
-            dict: The :meth:`data_stale` report that was acted on.
-
-        Raises:
-            KeyError: No such version.
-            ValueError: The new data does not fit the adopted Pipeline's
-                DataSource.
-        """
-        version =self.datastore.resolve_version(self.data_name, version)
+    def _move_data(self, version):
         plan = self.data_stale(version)
         if version == self.data_version:
             return plan

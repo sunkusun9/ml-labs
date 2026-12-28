@@ -74,7 +74,7 @@ The diff is skipped entirely when what is being replaced is the **empty** Pipeli
 
 ### Trials and Predictors diverge here
 
-- **Trials are left alone.** A Trial leaves no artifact, and its `experiment_hist` row documents the pipeline version it actually ran against, which stays true after a newer version is adopted. Re-running is a separate, explicit act.
+- **Trials keep their records.** A Trial leaves no artifact, and its `experiment_hist` row documents the pipeline version it actually ran against, which stays true after a newer version is adopted. If it reads something that changed, it is marked not reproducible, for good; see [Moving to another version](../guide/experimenter-trials.md#moving-to-another-version). Re-running is a separate, explicit act.
 - **Predictors are retired.** A Predictor reading a stale node loses the inputs that produced its model, so adopting cannot leave it standing — and cannot rebuild it either. It is retired: terminal, skipped by `train()`, and refused if named. Ask `t.retiring_predictors(candidate)` beforehand; afterwards there is nothing left to ask.
 
 Retiring is not the same motion as `reset_nodes()`. A reset leaves the definitions untouched, so a Predictor caught by that cascade would train to exactly the model it had — it returns to `init` and the next `train()` makes it again. Same files deleted, opposite meaning.

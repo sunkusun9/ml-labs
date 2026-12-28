@@ -19,7 +19,7 @@ ma.leaderboard(ascending=True)                  # a metric where lower is better
 ma.leaderboard(sort='valid', include_std=True)
 ```
 
-One row per Trial: the score of each split, `missing_folds`, then the Trial's `processor`, `desc`, `tag` and `pipeline_version`, and the `data_version` its scores were collected on.
+One row per Trial: the score of each split, `missing_folds`, then the Trial's `processor`, `desc`, `tag` and `pipeline_version`, the `data_version` its scores were collected on, and whether it is still [`reproducible`](experimenter-trials.md#moving-to-another-version) (empty if it has not run).
 
 - Trials with missing folds always rank below complete ones, whichever way the scores are sorted. A mean over fewer folds is not comparable with the rest.
 - A Trial named in `trials` is listed even when it has no score yet. An unknown name raises `KeyError`.

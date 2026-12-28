@@ -87,7 +87,7 @@ project.recollect('cv5', collectors=['acc'], trials=['lgb1'], n_jobs=2)
 
 - An `'empty'` result is not retried, since the same configuration would most likely come back empty again. Re-register the Collector with `exist='replace'`, which clears its history.
 - Folds that have not finished are left to `exp()`, which collects as it runs them.
-- A Trial defined against another pipeline version is skipped, or refused if you name it.
+- Only [reproducible](experimenter-trials.md#moving-to-another-version) Trials are filled in, whatever pipeline version they were defined against. If a node or column a Trial reads has changed since it ran, the new results would not belong with the old ones, so it is skipped, or refused if you name it.
 
 !!! warning "The re-run is a new model"
     A Trial leaves no artifact, so its model is fitted again. If that fit is not reproducible — no fixed seed, some GPU training — what is filled in comes from a different model than the results collected earlier.

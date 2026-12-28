@@ -611,9 +611,9 @@ class Project:
 
         With *experimenter* given, exactly what its ``exp()`` would run: every
         Trial with a fold not recorded ``'built'`` — errored, never run, or
-        interrupted partway. Trials defined against another pipeline version
-        are left out, since ``exp()`` refuses them; :meth:`mismatched_trials`
-        names those.
+        interrupted partway. Trials defined against another pipeline version,
+        and partly finished ones no longer reproducible, are left out, since
+        ``exp()`` refuses them; :meth:`mismatched_trials` names those.
 
         With ``None``, only Trials that errored somewhere or have no history
         anywhere. A Trial is not meant to run in every Experimenter, so there
@@ -629,8 +629,7 @@ class Project:
         """
         if experimenter is not None:
             e = self._current_experimenter(experimenter)
-            return [t.name for t in self._unfinished_trials(e)
-                    if t.pipeline_version == e.pipeline_version]
+            return [t.name for t, refusal in self._unfinished_trials(e) if refusal is None]
         pending = []
         for trial in self.trials.list_trials():
             rows = self.trials.get_hist(trial_name=trial.name)
@@ -640,11 +639,11 @@ class Project:
 
     def mismatched_trials(self, experimenter):
         e = self._current_experimenter(experimenter)
-        return [t.name for t in self._unfinished_trials(e)
-                if t.pipeline_version != e.pipeline_version]
+        return [t.name for t, refusal in self._unfinished_trials(e) if refusal is not None]
 
     def _unfinished_trials(self, e):
-        return [t for t in self.trials.list_trials() if e._pending_folds(t.name)]
+        pending = ((t, e._pending_folds(t.name)) for t in self.trials.list_trials())
+        return [(t, e._refusal(t, folds)) for t, folds in pending if folds]
 
     def status(self):
         from ._pipeline import _same_definition
@@ -711,13 +710,16 @@ class Project:
     def _trial_counts(self, e):
         counts = dict.fromkeys(
             ('trials_done', 'trials_error', 'trials_partial', 'trials_not_started',
-             'trials_mismatched', 'trials_uncollected'), 0)
+             'trials_mismatched', 'trials_not_reproducible', 'trials_uncollected'), 0)
         collectors = e.collectors.names()
+        reproducible = self.trials.reproducible(e.name)
         for trial in self.trials.list_trials():
-            matches = trial.pipeline_version == e.pipeline_version
-            if not e._pending_folds(trial.name):
+            pending = e._pending_folds(trial.name)
+            marked = reproducible.get(trial.name) is False
+            if not pending:
                 counts['trials_done'] += 1
-            elif not matches:
+                counts['trials_not_reproducible'] += marked
+            elif e._refusal(trial, pending) is not None:
                 counts['trials_mismatched'] += 1
             else:
                 recorded = self.trials.get_status(trial.name, e.name).values()
@@ -727,7 +729,7 @@ class Project:
                     counts['trials_partial'] += 1
                 else:
                     counts['trials_not_started'] += 1
-            if matches and e._collect_gaps(trial, collectors):
+            if not marked and e._collect_gaps(trial, collectors):
                 counts['trials_uncollected'] += 1
         return counts
 
@@ -1225,11 +1227,13 @@ class Project:
                 dict(self.trainers) if trainers else {})
 
     def update_data(self, experimenters=True, trainers=False, dry_run=False):
-        """Rebind managed runs to the latest version of their datasets.
+        """Move managed runs to the latest version of their datasets.
 
-        The data counterpart of :meth:`publish_pipeline`. Each run moves to
-        the latest version of its own dataset (``rebind_data``); runs already
-        there are skipped. Every move is checked against its Pipeline before
+        The data counterpart of :meth:`publish_pipeline`, and the only way a
+        run changes data version. Each run moves to the latest version of its
+        own dataset; runs already there are skipped. Stale nodes are reset.
+        Trial results and history are kept, and the Trials the change reaches
+        are marked not reproducible. Every move is checked against its Pipeline before
         any is made, so one incompatible run leaves all of them where they
         were.
 
@@ -1268,7 +1272,7 @@ class Project:
                     moves.append((run, latest))
             if not dry_run:
                 for run, latest in moves:
-                    run.rebind_data(latest)
+                    run._move_data(latest)
         return report
 
     def _seed_base_version(self):

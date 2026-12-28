@@ -60,6 +60,9 @@ class MetricAnalyzer:
         board['data_version'] = [data_versions.get(n) for n in names]
         for field in ('pipeline_version', 'data_version'):
             board[field] = board[field].astype('Int64')
+        reproducible = self._reproducible()
+        board['reproducible'] = pd.array(
+            [reproducible.get(n) for n in names], dtype='boolean')
 
         board = board.sort_values(sort, ascending=ascending, na_position='last', kind='stable')
         incomplete = board['missing_folds'] > 0
@@ -71,6 +74,10 @@ class MetricAnalyzer:
     def _definitions(self):
         store = self.experimenter.trial_store
         return {} if store is None else {t.name: t for t in store.list_trials()}
+
+    def _reproducible(self):
+        store = self.experimenter.trial_store
+        return {} if store is None else store.reproducible(self.experimenter.name)
 
     def _data_versions(self):
         rows = self.experimenter.collectors.hist.get_hist(
