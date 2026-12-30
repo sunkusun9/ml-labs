@@ -297,17 +297,6 @@ class NodeStore(ArtifactStore):
             for r in self.get_hist(node_name=node_name)
         }
 
-    def get_fold_info(self, outer_idx, inner_idx):
-        """``{node_name: info}`` for every node recorded in one specific fold.
-
-        Used by ``DataFlow`` to recover the edges of an artifact built in an
-        earlier process, one query per fold instead of per node.
-        """
-        return {
-            r['node_name']: r['info']
-            for r in self.get_hist(outer_idx=outer_idx, inner_idx=inner_idx)
-        }
-
     def remove_hist(self, node_name=None):
         where, params = [], []
         if node_name is not None:

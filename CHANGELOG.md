@@ -59,6 +59,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A node whose edges changed was still given the columns of its old definition
+  after a rebuild in the same session, which failed or silently returned wrong
+  values. Reopening the project avoided it (#174)
 - Nodes built while another process adopted a new pipeline were kept as results
   of the new version (#170)
 - Opening an Experimenter or Trainer saved its settings again, which could undo

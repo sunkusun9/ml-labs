@@ -753,6 +753,23 @@ class TestRebuild:
         assert self._build_id(exp) != old_id
         assert _flow(exp).status('scaler') == 'built'
 
+    def test_rebuilt_node_is_read_with_its_new_edges(self, exp, pipeline):
+        def define(base_cols, mid_col):
+            pipeline.set_grp('pass', processor='mock.PassThrough', method='transform')
+            pipeline.set_node('base', grp='pass', edges={'X': base_cols})
+            pipeline.set_node('mid', grp='pass', edges={'X': f'base:({{{mid_col}}})'})
+            _publish(pipeline, exp)
+            exp.build()
+            flow = _flow(exp)
+            out = flow.get_test({'X': 'mid:(*)'})['X'].data
+            source = flow.data_source.get_test().select_columns(['f1', 'f2', 'f3']).data
+            return out.iloc[:, 0].to_numpy(), source
+
+        out, source = define('{f1, f2}', 'base__f1')
+        np.testing.assert_array_equal(out, source['f1'])
+        out, source = define('{f1, f2, f3}', 'base__f2')
+        np.testing.assert_array_equal(out, source['f2'])
+
     def test_exp_skips_folds_already_recorded_built(self, exp, pipeline, project):
         """experiment_hist is the whole skip decision — a Trial persists
         nothing that could disagree with it."""
@@ -1082,8 +1099,7 @@ class TestNodeStore:
             flow._processor('node1')
 
     def test_dataflow_sees_a_node_built_after_it_read_the_fold(self, tmp_path):
-        """The fold's history is cached, but a build hands the flow nothing —
-        so a miss has to re-query rather than answer from the old snapshot."""
+        """A build hands the flow nothing, so a failed read must not stick."""
         store = NodeStore(tmp_path)
         flow = DataFlow(store, outer_idx=0, inner_idx=0)
         with pytest.raises(KeyError):
