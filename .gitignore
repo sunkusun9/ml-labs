@@ -69,6 +69,5 @@ exp/
 # mkdocs build output
 site/
 
-# mllabs projects: only the issues are kept
-**/prj/*
-!**/prj/issues/
+# mllabs projects
+prj/
