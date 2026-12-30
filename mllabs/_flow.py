@@ -48,22 +48,17 @@ class DataFlow:
         self.inner_idx = inner_idx
         self.node_objs = {}    # {name: obj} — cache of this fold's obj.pkl
         self._node_edges = {}  # {name: edges dict}
-        self._fold_info = None
 
     def _fold_edges(self, node_name):
         """The ``edges`` recorded for *node_name* in this fold, or ``None``.
 
         Neither ``obj.pkl`` nor ``result.pkl`` carries edges, so they come from
-        the store's history. One query covers the whole fold and touches no
-        artifact, so unlike the pickles it is cheap enough to keep.
-
-        A miss re-queries rather than answering ``None`` from a stale read: a
-        flow constructed before a node was built holds a fold snapshot without
-        it, and that flow is the one the build then hands work to.
+        the store's history — this node's row only, read when its processor is.
+        Rows of nodes not rebuilt yet still describe their previous build.
         """
-        if self._fold_info is None or node_name not in self._fold_info:
-            self._fold_info = self.store.get_fold_info(self.outer_idx, self.inner_idx)
-        info = self._fold_info.get(node_name)
+        rows = self.store.get_hist(
+            node_name=node_name, outer_idx=self.outer_idx, inner_idx=self.inner_idx)
+        info = rows[0]['info'] if rows else None
         return info.get('edges') if info else None
 
     def load_obj(self, node_name, edges=None):
@@ -190,8 +185,6 @@ class DataFlow:
         self.store.reset_node(name, self.outer_idx, self.inner_idx)
         self.node_objs.pop(name, None)
         self._node_edges.pop(name, None)
-        if self._fold_info is not None:
-            self._fold_info.pop(name, None)
 
 
 class TrainDataFlow(DataFlow):
