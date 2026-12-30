@@ -181,6 +181,19 @@ def _worker_lost_info(edges, message):
     }
 
 
+def _warn_target_leak(spec, processor, train_data):
+    if spec.method != 'transform' or 'X' not in train_data or 'y' not in train_data:
+        return
+    from sklearn.base import TransformerMixin
+    own = getattr(processor, 'fit_transform', None)
+    if own is None or own is TransformerMixin.fit_transform:
+        return
+    warnings.warn(
+        f"'{spec.name}' reads y with method='transform', so {processor.__name__}'s own "
+        f"fit_transform is skipped and the target may leak into its training output. "
+        f"Use method='fit_transform' if it cross-fits.")
+
+
 def _process(spec, train_data, valid_data, fit_process, monitor, gpu_id_list=None,
              n_threads=None):
     from ._node_processor import TransformProcessor, PredictProcessor
@@ -194,6 +207,7 @@ def _process(spec, train_data, valid_data, fit_process, monitor, gpu_id_list=Non
             processor = resolve_processor(spec.processor)
             adapter = resolve_instance(spec.adapter)
             params = resolve_ref_values(spec.params)
+            _warn_target_leak(spec, processor, train_data)
             if method in ['transform', 'fit_transform']:
                 obj = TransformProcessor(spec.name, processor, adapter, params)
             else:
