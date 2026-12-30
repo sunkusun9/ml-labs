@@ -287,6 +287,34 @@ class TestWorkerLogCapture:
         exp.close_os_log()  # must not raise
 
 
+class TestTargetLeakWarning:
+    X_Y = {'X': '{f1}', 'y': '{target}'}
+
+    @pytest.mark.parametrize('processor, method, edges, warned', [
+        ('sklearn.preprocessing.TargetEncoder', 'transform', X_Y, True),
+        ('mllabs.processor.CrossFitTransformer', 'transform', X_Y, True),
+        ('sklearn.preprocessing.TargetEncoder', 'fit_transform', X_Y, False),
+        ('sklearn.discriminant_analysis.LinearDiscriminantAnalysis', 'transform', X_Y, False),
+        ('mock.PassThrough', 'transform', X_Y, False),
+        ('mock.CrossFitMarker', 'transform', {'X': '{f1}'}, False),
+        ('sklearn.preprocessing.LabelEncoder', 'transform', {'y': '{target}'}, False),
+    ])
+    def test_warns_only_where_fit_transform_would_differ(
+            self, sample_data, processor, method, edges, warned):
+        from mllabs._data_wrapper import wrap
+        from mllabs._executor import _process
+        from mllabs._node_processor import ProgressMonitor
+        from mllabs._pipeline import ProcessorSpec
+        params = ({'estimator': {'__ref__': 'sklearn.tree.DecisionTreeClassifier'}}
+                  if 'CrossFitTransformer' in processor else {})
+        columns = {'X': ['f1'], 'y': ['target']}
+        train = {k: wrap(sample_data).select_columns(columns[k]) for k in edges}
+        spec = ProcessorSpec('enc', processor, edges, method=method, params=params)
+        _, _, info = _process(spec, train, {}, method == 'fit_transform', ProgressMonitor())
+        assert 'error' not in info
+        assert any("method='fit_transform'" in w for w in info.get('warnings', [])) is warned
+
+
 class TestWorkerWarningVerbosity:
     """Worker warnings route to logger.warning: collected in warning_list and
     gated by the logger's level."""

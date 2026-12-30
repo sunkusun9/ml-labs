@@ -30,6 +30,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reads has changed. See `project.trials.reproducible(experimenter)`, the
   `reproducible` column of `leaderboard()` and `trials_not_reproducible` in
   `project.status()`. `Experimenter.stale_trials(pipeline)` previews it (#172)
+- A node that reads `y` with `method='transform'` warns when its processor has a
+  `fit_transform` of its own, such as `TargetEncoder`. Skipping it can leak the
+  target into the node's training output (#175)
 
 ### Changed
 

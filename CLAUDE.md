@@ -869,6 +869,7 @@ Trial은 기록이다 — 버전이 바뀌어도 지우거나 다시 돌리지 �
 - `get_feature_names_out` 반환값은 `list()` 로 변환하여 사용 (list/ndarray 호환)
 - `process()`: `adapter.get_process_data(data)` 로 입력 타입 변환 — polars 등 라이브러리별 호환성 처리
 - `data_dict` (Experimenter): `{key: ((train, train_v), valid), ...}` / (Trainer): `{key: (train, valid), ...}` (inner fold 없음)
+- **정답 누출 경고**(`_executor._warn_target_leak`): `X`와 `y`를 받는 노드가 `method='transform'`인데 processor가 자체 `fit_transform`을 가지면 경고한다(`TargetEncoder`, `CrossFitTransformer`). sklearn 기본 `fit_transform`(`TransformerMixin`)은 fit 후 transform과 같아서 제외. 클래스가 있어야 판정할 수 있어 정의 시점이 아니라 실행 시점이다
 - **X-less 지원**: `edges`에 `'X'`가 없고 `'y'`만 있는 경우(e.g. `LabelEncoder`) `'y'`를 primary input으로 사용
   - `fit`/`fit_process`: `'X'` 없으면 `'y'` 데이터를 squeeze하여 전달, `output_vars`를 `y_columns`로 설정
   - `process`: `X_`가 비어 있으면 컬럼 하나짜리 입력을 1차원으로 꺼내(`_single_column`) transform — `squeeze()`는 한 행짜리를 스칼라로 만들어서 안 쓴다
