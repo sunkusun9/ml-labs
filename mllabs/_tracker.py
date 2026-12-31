@@ -172,6 +172,7 @@ class TrialHistTracker(ExecuteTracker):
         self._pipeline_version = pipeline_version
         self._data_version = data_version
         self._collect_hist = collect_hist
+        self.uncollected = []
 
     def _record(self, node_name, outer_idx, inner_idx, status, info=None):
         self._store.record(
@@ -214,6 +215,9 @@ class TrialHistTracker(ExecuteTracker):
                      info=outcome.get('info'))
                 for outcome in outcomes
             ])
+        self.uncollected.extend(
+            (outcome['status'], outcome['collector'], node_name, outer_idx, inner_idx)
+            for outcome in outcomes if outcome['status'] != 'collected')
         self._tracker.collect(node_name, outer_idx, inner_idx, outcomes)
 
     def block(self, node_name, outer_idx, inner_idx):

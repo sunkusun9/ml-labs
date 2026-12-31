@@ -10,7 +10,7 @@ from sklearn.model_selection import ShuffleSplit, KFold
 from mllabs import (
     Project, Trial, Connector, ProcessorSpec,
     MetricCollector, StackingCollector, ModelAttrCollector, OutputCollector,
-    ProcessCollector, ProbToLabel, Collectors,
+    ProcessCollector, ProbToLabel, Collectors, DefaultLogger,
 )
 
 TREE = 'sklearn.tree.DecisionTreeClassifier'
@@ -1651,6 +1651,56 @@ class TestCollectState:
         _run(built_exp, collectors=[])
         self._acc(built_exp.e)
         assert built_exp.project.uncollected_trials() == {'exp_built': {'acc': ['dt']}}
+
+
+class _Messages(DefaultLogger):
+    def __init__(self):
+        super().__init__()
+        self.warnings = []
+
+    def warning(self, msg):
+        self.warnings.append(msg)
+
+
+class TestUncollectedIsReported:
+    def _metric(self, e, name, metric=accuracy_metric, output_var=None, exist='skip'):
+        e.collectors.set_collector(
+            name, 'mllabs.MetricCollector', 'mllabs.Connector', exist=exist,
+            params={'output_var': output_var,
+                    'metric_func': {'__callable__': f'test_collector.{metric.__name__}'}})
+
+    def _collection(self, logger):
+        return [m for m in logger.warnings if 'time(s)' in m]
+
+    @pytest.mark.parametrize('n_jobs', [1, 2])
+    def test_exp_warns_of_errors_and_empty_results(self, multi_head_exp, n_jobs):
+        e, logger = multi_head_exp.e, _Messages()
+        self._metric(e, 'good')
+        self._metric(e, 'bad', boom_metric)
+        self._metric(e, 'none', output_var='nope$')
+        names = [_register(t, e) for t in (multi_head_exp.trial1, multi_head_exp.trial2)]
+        e.exp(names, n_jobs=n_jobs, logger=logger)
+        folds = 2 * sum(len(f.train_data_flows) for f in e.outer_folds)
+        failed, empty = self._collection(logger)
+        assert failed.startswith(f'Collection failed {folds} time(s) (bad: dt1, dt2).')
+        assert 'collect_errors()' in failed
+        assert empty.startswith(f'Nothing was collected {folds} time(s) (none: dt1, dt2).')
+        assert 'output_var' in empty and 'good' not in failed + empty
+
+    def test_a_clean_run_says_nothing(self, multi_head_exp):
+        e, logger = multi_head_exp.e, _Messages()
+        self._metric(e, 'good')
+        e.exp([_register(multi_head_exp.trial1, e)], logger=logger)
+        assert self._collection(logger) == []
+
+    def test_recollect_warns_once_for_all_its_groups(self, multi_head_exp):
+        e, logger = multi_head_exp.e, _Messages()
+        _run(multi_head_exp, multi_head_exp.trial1, collectors=[])
+        self._metric(e, 'bad', boom_metric)
+        _run(multi_head_exp, multi_head_exp.trial2, collectors=[])
+        e.recollect(logger=logger)
+        [failed] = self._collection(logger)
+        assert '(bad: dt1, dt2)' in failed
 
 
 class TestRecollect:
