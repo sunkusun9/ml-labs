@@ -303,6 +303,7 @@ PipelineBuilder  — 가변. grps 계층, SQLite(pipeline.db), set_grp/set_node
 - **쓸 때 검사하고 버전을 박는다**(`ProjectRefs.pin`): `@data:train` → `@data:train/v1`, `@node:std` → `@node:std/v3`(최신 published). 안 박으면 옛 결론이 새 데이터·새 정의에 대한 말이 된다. 나중에 지워진 대상은 본문에 남고 `check()`가 보고한다
 - `Project.resolve('@trial:b16')`: 참조 → 객체. 모든 store를 보는 건 Project뿐이라 여기 있다
 - 첨부(`files={이름: 값}`): 경로·Figure(`savefig`)·DataFrame(CSV). 본문엔 이름만 쓰면 `files/이름` 링크가 되고, 안 쓴 파일은 끝에 붙는다. 이슈 안에서 이름 재사용은 거부
+- 쓰기는 `issues/__lock`을 잡는다 — 노트 하나도 파일 전체를 다시 쓰므로, 안 그러면 동시에 쓴 쪽이 사라진다. 금방 끝나는 일이라 `LOCK_WAIT`(10초)까지 기다린다
 
 ### Probes (`_probes.py`)
 Trial이 아닌 빠른 실험의 코드·인자·결과를 프로젝트에 남긴다. 함수는 `def f(prj, **인자)`이고 `{이름: 값}`을 돌려준다.
@@ -317,7 +318,7 @@ Trial이 아닌 빠른 실험의 코드·인자·결과를 프로젝트에 남�
 ### 작업 lock (`_lock.py`)
 Experimenter/Trainer 디렉토리를 바꾸는 작업은 한 번에 하나다. 조회는 lock을 안 잡고, 여는 것(`load_*`)은 디스크에 아무것도 안 쓴다.
 
-- **`OperationLock(path)`**: `{path}/__lock`에 거는 OS 파일 lock(`fcntl.flock`, Windows는 `msvcrt.locking`). 프로세스가 죽으면 풀린다. 이미 잡혀 있으면 기다리지 않고 `LockedError` — 파일에 적힌 pid·작업·시작 시각을 알려준다. 같은 객체의 같은 스레드에서만 재진입된다
+- **`OperationLock(path)`**: `{path}/__lock`에 거는 OS 파일 lock(`fcntl.flock`, Windows는 `msvcrt.locking`). 프로세스가 죽으면 풀린다. 이미 잡혀 있으면 기다리지 않고(`hold(wait=초)`를 주면 그만큼 기다린 뒤) `LockedError` — 파일에 적힌 pid·작업·시작 시각을 알려준다. 같은 객체의 같은 스레드에서만 재진입된다
   - msvcrt lock은 다른 프로세스의 읽기까지 막으므로, 적힌 내용과 떨어진 먼 바이트에 건다
   - 잡은 뒤 파일이 지워진 것이면(같은 파일인지 `samestat`) 다시 잡는다
 - **`@operation`**: `set_pipeline`/`_move_data`/`reset_nodes`/`build`/`exp`/`recollect`/`remove_trial_result`, `train`/`remove_predictor`/`purge_retired`/`save`, `Collectors`의 `set_collector`/`remove_collector`/`remove_results`(Experimenter의 `_operation`을 넘겨받는다. 단독 레지스트리는 lock이 없다). `Project.promote`는 Trainer의 `_operation`을 직접 연다
@@ -1106,10 +1107,20 @@ Trial은 기록이다 — 버전이 바뀌어도 지우거나 다시 돌리지 �
 - **NodeStore는 project 전역이 아니라 Experimenter/Trainer 하나당 하나** — 프로젝트 전역 노드 이력 레지스트리는 없다. `Experimenter.node_store`/`Trainer.node_store`가 생성자에서 자기 base path로 만들어 모든 fold가 공유
 
 ## 패키지 정보
-- PyPI 패키지명: `ml-labs`, Python 패키지: `mllabs/`
+- PyPI 패키지명: `ml-labs`, Python 패키지: `mllabs/`, `mlboard/`
 - `pyproject.toml`: setuptools 기반, Python >=3.10
-- optional deps: `xgboost`, `lightgbm`, `catboost`, `shap`, `polars`, `tensorflow`, `all`, `dev`
-- 릴리즈: `v*` 태그 push → GitHub Actions (`publish.yml`) → 테스트(3.10/3.11/3.12) → build → PyPI 자동 배포 (OIDC)
+- optional deps: `xgboost`, `lightgbm`, `catboost`, `shap`, `polars`, `tensorflow`, `board`, `all`, `dev`
+- 릴리즈: `v*` 태그 push → GitHub Actions (`publish.yml`) → 테스트(3.10/3.11/3.12) → mlboard 화면 빌드 → build → PyPI 자동 배포 (OIDC)
+
+## mlboard (프로젝트를 브라우저로 보는 앱)
+`mlboard ./prj`(`python -m mlboard`). 이슈만 쓸 수 있고 나머지는 읽기만 한다. `mllabs`는 이 패키지를 모른다.
+
+- `app.py`: FastAPI. `open_project`가 `project.db`를 확인한 뒤 `Project`를 연다(`Project(path)`는 없는 경로를 만들어 버리므로). Experimenter를 열면 데이터셋을 읽으므로 어느 화면도 열지 않는다
+  - 핸들러는 전부 `async def` — `Project`를 한 스레드에서만 쓰기 위해서다
+  - `127.0.0.1`에서만 듣고, 다른 Host와 다른 Origin의 쓰기를 거부한다. 본문의 HTML은 실행하지 않고, 래스터 이미지가 아닌 첨부는 내려받게만 한다
+- `records.py`: Trial·Experimenter·파이프라인·데이터셋·Trainer 조회. 각 store만 읽는다(`project.experimenters`/`status()`/`analysis`는 Experimenter를 열므로 쓰지 않는다). fold 수는 저장된 splitter의 `get_n_splits()`로 세고, 데이터가 있어야 셀 수 있는 splitter면 이력에 나온 fold 수로 대신한다
+- `frontend/`: React + Vite + Mantine(JSX, 해시 라우팅), 화면 언어는 영어. `npm run build`가 `mlboard/static/`에 쓴다 — git에는 없고 패키지에는 들어가므로, 소스로 쓸 땐 한 번 빌드해야 한다
+- 테스트는 `tests/test_mlboard.py`(API). 화면은 CI에서 빌드만 확인한다
 
 ## mllabs.nn 패키지
 - `NNClassifier`, `NNRegressor`: sklearn-compatible TF/Keras 기반 추정기

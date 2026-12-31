@@ -33,6 +33,20 @@ jobs:
           name: test-results-${{ matrix.python-version }}
           path: report.xml
 
+  mlboard-pages:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Build the pages
+        run: npm ci && npm run build
+        working-directory: mlboard/frontend
+
   windows-lock:
     runs-on: windows-latest
     timeout-minutes: 15

@@ -1,0 +1,219 @@
+import mimetypes
+import sqlite3
+import tempfile
+from pathlib import Path
+from urllib.parse import quote, urlsplit
+
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from markdown_it import MarkdownIt
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+from mllabs import Project
+from mllabs._refs import format_ref, replace_links
+
+from . import records
+from .records import as_text
+
+STATIC = Path(__file__).parent / 'static'
+HOSTS = ['127.0.0.1', 'localhost']
+SHOWN_IMAGES = {'image/png', 'image/jpeg', 'image/gif', 'image/webp'}
+TABLE_ROWS = 100
+
+_markdown = MarkdownIt('commonmark', {'html': False}).enable('table')
+
+
+def open_project(path):
+    path = Path(path)
+    if not (path / 'project.db').is_file():
+        raise FileNotFoundError(f"No mllabs project at {path.resolve()}")
+    return Project(path)
+
+
+def _send(path):
+    media = mimetypes.guess_type(path.name)[0]
+    if media in SHOWN_IMAGES:
+        return FileResponse(path, media_type=media)
+    return FileResponse(path, filename=path.name, media_type='application/octet-stream')
+
+
+def _issue(issue):
+    files = issue.files
+
+    def link(name, raw):
+        return f'/api/issues/{issue.id}/files/{quote(name)}' if name in files else raw
+
+    return {**issue._summary(), 'html': _markdown.render(replace_links(issue.text, link)),
+            'refs': issue.refs, 'files': files}
+
+
+def _probe_summary(summary):
+    return {**summary,
+            'params': {k: as_text(v) for k, v in summary['params'].items()},
+            'values': {k: as_text(v) for k, v in summary['values'].items()}}
+
+
+def _probe_value(probe, key, stored):
+    shown = {'key': key, 'kind': stored['kind']}
+    if stored['kind'] == 'plain':
+        return {**shown, 'text': as_text(stored['value'])}
+    if 'file' not in stored:
+        return {**shown, 'error': stored['error']}
+    shown['file'] = stored['file']
+    if stored['kind'] in ('DataFrame', 'Series'):
+        try:
+            value = probe[key]
+            table = value.to_frame() if stored['kind'] == 'Series' else value
+            head = table.head(TABLE_ROWS)
+            shown['rows'] = len(table)
+            shown['html'] = (head.to_html(border=0) if hasattr(head, 'to_html')
+                             else head._repr_html_())
+        except Exception as e:
+            shown['error'] = f'{type(e).__name__}: {e}'
+    return shown
+
+
+async def _received(files, write):
+    with tempfile.TemporaryDirectory() as folder:
+        paths = {}
+        for i, file in enumerate(files):
+            if file.filename in paths:
+                raise ValueError(f"Two files are named {file.filename!r}")
+            paths[file.filename] = Path(folder) / str(i)
+            paths[file.filename].write_bytes(await file.read())
+        return write(paths)
+
+
+def create_app(project):
+    app = FastAPI(title='mlboard', docs_url=None, redoc_url=None, openapi_url=None)
+
+    @app.middleware('http')
+    async def guard(request: Request, call_next):
+        if request.method not in ('GET', 'HEAD'):
+            origin = request.headers.get('origin')
+            if origin is None or urlsplit(origin).netloc != request.headers.get('host'):
+                return JSONResponse({'detail': 'Refused: the request came from another site'}, 403)
+        response = await call_next(request)
+        response.headers['X-Content-Type-Options'] = 'nosniff'
+        response.headers['X-Frame-Options'] = 'DENY'
+        response.headers['Cache-Control'] = 'no-store'
+        response.headers['Content-Security-Policy'] = (
+            "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:")
+        return response
+
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=HOSTS)
+
+    @app.exception_handler(KeyError)
+    async def not_found(request, e):
+        return JSONResponse({'detail': str(e.args[0])}, 404)
+
+    @app.exception_handler(ValueError)
+    async def invalid(request, e):
+        return JSONResponse({'detail': str(e)}, 400)
+
+    @app.exception_handler(RuntimeError)
+    async def busy(request, e):
+        return JSONResponse({'detail': str(e)}, 409)
+
+    @app.exception_handler(IndexError)
+    @app.exception_handler(sqlite3.OperationalError)
+    async def unreadable(request, e):
+        return JSONResponse({'detail': f"Cannot read the project's records: {e}. It may have been "
+                                       f"written by another version of mllabs."}, 500)
+
+    @app.get('/api/project')
+    async def about():
+        path = project.path.resolve()
+        return {'name': path.name if path.name != 'prj' else path.parent.name, 'path': str(path)}
+
+    @app.get('/api/issues')
+    async def issues(status: str = None, ref: str = None):
+        return project.issues.list(status=status or None, ref=ref or None)[::-1]
+
+    @app.get('/api/issues/{id}')
+    async def issue(id: int):
+        mentions = project.issues.list(ref=format_ref('issue', str(id)))
+        return {**_issue(project.issues.get(id)),
+                'mentioned_by': [i for i in mentions if i['id'] != id]}
+
+    @app.get('/api/issues/{id}/files/{name}')
+    async def issue_file(id: int, name: str):
+        return _send(project.issues.file(id, name))
+
+    @app.post('/api/issues')
+    async def add(title: str = Form(''), text: str = Form(''),
+                  files: list[UploadFile] = File([])):
+        return {'id': await _received(files, lambda f: project.issues.add(title, text, f))}
+
+    @app.post('/api/issues/{id}/{action}')
+    async def write(id: int, action: str, text: str = Form(''), status: str = Form(''),
+                    files: list[UploadFile] = File([])):
+        writes = {
+            'note': lambda f: project.issues.note(id, text, f),
+            'close': lambda f: project.issues.close(id, status, text, f),
+            'reopen': lambda f: project.issues.reopen(id, text, f),
+        }
+        if action not in writes:
+            raise HTTPException(404, f"No action {action!r}")
+        await _received(files, writes[action])
+        return {'id': id}
+
+    @app.get('/api/probes')
+    async def probes():
+        records = sorted(project.probes.list(), key=lambda p: p['started_at'])
+        return [_probe_summary(p) for p in reversed(records)]
+
+    @app.get('/api/probes/{name}/{number}')
+    async def probe(name: str, number: int):
+        p = project.probes.get(name, number)
+        return {**_probe_summary(p._summary()), 'code': p.code, 'error': p.error,
+                'values': [_probe_value(p, k, v) for k, v in p._meta['values'].items()],
+                'mentioned_by': project.issues.list(ref=format_ref('probe', f'{name}/{number}'))}
+
+    @app.get('/api/probes/{name}/{number}/files/{file}')
+    async def probe_file(name: str, number: int, file: str):
+        p = project.probes.get(name, number)
+        if file not in {v.get('file') for v in p._meta['values'].values()}:
+            raise KeyError(f"No file {file!r} in {name}/{number}")
+        return _send(p.path / 'files' / file)
+
+    @app.get('/api/trials')
+    async def trials(experimenter: str = None):
+        return records.trials(project, experimenter or None)
+
+    @app.get('/api/trials/{name:path}')
+    async def trial(name: str):
+        return records.trial(project, name)
+
+    @app.get('/api/experimenters')
+    async def experimenters():
+        return records.experimenters(project)
+
+    @app.get('/api/experimenters/{name}')
+    async def experimenter(name: str):
+        return records.experimenter(project, name)
+
+    @app.get('/api/pipeline')
+    async def pipeline_versions():
+        return records.pipeline_versions(project)
+
+    @app.get('/api/pipeline/{version}')
+    async def pipeline(version: int):
+        return records.pipeline(project, version)
+
+    @app.get('/api/datasets')
+    async def datasets():
+        return records.datasets(project)
+
+    @app.get('/api/datasets/{name}')
+    async def dataset(name: str, version: int = None):
+        return records.dataset(project, name, version)
+
+    @app.get('/api/trainers')
+    async def trainers():
+        return records.trainers(project)
+
+    if STATIC.is_dir():
+        app.mount('/', StaticFiles(directory=STATIC, html=True), name='static')
+    return app

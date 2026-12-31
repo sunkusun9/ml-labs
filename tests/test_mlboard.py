@@ -1,0 +1,296 @@
+import sqlite3
+import threading
+
+import pandas as pd
+import pytest
+from sklearn.model_selection import KFold
+
+pytest.importorskip('fastapi')
+pytest.importorskip('httpx')
+pytest.importorskip('markdown_it')
+pytest.importorskip('multipart')
+
+from fastapi.testclient import TestClient
+
+from mlboard.__main__ import main
+from mlboard.app import create_app, open_project
+from mllabs import LockedError, Project, Trial, _issues
+from mllabs._lock import OperationLock
+
+URL = 'http://127.0.0.1:8765'
+PNG = b'\x89PNG fake'
+
+
+@pytest.fixture
+def project(tmp_path):
+    project = Project(tmp_path / 'prj')
+    project.set_trial(Trial('b16', 'sklearn.tree.DecisionTreeClassifier', {'X': '{f1}', 'y': '{t}'}))
+    return project
+
+
+@pytest.fixture
+def client(project):
+    return TestClient(create_app(project), base_url=URL, headers={'origin': URL})
+
+
+def probe(prj, n=2):
+    import pandas as pd
+    return {'auc': 0.5, 'nan': float('nan'), 'table': pd.DataFrame({'<b>': range(n)}), 'arr': pd.array([1])}
+
+
+def broken(prj):
+    raise RuntimeError('boom')
+
+
+class TestIssues:
+    def test_write_and_read(self, client, project):
+        r = client.post('/api/issues', data={'title': '첫 이슈', 'text': '@trial:b16 ![a](그림.png)'},
+                        files=[('files', ('그림.png', PNG)), ('files', ('x.svg', b'<svg/>'))])
+        assert r.json() == {'id': 1}
+        client.post('/api/issues/1/note', data={'text': '**more**'})
+        client.post('/api/issues/1/close', data={'text': 'done', 'status': 'supported'})
+        issue = client.get('/api/issues/1').json()
+        assert issue['status'] == 'supported' and issue['refs'] == ['@trial:b16']
+        assert '<strong>more</strong>' in issue['html']
+        assert '/api/issues/1/files/%EA%B7%B8%EB%A6%BC.png' in issue['html']
+        client.post('/api/issues/1/reopen', data={'text': 'again'})
+        assert project.issues.get(1).status == 'open'
+        image = client.get('/api/issues/1/files/그림.png')
+        assert image.content == PNG and image.headers['content-type'] == 'image/png'
+        svg = client.get('/api/issues/1/files/x.svg')
+        assert svg.headers['content-disposition'].startswith('attachment')
+
+    def test_list_and_mentions(self, client, project):
+        project.issues.add('a', '@trial:b16')
+        project.issues.add('b', 'see @issue:1')
+        assert [i['id'] for i in client.get('/api/issues').json()] == [2, 1]
+        assert [i['id'] for i in client.get('/api/issues?ref=@trial:b16').json()] == [1]
+        assert [i['id'] for i in client.get('/api/issues/1').json()['mentioned_by']] == [2]
+
+    def test_errors_say_why_and_write_nothing(self, client, project):
+        assert client.get('/api/issues/9').status_code == 404
+        r = client.post('/api/issues', data={'title': 't', 'text': '@trial:no'})
+        assert r.status_code == 404 and '@trial:no' in r.json()['detail']
+        assert client.post('/api/issues', data={'title': ''}).status_code == 400
+        same = [('files', ('a.txt', b'1')), ('files', ('a.txt', b'2'))]
+        assert client.post('/api/issues', data={'title': 't'}, files=same).status_code == 400
+        bad = [('files', ('../a.txt', b'1'))]
+        assert client.post('/api/issues', data={'title': 't'}, files=bad).status_code == 400
+        assert len(project.issues) == 0
+
+    def test_html_in_a_body_is_not_run(self, client, project):
+        project.issues.add('t', '<script>x</script> [a](javascript:x)')
+        html = client.get('/api/issues/1').json()['html']
+        assert '<script' not in html and 'href="javascript' not in html
+
+
+class TestProbes:
+    def test_read(self, client, project):
+        project.probes.run('p', probe, n=150)
+        with pytest.raises(RuntimeError):
+            project.probes.run('q', broken)
+        project.issues.add('t', '@probe:p')
+        assert {p['name'] for p in client.get('/api/probes').json()} == {'p', 'q'}
+        p = client.get('/api/probes/p/1').json()
+        values = {v['key']: v for v in p['values']}
+        assert values['auc']['text'] == '0.5' and values['nan']['text'] == 'NaN'
+        assert values['table']['rows'] == 150 and '<b>' not in values['table']['html']
+        assert p['params'] == {'n': '150'} and 'def probe' in p['code']
+        assert [i['id'] for i in p['mentioned_by']] == [1]
+        assert client.get(f"/api/probes/p/1/files/{values['arr']['file']}").status_code == 200
+        assert client.get('/api/probes/p/1/files/code.py').status_code == 404
+        assert client.get('/api/probes/q/1').json()['error']['message'] == 'boom'
+
+
+TREE = 'sklearn.tree.DecisionTreeClassifier'
+
+
+@pytest.fixture(scope='class')
+def worked(tmp_path_factory):
+    project = Project(tmp_path_factory.mktemp('worked') / 'prj')
+    df = pd.DataFrame({'f1': range(40), 'f2': [i % 7 for i in range(40)],
+                       't': [i % 2 for i in range(40)]})
+    project.datasets.set('train', df)
+    project.datasets.set('train', df.assign(f2=0.5), note='flat f2')
+    project.pipeline.set_grp('scale', processor='sklearn.preprocessing.StandardScaler',
+                             method='transform')
+    project.pipeline.set_node('std', 'scale', edges={'X': '{f1, f2}'})
+    project.pipeline.set_node('std2', 'scale', edges={'X': 'std:(*)'})
+    project.pipeline.build()
+    project.set_experimenter('cv', 'train', sp=KFold(4))
+    project.set_experimenter('idle', 'train', data_version=1, sp=KFold(3), sp_v=KFold(2))
+    project.set_collector('cv', 'acc', 'mllabs.collector.MetricCollector', 'mllabs.Connector',
+                          params={'output_var': None,
+                                  'metric_func': {'__callable__': 'sklearn.metrics.accuracy_score'}})
+    edges = {'X': 'std2:(*)', 'y': '{t}'}
+    project.set_trials([
+        Trial('good', TREE, edges, params={'max_depth': 2}, desc='shallow'),
+        Trial('bad', TREE, edges, params={'max_depth': -1}),
+        Trial('한글 a/b', TREE, edges),
+    ])
+    project.build('cv')
+    project.exp('cv', ['good', 'bad'])
+    project.set_trainer('full', 'train')
+    project.promote('full', ['good'], 'cv')
+    return project
+
+
+class TestRecords:
+    @pytest.fixture
+    def client(self, worked, monkeypatch):
+        reopened = Project(worked.path)
+
+        def no_data(*args):
+            raise AssertionError('read a dataset')
+        monkeypatch.setattr(reopened.datasets, 'get', no_data)
+        return TestClient(create_app(reopened), base_url=URL)
+
+    def test_trials(self, client):
+        found = client.get('/api/trials').json()
+        assert found['experimenters'] == ['cv', 'idle'] and found['folds'] == 4
+        assert found['experimenter']['metrics'] == ['acc']
+        trials = {t['name']: t for t in found['trials']}
+        assert {n: t['state'] for n, t in trials.items()} == {
+            'good': 'done', 'bad': 'error', '한글 a/b': 'not run'}
+        assert trials['good']['scores']['acc']['folds'] == 4
+        assert 0 <= trials['good']['scores']['acc']['test'] <= 1
+        idle = client.get('/api/trials?experimenter=idle').json()
+        assert idle['folds'] == 6 and {t['state'] for t in idle['trials']} == {'not run'}
+        assert client.get('/api/trials?experimenter=no').status_code == 404
+
+    def test_a_stopped_run_is_partial(self, client, worked):
+        worked.trials.record('한글 a/b', 'idle', 0, 0, 1, 'built')
+        try:
+            found = client.get('/api/trials?experimenter=idle').json()['trials']
+        finally:
+            worked.trials.remove_hist('한글 a/b', 'idle')
+        assert {t['name']: t['state'] for t in found}['한글 a/b'] == 'partial'
+
+    def test_experimenters(self, client):
+        cv, idle = client.get('/api/experimenters').json()
+        assert (cv['folds'], cv['outer_folds'], idle['folds'], idle['outer_folds']) == (4, 4, 6, 3)
+        assert cv['trials'] == {'done': ['good'], 'partial': [], 'error': ['bad'], 'not run': ['한글 a/b']}
+        assert [(n['name'], n['state'], n['folds']) for n in cv['nodes']] == [
+            ('std', 'built', 4), ('std2', 'built', 4)]
+        assert {n['state'] for n in idle['nodes']} == {'not built'}
+        assert (idle['data_version'], idle['data_latest']) == (1, 2)
+        assert client.get('/api/experimenters/no').status_code == 404
+
+    def test_experimenter_problems(self, client, worked):
+        e = worked.experimenters['cv']
+        e.collectors.hist.record('acc', 'bad', 0, 0, status='error',
+                                 info={'phase': 'collect', 'type': 'E', 'message': 'm', 'traceback': 't'})
+        e.reset_nodes(['std2'])
+        e.node_store.record('std2', 1, 0, status='error', info={'error': {'type': 'E', 'message': 'n'}})
+        try:
+            found = client.get('/api/experimenters/cv').json()
+        finally:
+            e.collectors.hist.remove_hist('acc', 'bad')
+            e.node_store.remove_hist('std2')
+            e.build()
+        assert 'KFold(n_splits=4' in found['splitters']['sp'] and found['splitters']['sp_v'] is None
+        acc, = found['collected']
+        assert acc['trials'] == 1 and acc['params']['metric_func'] == 'sklearn.metrics.accuracy_score'
+        assert acc['matches'] == {}
+        assert [(p['trial'], p['status'], p['folds'], p['message']) for p in acc['problems']] == [
+            ('bad', 'error', 1, 'm')]
+        assert [(n['state'], len(n['errors'])) for n in found['nodes']] == [('built', 0), ('error', 1)]
+
+    def test_trial(self, client):
+        good = client.get('/api/trials/good').json()
+        assert good['params'] == {'max_depth': '2'} and good['desc'] == 'shallow'
+        assert good['promoted'] == [{'trainer': 'full', 'predictor': 'good', 'status': 'init'}]
+        folds = good['runs'][0]['folds']
+        listed = client.get('/api/trials').json()['trials']
+        mean = next(t for t in listed if t['name'] == 'good')['scores']['acc']['test']
+        assert sum(f['scores']['acc'] for f in folds) / 4 == pytest.approx(mean)
+        bad = client.get('/api/trials/bad').json()['runs'][0]['folds'][0]
+        assert 'max_depth' in bad['error']['message'] and bad['error']['traceback']
+        assert client.get('/api/trials/%ED%95%9C%EA%B8%80%20a%2Fb').json()['runs'] == []
+        assert client.get('/api/trials/no').status_code == 404
+
+    def test_pipeline(self, client):
+        assert client.get('/api/pipeline').json() == [1, 0]
+        nodes = client.get('/api/pipeline/1').json()['nodes']
+        assert [(n['name'], n['grp'], n['depth'], n['reads']) for n in nodes] == [
+            ('std', 'scale', 1, [None]), ('std2', 'scale', 2, ['std'])]
+        assert client.get('/api/pipeline/0').json()['nodes'] == []
+        assert client.get('/api/pipeline/9').status_code == 404
+
+    def test_datasets(self, client):
+        train, = client.get('/api/datasets').json()
+        assert (train['version'], train['n_rows'], train['columns']) == (2, 40, 3)
+        assert {(u['name'], u['version']) for u in train['used_by']} == {
+            ('cv', 2), ('idle', 1), ('full', 2)}
+        latest = client.get('/api/datasets/train').json()
+        assert {c['col']: c['since'] for c in latest['columns']} == {'f1': 1, 'f2': 2, 't': 1}
+        assert client.get('/api/datasets/train?version=1').json()['version'] == 1
+        assert client.get('/api/datasets/train?version=7').status_code == 404
+        assert client.get('/api/datasets/no').status_code == 404
+
+    def test_trainers(self, client):
+        full, = client.get('/api/trainers').json()
+        assert (full['data_version'], full['pipeline_version']) == (2, 1)
+        predictor, = full['predictors']
+        assert (predictor['src_trial'], predictor['src_experimenter']) == ('good', 'cv')
+
+    def test_empty_project(self, tmp_path):
+        client = TestClient(create_app(Project(tmp_path / 'prj')), base_url=URL)
+        assert client.get('/api/trials').json()['trials'] == []
+        assert client.get('/api/datasets').json() == client.get('/api/trainers').json() == []
+
+
+class TestOtherVersions:
+    @pytest.mark.parametrize('column', ['grp', 'desc'])
+    def test_records_of_another_version_say_so(self, client, project, column):
+        with sqlite3.connect(project.trials.db_path) as conn:
+            conn.execute(f'ALTER TABLE trials DROP COLUMN {column}')
+        for r in (client.get('/api/trials'),
+                  client.post('/api/issues', data={'title': 't', 'text': '@trial:b16'})):
+            assert r.status_code == 500 and 'another version' in r.json()['detail']
+        assert len(project.issues) == 0
+
+
+class TestAccess:
+    @pytest.mark.parametrize('origin', [None, 'http://evil.example', 'null'])
+    def test_other_sites_cannot_write(self, project, origin):
+        client = TestClient(create_app(project), base_url=URL,
+                            headers={'origin': origin} if origin else {})
+        assert client.post('/api/issues', data={'title': 't'}).status_code == 403
+        assert len(project.issues) == 0
+
+    def test_other_host_names_are_refused(self, project):
+        client = TestClient(create_app(project), base_url='http://evil.example')
+        assert client.get('/api/issues').status_code == 400
+
+    def test_a_missing_project_is_not_created(self, tmp_path):
+        with pytest.raises(FileNotFoundError):
+            open_project(tmp_path / 'no')
+        with pytest.raises(SystemExit):
+            main([str(tmp_path / 'no')])
+        assert not (tmp_path / 'no').exists()
+
+
+class TestIssueLock:
+    def test_concurrent_notes_are_all_kept(self, project):
+        project.issues.add('t')
+        others = [Project(project.path) for _ in range(4)]
+
+        def write(p, k):
+            for n in range(5):
+                p.issues.note(1, f'note-{k}-{n}.')
+
+        threads = [threading.Thread(target=write, args=(p, k)) for k, p in enumerate(others)]
+        [t.start() for t in threads]
+        [t.join() for t in threads]
+        text = project.issues.get(1).text
+        assert all(f'note-{k}-{n}.' in text for k in range(4) for n in range(5))
+
+    def test_gives_up_when_it_stays_locked(self, project, client, monkeypatch):
+        monkeypatch.setattr(_issues, 'LOCK_WAIT', 0.05)
+        project.issues.add('t')
+        with OperationLock(project.issues.path).hold('test', 'x'):
+            with pytest.raises(LockedError):
+                Project(project.path).issues.note(1, 'x')
+            assert client.post('/api/issues/1/note', data={'text': 'x'}).status_code == 409
+        assert project.issues.get(1).text == ''

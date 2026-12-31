@@ -3,6 +3,7 @@ import json
 import os
 import shutil
 import threading
+import time
 import uuid
 from contextlib import contextmanager, suppress
 from pathlib import Path
@@ -52,11 +53,11 @@ class OperationLock:
         self._thread = None
 
     @contextmanager
-    def hold(self, operation, owner):
+    def hold(self, operation, owner, wait=0):
         if self._thread == threading.get_ident():
             yield False
             return
-        fd = self._acquire(operation, owner)
+        fd = self._acquire(operation, owner, time.monotonic() + wait)
         self._thread = threading.get_ident()
         try:
             yield True
@@ -65,11 +66,14 @@ class OperationLock:
             _unlock(fd)
             os.close(fd)
 
-    def _acquire(self, operation, owner):
+    def _acquire(self, operation, owner, deadline):
         while True:
             fd = os.open(self.file, os.O_RDWR | os.O_CREAT, 0o666)
             if not _try_lock(fd):
                 os.close(fd)
+                if time.monotonic() < deadline:
+                    time.sleep(0.02)
+                    continue
                 raise LockedError(
                     f"{owner} is in use, so {operation!r} cannot start: {self._holder()}")
             if self._is_current_file(fd):

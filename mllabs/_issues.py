@@ -7,6 +7,7 @@ import warnings
 from pathlib import Path
 
 from ._common import utc_now
+from ._lock import OperationLock
 from ._refs import (ProjectRefs, find_refs, format_ref, parse_ref, ref_matches,
                     replace_links, replace_refs)
 
@@ -15,6 +16,7 @@ CLOSED_STATUSES = ('supported', 'rejected', 'inconclusive')
 STATUSES = (OPEN,) + CLOSED_STATUSES
 
 LARGE_FILE = 10 * 1024 ** 2
+LOCK_WAIT = 10
 
 _FILE_NAME_RE = re.compile(r'^[^\s./\\()<>\[\]{}][^\s/\\()<>\[\]{}]*$')
 _HEAD_RE = re.compile(r'\A---\n(.*?)^---[ \t]*(?:\n|\Z)', re.S | re.M)
@@ -117,6 +119,13 @@ class Issues:
     def __init__(self, project):
         self.path = project.path / 'issues'
         self._refs = ProjectRefs(project)
+        self._lock = OperationLock(self.path)
+
+    def _writing(self, id=None):
+        if id is not None:
+            self.get(id)
+        self.path.mkdir(parents=True, exist_ok=True)
+        return self._lock.hold('write', 'project.issues', wait=LOCK_WAIT)
 
     def add(self, title, body='', files=None):
         if not isinstance(title, str) or not title.strip() or '\n' in title:
@@ -124,35 +133,40 @@ class Issues:
         writers = self._writers(files)
         title = replace_refs(title.strip(), self._refs.pin)
         body = self._text(body, writers, [])
-        id = max(self._ids(), default=0) + 1
-        path = self.path / str(id)
-        path.mkdir(parents=True)
-        try:
-            self._write_files(path, writers)
-            self._save(path, {'title': title, 'status': OPEN, 'created': utc_now()}, body)
-        except BaseException:
-            shutil.rmtree(path)
-            raise
+        with self._writing():
+            id = max(self._ids(), default=0) + 1
+            path = self.path / str(id)
+            path.mkdir()
+            try:
+                self._write_files(path, writers)
+                self._save(path, {'title': title, 'status': OPEN, 'created': utc_now()}, body)
+            except BaseException:
+                shutil.rmtree(path)
+                raise
         return id
 
     def note(self, id, text, files=None):
-        self._append(id, 'Note', text, files, {})
+        with self._writing(id):
+            self._append(id, 'Note', text, files, {})
 
     def close(self, id, status, conclusion, files=None):
         if status not in CLOSED_STATUSES:
             raise ValueError(f"Close with one of {CLOSED_STATUSES}, got {status!r}")
         if not isinstance(conclusion, str) or not conclusion.strip():
             raise ValueError("Closing an issue requires a conclusion")
-        issue = self.get(id)
-        if issue.status != OPEN:
-            raise ValueError(f"Issue {id} is already closed as {issue.status!r}. Reopen it first.")
-        self._append(id, f'Closed as {status}', conclusion, files,
-                     {'status': status, 'closed': utc_now()})
+        with self._writing(id):
+            issue = self.get(id)
+            if issue.status != OPEN:
+                raise ValueError(
+                    f"Issue {id} is already closed as {issue.status!r}. Reopen it first.")
+            self._append(id, f'Closed as {status}', conclusion, files,
+                         {'status': status, 'closed': utc_now()})
 
     def reopen(self, id, reason, files=None):
-        if self.get(id).status == OPEN:
-            raise ValueError(f"Issue {id} is already open")
-        self._append(id, 'Reopened', reason, files, {'status': OPEN, 'closed': None})
+        with self._writing(id):
+            if self.get(id).status == OPEN:
+                raise ValueError(f"Issue {id} is already open")
+            self._append(id, 'Reopened', reason, files, {'status': OPEN, 'closed': None})
 
     def get(self, id):
         if id not in self:

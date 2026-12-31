@@ -69,5 +69,9 @@ exp/
 # mkdocs build output
 site/
 
+# mlboard
+node_modules/
+mlboard/static/
+
 # mllabs projects
 prj/
