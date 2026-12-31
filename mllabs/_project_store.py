@@ -10,6 +10,7 @@ Registration is :class:`~mllabs.Project`'s doing: an Experimenter or Trainer
 constructed directly, without going through a Project, is simply not in
 anyone's index.
 """
+import json
 from pathlib import Path
 
 from ._common import open_db
@@ -17,6 +18,7 @@ from ._common import open_db
 _SCHEMA_SQL = """
     CREATE TABLE IF NOT EXISTS experimenters (name TEXT PRIMARY KEY);
     CREATE TABLE IF NOT EXISTS trainers (name TEXT PRIMARY KEY);
+    CREATE TABLE IF NOT EXISTS vars (name TEXT PRIMARY KEY, columns TEXT NOT NULL);
 """
 
 
@@ -59,6 +61,19 @@ class ProjectStore:
 
     def remove_trainer(self, name):
         self._remove('trainers', name)
+
+    def set_vars(self, name, columns):
+        with open_db(self.db_path) as conn:
+            conn.execute("INSERT OR REPLACE INTO vars (name, columns) VALUES (?, ?)",
+                         (name, json.dumps(columns)))
+
+    def list_vars(self):
+        with open_db(self.db_path) as conn:
+            rows = conn.execute("SELECT name, columns FROM vars ORDER BY name").fetchall()
+        return {name: json.loads(columns) for name, columns in rows}
+
+    def remove_vars(self, name):
+        self._remove('vars', name)
 
     def __repr__(self):
         return f"<ProjectStore {self.db_path}>"

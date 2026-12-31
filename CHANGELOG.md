@@ -45,6 +45,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   existing Trials can join or leave with `add_to_trial_grp()` and
   `remove_from_trial_grp()`. In `score()` a group's name stands for the average
   of its Trials, such as one model over several seeds (#180)
+- `project.set_vars(name, columns)` stores a list of columns, and
+  `project.vars(*names)` returns it as an edges expression (#180)
 
 ### Changed
 

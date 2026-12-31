@@ -403,6 +403,45 @@ class TestSetTrialStampsTheVersion:
         assert [t.pipeline_version for t in project.trials.list_trials()] == [0, 0]
 
 
+class TestVars:
+    def test_lists_become_one_edges_expression(self, project):
+        project.set_vars('num', ['a', 'b'])
+        project.set_vars('more', ('b', 'c', 'c'))
+        assert project.vars('num') == '{a, b}'
+        assert project.vars('num', 'more') == '{a, b, c}'
+        assert Project(project.path).list_vars() == {'more': ['b', 'c'], 'num': ['a', 'b']}
+
+    def test_changing_a_list_leaves_what_used_it_alone(self, project, builder):
+        project.set_vars('x', ['f1'])
+        project.set_trial(Trial('t1', TREE, {'X': project.vars('x'), 'y': '{target}'}))
+        builder.set_node('n1', grp='scale', edges={'X': project.vars('x')})
+        project.set_vars('x', ['f1', 'target'])
+        assert project.vars('x') == '{f1, target}'
+        assert project.trials.get_by_name('t1').edges['X'] == '{f1}'
+        assert builder.nodes['n1'].edges['X'] == '{f1}'
+
+    def test_columns_are_checked(self, project, builder):
+        with pytest.raises(ValueError, match='nope'):
+            project.set_vars('x', ['f1', 'nope'])
+        with pytest.raises(TypeError, match='list of column names'):
+            project.set_vars('x', 'f1')
+        with pytest.raises(ValueError, match='no columns'):
+            project.set_vars('x', [])
+        for bad in ('job level', 'a,b', 'a}', '', 3):
+            with pytest.raises(ValueError, match='cannot be written in edges'):
+                project.set_vars('x', [bad])
+        assert project.list_vars() == {}
+
+    def test_names_are_checked(self, project):
+        project.set_vars('num', ['a'])
+        with pytest.raises(KeyError, match='cat'):
+            project.vars('num', 'cat')
+        with pytest.raises(TypeError, match='at least one'):
+            project.vars()
+        project.remove_vars('num')
+        assert project.list_vars() == {}
+
+
 class TestTrialGroups:
     @pytest.fixture
     def grouped(self, project):

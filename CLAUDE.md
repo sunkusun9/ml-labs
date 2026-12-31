@@ -57,7 +57,7 @@ Project(path, cache_maxsize)         경로·데이터·캐시 소유 + 관리 �
 - **TrialStore** (`_trial_store.py`): `trials`(정의) + `experiment_hist`(fold별 실행 이력). 저작은 `Project.set_trial`, 실행은 `Experimenter.exp`가 **이름으로** 꺼내 씀
 - **Predictor** (`_predictor.py`): Trainer가 학습하는 끝지점 출력 노드. Trial과 같은 실행 정의 + 출처(`src_trial`/`src_experimenter`)
 - **PredictorStore** (`_predictor_store.py`): `predictors`(정의 + `status`) 하나뿐 — fold별 이력은 Trainer의 두 번째 `NodeStore`가 가짐
-- **ProjectStore** (`_project_store.py`): `experimenters`/`trainers` **이름 목록만**
+- **ProjectStore** (`_project_store.py`): `experimenters`/`trainers` **이름 목록만** + 이름 붙인 컬럼 목록(`vars`)
 - **ExperimenterStore / TrainerStore** (`_experimenter_store.py`, `_trainer_store.py`): Experimenter/Trainer 하나 전용 상태(meta + splitter BLOB + `pipeline.pkl`)
 - **Experimenter** (`_experimenter.py`): CV 실험 실행/관리. 생성자=신규, 복원=`load_experimenter()`
 - **Trainer** (`_trainer.py`): 학습 실행/관리 (split 기반). 생성자=신규, 복원=`load_trainer()`, 학습 대상은 `train(predictors)`로 직접 전달
@@ -277,6 +277,7 @@ PipelineBuilder  — 가변. grps 계층, SQLite(pipeline.db), set_grp/set_node
 - **`promote(trainer, trials, experimenter)`**: 평가가 끝난 Trial을 이름으로 받아 `Predictor.from_trial`로 승격하고 그 Trainer의 `predictor_defs`에 **등록만** 한다(학습 안 함 — `train()`이 등록된 것 중 남은 걸 집어간다). 반환은 승격된 이름. **전부 검사한 뒤에 쓴다**
   - 거부: 그 Experimenter에 안 끝난 fold가 있음(`_pending_folds` — 출처가 거짓이 됨) / Trainer 채택 버전과 다름(자동 채택은 기존 Predictor를 폐기할 수 있어 안 함) / 같은 이름이 `retired`이거나 다른 정의로 이미 built(정의만 덮이고 재학습은 스킵돼 저장된 정의와 모델이 어긋남). 같은 정의의 재승격은 학습된 것을 그대로 둔다
 - **`train(trainer, predictors=None, n_jobs=1, gpu_id_list=None, logger=None, os_log=True)`**: `Trainer.train` 대행 — `build`/`exp`와 같은 자리
+- **`set_vars(name, columns)` / `vars(*names)` / `list_vars()` / `remove_vars(name)`**: 이름 붙인 컬럼 목록. `vars()`는 풀어 쓴 `'{a, b}'` **문자열**을 준다 — edges DSL엔 참조 문법이 없으므로 저장된 정의는 목록이 바뀌어도 그대로다. schema가 있으면 거기 없는 컬럼을 거부
 - **`collect_errors(experimenter=None, collectors=None)`**: 수집 실패를 fold당 dict 하나로. 세 번째 에러 읽기이고(노드는 `Experimenter.error_nodes`, Trial은 위 `error_trials`), **유일하게 Experimenter를 거쳐야 읽는다** — Collector 이력은 레지스트리 소유고 레지스트리는 Experimenter별이라, 자기 store가 없어 `Experimenter.collect_errors`에 묻는다
   - 팬아웃하면서 **`experimenter` 키를 얹는다** — `collect_hist`엔 그 컬럼이 일부러 없고(어느 것이냐는 db가 어디 있느냐로 답한다), 여러 레지스트리를 가로지를 때만 필요해지는 값이라
 - **`stale_nodes(pipeline=None, experimenter=None, trainer=None)`**: 그 정의를 채택하면 어느 노드의 아티팩트가 날아가는지를 **채택 전에** 본다 → `{'experimenters': {name: [노드...]}, 'trainers': {name: [노드...]}}`. `Experimenter.stale_nodes`/`Trainer.stale_nodes` 위임
@@ -1024,7 +1025,7 @@ Trial은 기록이다 — 버전이 바뀌어도 지우거나 다시 돌리지 �
 **Project가 경로를 소유한다.**
 ```
 {project.path}/
-  project.db                        # ProjectStore — experimenters(name PK) / trainers(name PK).
+  project.db                        # ProjectStore — experimenters(name PK) / trainers(name PK) / vars(name PK, columns).
                                     # 이 프로젝트가 무엇을 관리하나(멤버십). 나머지는 각자 디렉토리에
   trials.db                         # trials + experiment_hist
   issues/{id}/issue.md              # Issues — 머리말 + 본문 + 노트 + 결론. 첨부는 {id}/files/

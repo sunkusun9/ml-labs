@@ -9,6 +9,7 @@ same object.
 Components still work standalone — a Project is a convenience over them, not a
 requirement.
 """
+import re
 from contextlib import ExitStack, contextmanager, nullcontext
 from pathlib import Path
 
@@ -376,6 +377,39 @@ class Project:
     def list_trainers(self):
         """Names of every Trainer this project manages."""
         return self.store.list_trainers()
+
+    def set_vars(self, name, columns):
+        if isinstance(columns, str):
+            raise TypeError(f"set_vars({name!r}) takes a list of column names, not a string")
+        columns = list(dict.fromkeys(columns))
+        if not columns:
+            raise ValueError(f"set_vars({name!r}) got no columns")
+        unusable = [c for c in columns if not isinstance(c, str) or not re.fullmatch(r'[^\s,}]+', c)]
+        if unusable:
+            raise ValueError(
+                f"set_vars({name!r}): {unusable} cannot be written in edges. A column name "
+                f"is a string without spaces, ',' or '}}'."
+            )
+        schema = self.pipeline.datasource.schema
+        unknown = [c for c in columns if c not in schema] if schema else []
+        if unknown:
+            raise ValueError(f"set_vars({name!r}): {unknown} not in the DataSource schema")
+        self.store.set_vars(name, columns)
+
+    def vars(self, *names):
+        if not names:
+            raise TypeError("vars() needs at least one name; list_vars() shows them all")
+        stored = self.store.list_vars()
+        unknown = [n for n in names if n not in stored]
+        if unknown:
+            raise KeyError(f"No vars named {unknown}. Defined: {list(stored)}")
+        return '{' + ', '.join(dict.fromkeys(c for n in names for c in stored[n])) + '}'
+
+    def list_vars(self):
+        return self.store.list_vars()
+
+    def remove_vars(self, name):
+        self.store.remove_vars(name)
 
     def _require_free(self, kind, name, managed, sub, stored_at, attr):
         # Two different questions. The index says what this project manages;
