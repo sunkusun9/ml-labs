@@ -23,6 +23,8 @@ e = project.set_experimenter(
 
 The name is the identity: it is the directory under `exp/` and the key under which every fold outcome is filed in the `TrialStore`.
 
+The folds are computed once, when the Experimenter is created, and stored with it: reopening gives the same ones. A splitter that shuffles without an integer `random_state` gives other folds each time it runs, so creating the Experimenter again would not reproduce them. Creating one with such a splitter warns.
+
 !!! warning "A taken name raises by default"
     Constructing an Experimenter recomputes the splits and writes fresh state, so doing that over an existing one restarts it rather than resuming. `set_experimenter` therefore refuses a taken name unless told otherwise: `exist='skip'` returns the existing one (safe to re-run in a notebook cell), `exist='replace'` deletes it and starts over. An existing one can also be reached directly:
 

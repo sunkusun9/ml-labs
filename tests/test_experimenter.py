@@ -994,7 +994,75 @@ class TestSaveLoad:
         are arbitrary objects, so columns are not an option)."""
         splitters = exp._store.load_splitters()
         assert splitters['sp'] is exp.sp or splitters['sp'].get_n_splits() == exp.get_n_splits()
-        assert set(splitters) == {'sp', 'sp_v', 'splitter_params'}
+        assert set(splitters) == {'sp', 'sp_v', 'splitter_params', 'split_indices'}
+
+
+def _all_splits(e):
+    return [e.get_split(o, i) for o in range(e.get_n_splits())
+            for i in range(e.get_n_splits_inner())]
+
+
+def _assert_same_splits(a, b):
+    a, b = _all_splits(a), _all_splits(b)
+    assert len(a) == len(b)
+    for x, y in zip(a, b):
+        for key in ('train', 'valid', 'test'):
+            assert (x[key] is None and y[key] is None) or np.array_equal(x[key], y[key])
+
+
+class _ListSplitter:
+    def __init__(self):
+        self.calls = 0
+
+    def split(self, X, y=None, groups=None):
+        self.calls += 1
+        rows = np.arange(len(X))
+        yield rows[self.calls:], rows[:self.calls]
+
+
+class TestStoredSplits:
+    @pytest.mark.parametrize('sp_v', [None, ShuffleSplit(2, test_size=0.2)])
+    def test_reopening_keeps_unseeded_folds(self, tmp_path, sample_data, sp_v):
+        ds = _ds(tmp_path, sample_data)
+        with pytest.warns(UserWarning, match='different folds'):
+            e = Experimenter(tmp_path / 'e', 'e', ds, 'train',
+                             sp=KFold(3, shuffle=True), sp_v=sp_v)
+        _assert_same_splits(e, Experimenter.load_experimenter(e.path, ds))
+
+    def test_moving_data_stores_the_folds(self, tmp_path, sample_data):
+        ds = _ds(tmp_path, sample_data)
+        with pytest.warns(UserWarning, match='different folds'):
+            e = Experimenter(tmp_path / 'e', 'e', ds, 'train', sp=KFold(3, shuffle=True))
+        for data in (sample_data.assign(f1=0.0), sample_data.iloc[:60]):
+            e._move_data(ds.set('train', data))
+            reopened = Experimenter.load_experimenter(e.path, ds)
+            assert reopened.data_version == e.data_version
+            _assert_same_splits(e, reopened)
+        assert sum(len(f.test_idx) for f in e.outer_folds) == 60
+
+    @pytest.mark.parametrize('sp, sp_v', [
+        (KFold(3, shuffle=True, random_state=np.random.RandomState(0)), None),
+        (_ListSplitter(), None),
+        (KFold(3), ShuffleSplit(2)),
+    ])
+    def test_warns_when_folds_differ_each_time(self, tmp_path, sample_data, sp, sp_v):
+        with pytest.warns(UserWarning, match='different folds'):
+            Experimenter(tmp_path / 'e', 'e', _ds(tmp_path, sample_data), 'train',
+                         sp=sp, sp_v=sp_v)
+
+    def test_no_warning_for_repeatable_folds(self, tmp_path, sample_data, recwarn):
+        Experimenter(tmp_path / 'e', 'e', _ds(tmp_path, sample_data), 'train',
+                     sp=KFold(3, shuffle=True, random_state=0),
+                     sp_v=ShuffleSplit(2, random_state=0))
+        assert not [w for w in recwarn if 'different folds' in str(w.message)]
+
+    def test_opens_without_stored_indices(self, tmp_path, sample_data):
+        ds = _ds(tmp_path, sample_data)
+        e = Experimenter(tmp_path / 'e', 'e', ds, 'train', sp=KFold(3))
+        splitters = e._store.load_splitters()
+        del splitters['split_indices']
+        e._store.save_splitters('e', splitters)
+        _assert_same_splits(e, Experimenter.load_experimenter(e.path, ds))
 
 
 class TestGetStatus:

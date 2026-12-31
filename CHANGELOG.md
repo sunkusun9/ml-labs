@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Creating an Experimenter warns when its splitter gives different folds each
+  time it runs, such as one that shuffles without a `random_state` (#167)
+
+### Fixed
+
+- An Experimenter keeps the folds it was created with. They were recomputed
+  each time it was opened, so a splitter without a seed gave other folds and
+  results from different folds could be mixed. An Experimenter written by an
+  earlier version still recomputes them until its data is moved (#167)
+
 ## [0.13.0] - 2026-12-31
 
 The reasoning behind an experiment is kept in the project too: issues for

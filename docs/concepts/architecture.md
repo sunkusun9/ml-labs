@@ -29,7 +29,7 @@ Everything else belongs to an individual run. A `Project` is a convenience over 
 
 ## A run owns its own state
 
-An `Experimenter` or `Trainer` keeps, inside its own directory, its splitter, the Pipeline it adopted, its node artifacts and its history. The data is the one exception: the directory records only which dataset and which version it is bound to, and the data itself is read from an injected `DataStore`. So a run reopens from its path and a `DataStore`:
+An `Experimenter` or `Trainer` keeps, inside its own directory, its splitter and the fold indices it gave, the Pipeline it adopted, its node artifacts and its history. The data is the one exception: the directory records only which dataset and which version it is bound to, and the data itself is read from an injected `DataStore`. So a run reopens from its path and a `DataStore`:
 
 ```python
 from mllabs import Experimenter, Trainer

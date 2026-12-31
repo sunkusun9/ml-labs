@@ -291,7 +291,7 @@ PipelineBuilder  — 가변. grps 계층, SQLite(pipeline.db), set_grp/set_node
 - **`remove_trial(name)`**: Trial 하나를 프로젝트에서 완전히 지운다 — 정의(`TrialStore.trials`) + 이력(`experiment_hist`, **모든 experimenter**) + 각 Experimenter가 수집한 데이터와 그 `CollectHist`. Trial은 아티팩트를 안 남기는 대신 흔적이 서로 모르는 store들에 흩어져 있고, **그걸 다 보는 건 Project뿐**이라 여기 있다(단일 store 위의 편의 래퍼가 아니라, 주인 없는 교차 연산에 주인을 준 것)
   - 프로젝트 전역 절반(정의 + 전 experimenter 이력)은 각각 SQL 한 문장이고, Experimenter별 절반은 **`experimenters` 순회** → `Experimenter.remove_trial_result(name)` 위임
   - **대상을 고르는 인자가 없다** — 하나 빼면 프로젝트가 더 이상 정의하지 않는 Trial의 결과가 남고, 그 뒤엔 어느 Experimenter가 아직 들고 있는지 아무도 못 답한다
-  - **레지스트리로 여는 게 요점이다** — 경로로 `Collectors`만 여는 우회는 내가 든 인스턴스가 아니라서, Collector가 메모리에 든 것(미완성 outer의 inner 버퍼, path 없는 `SHAPCollector`의 `_cache`)을 못 지운다. Experimenter를 여는 비용은 `DataFlow.__init__`이 아무것도 안 읽게 된 뒤로(#139) `__exp.db` + `pipeline.pkl` 읽기와 split 재계산뿐
+  - **레지스트리로 여는 게 요점이다** — 경로로 `Collectors`만 여는 우회는 내가 든 인스턴스가 아니라서, Collector가 메모리에 든 것(미완성 outer의 inner 버퍼, path 없는 `SHAPCollector`의 `_cache`)을 못 지운다. Experimenter를 여는 비용은 `DataFlow.__init__`이 아무것도 안 읽게 된 뒤로(#139) `__exp.db` + `pipeline.pkl` + 데이터셋 읽기뿐
   - 특정 Experimenter만 다시 돌리고 싶은 거라면 이게 아니라 `e.remove_trial_result(name)`
 
 ### Issues (`_issues.py`) / 참조 (`_refs.py`)
@@ -323,7 +323,6 @@ Experimenter/Trainer 디렉토리를 바꾸는 작업은 한 번에 하나다. �
   - 잡은 뒤 파일이 지워진 것이면(같은 파일인지 `samestat`) 다시 잡는다
 - **`@operation`**: `set_pipeline`/`_move_data`/`reset_nodes`/`build`/`exp`/`recollect`/`remove_trial_result`, `train`/`remove_predictor`/`purge_retired`/`save`, `Collectors`의 `set_collector`/`remove_collector`/`remove_results`(Experimenter의 `_operation`을 넘겨받는다. 단독 레지스트리는 lock이 없다). `Project.promote`는 Trainer의 `_operation`을 직접 연다
 - **`change_id`**(meta 컬럼): 작업이 시작할 때 NULL로 비우고 끝날 때 새 id를 적는다. lock을 잡은 뒤 자기가 아는 값과 다르거나 NULL이면 `_reopen()` — 객체는 그대로 두고 내용을 전부 다시 읽는다. NULL이 "끝나지 않은 작업"이라서, 작업 도중에 연 객체와 죽은 작업 뒤에 남은 객체도 다시 읽는다
-  - Experimenter는 데이터 바인딩과 splitter가 그대로면 가진 split을 유지한다(seed 없는 splitter는 다시 계산하면 fold가 바뀐다)
 - 여럿에 걸친 작업(`publish_pipeline`/`update_data`/`remove_trial`)은 대상의 lock을 전부 잡은 뒤에 시작한다(`Project._operate_on`). 이미 있는 Trial의 재정의도 모든 Experimenter의 lock이 필요하고, 새 Trial은 필요 없다
 - `removing(path, owner)`: lock을 잡고 디렉토리 내용을 지운다. 색인·이력 삭제도 그 안에서 한다
 - `Project.build`/`exp`/`recollect`/`train`은 lock을 잡은 뒤에 OS 로그를 연다 — 반대로 하면 거부될 호출이 실행 중인 쪽의 `master.log`를 비운다
@@ -428,6 +427,8 @@ trial_seq(id)  -- 오토인크리먼트뿐, next_name()의 전역 카운터
 - 저장/로드: meta/splitter는 **그 Experimenter의 `{exp_path}/__exp.db`**(`_experimenter_store.py`) — `experimenter(name PK, data_name, data_version, title, pipeline_version, splitters BLOB)`. 프로젝트 전역 experimenter db는 없다
   - **`pipeline_version`이 NULL인 경우는 채택 전(`Pipeline.empty()`)뿐이다.** draft는 이제 채택 자체가 안 되고, 프로젝트 안에서는 `set_experimenter`가 곧바로 최신 published(아무것도 빌드 안 했으면 v0)를 채택시켜서 이 상태가 관측되지 않는다 — standalone에서 `set_pipeline` 없이 돌릴 때만 남는다(그때는 Trial 스탬프도 `None`이라 게이트가 공허 통과한다)
   - splitter 객체(`sp, sp_v, splitter_params`)는 ref-직렬화 불가라 컬럼이 아니라 **BLOB**(pickle)
+  - **계산된 `split_indices`도 그 BLOB에 같이 있고, 열 때 그대로 쓴다** — seed 없는 splitter는 다시 계산하면 fold가 바뀌어 옛 결과와 섞인다. `_move_data`는 인덱스와 `data_version`을 한 트랜잭션에 쓴다(인덱스가 그 버전의 행을 가리키므로). BLOB에 없으면 다시 계산한다
+  - 생성자는 split을 두 번 계산해서 다르면 경고한다 — 저장해도 다시 만들 때는 같은 fold가 안 나오므로. `random_state`를 들여다보지 않는 이유는 직접 만든 splitter와 `RandomState` 객체를 놓쳐서
 
 ### DataCache (`_cache.py`)
 - `cachetools.LRUCache` 기반, 용량(bytes) 단위 관리. 크기는 `_get_data_size`가 **`DataWrapper`면 `.data`를 벗겨서** 잰다(pandas/cudf `memory_usage(deep=True)`, polars `estimated_size()`, numpy `nbytes`) — 캐시에 들어가는 건 대부분 wrapper라 벗기지 않으면 전부 `sys.getsizeof` ≈ 48바이트로 잡혀 예산이 안 찬다. `Project`가 소유(`project.cache`)해서 모든 Experimenter/Trainer가 공유
@@ -961,7 +962,7 @@ Trial은 기록이다 — 버전이 바뀌어도 지우거나 다시 돌리지 �
   - `resolve_ref_values(value)`: params 값 재귀 해석 — `{"__callable__": "mod.fn"}`→**호출 안 하고** 그 객체 참조(metric_func 등), `{"__ref__": ..., "__params__": {...}}`→인스턴스화, 문자열/스칼라는 그대로. `set_grp`/`set_node`/`set_collector`의 params에 적용
 - **_project_store.py**: `ProjectStore` — `{project}/project.db`, `experimenters(name PK)`/`trainers(name PK)` **이름 목록만**. 등록/해제는 `Project.set_*`/`remove_*`가 함 — 직접 생성한 Experimenter/Trainer는 어느 색인에도 안 들어간다. 그게 곧 "이 프로젝트 소속인가"라서, "그 경로가 찼는가"(`stored_at`)와는 **다른 질문**이다
 - **_experimenter_store.py**: `ExperimenterStore(path)` — **Experimenter 하나 전용** `{path}/__exp.db`. meta 행 + splitter BLOB + `save_pipeline(pipeline)`/`load_pipeline()`(`_common`에 위임). `fetch`/`load_splitters`/`remove`는 행이 하나뿐이라 `name` 생략 가능
-- **_trainer_store.py**: `TrainerStore(path)` — Trainer판 동형. `{path}/__trainer.db`, `trainer(name PK, data_name, data_version, pipeline_version, splits BLOB)`. Experimenter판과 다른 점 둘: splits 블롭에 **`split_indices`가 같이** 들어감(splitter가 없을 수도 있고, 학습된 fold와 정확히 같아야 해서), `title`이 **없음**(다른 Trainer와 비교할 일이 없어 라벨이 불필요)
+- **_trainer_store.py**: `TrainerStore(path)` — Trainer판 동형. `{path}/__trainer.db`, `trainer(name PK, data_name, data_version, pipeline_version, splits BLOB)`. Experimenter판과 다른 점: splitter가 없을 수 있고(그때 `split_indices`는 `None`), `title`이 **없음**(다른 Trainer와 비교할 일이 없어 라벨이 불필요)
   - **`save(meta)`가 `INSERT OR IGNORE` + `UPDATE`인 이유**(양쪽 store 공통): meta 컬럼만 나열한 `INSERT OR REPLACE`는 같은 행의 BLOB(splitters/splits)을 NULL로 날려버린다
 - **_common.py**: Experimenter/Trainer 공용 — `require_built_pipeline`, `require_published_pipeline`(양쪽 공용 채택 게이트 — draft만 거부), `resolve_common_status`, `save_pipeline(path, pipeline)`/`load_pipeline(path)`(`{path}/pipeline.pkl`, 없으면 `None`), `error_payload`, `utc_now()`(ISO-8601 UTC, 초 단위 — `CollectHist.collect_date`/`node_hist`·`experiment_hist`의 `recorded_at`이 공유하는 시점 포맷)
 - **_describer.py**: desc_spec, desc_pipeline, desc_node, compare_specs
@@ -1118,7 +1119,7 @@ Trial은 기록이다 — 버전이 바뀌어도 지우거나 다시 돌리지 �
 - `app.py`: FastAPI. `open_project`가 `project.db`를 확인한 뒤 `Project`를 연다(`Project(path)`는 없는 경로를 만들어 버리므로). Experimenter를 열면 데이터셋을 읽으므로 어느 화면도 열지 않는다
   - 핸들러는 전부 `async def` — `Project`를 한 스레드에서만 쓰기 위해서다
   - `127.0.0.1`에서만 듣고, 다른 Host와 다른 Origin의 쓰기를 거부한다. 본문의 HTML은 실행하지 않고, 래스터 이미지가 아닌 첨부는 내려받게만 한다
-- `records.py`: Trial·Experimenter·파이프라인·데이터셋·Trainer 조회. 각 store만 읽는다(`project.experimenters`/`status()`/`analysis`는 Experimenter를 열므로 쓰지 않는다). fold 수는 저장된 splitter의 `get_n_splits()`로 세고, 데이터가 있어야 셀 수 있는 splitter면 이력에 나온 fold 수로 대신한다
+- `records.py`: Trial·Experimenter·파이프라인·데이터셋·Trainer 조회. 각 store만 읽는다(`project.experimenters`/`status()`/`analysis`는 Experimenter를 열므로 쓰지 않는다). fold 수는 저장된 `split_indices`로 센다. 없으면 splitter의 `get_n_splits()`, 그것도 안 되면 이력에 나온 fold 수로 대신한다
 - `frontend/`: React + Vite + Mantine(JSX, 해시 라우팅), 화면 언어는 영어. `npm run build`가 `mlboard/static/`에 쓴다 — git에는 없고 패키지에는 들어가므로, 소스로 쓸 땐 한 번 빌드해야 한다
 - 테스트는 `tests/test_mlboard.py`(API). 화면은 CI에서 빌드만 확인한다
 

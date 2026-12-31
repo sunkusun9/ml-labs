@@ -81,6 +81,9 @@ def _by_fold(rows, name):
 
 
 def _folds(splitters, *histories):
+    splits = (splitters or {}).get('split_indices')
+    if splits is not None:
+        return [(o, i) for o, (_, inner) in enumerate(splits) for i in range(len(inner))]
     try:
         inner = splitters['sp_v']
         n_inner = 1 if inner is None else inner.get_n_splits()

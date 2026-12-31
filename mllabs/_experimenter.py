@@ -1,4 +1,4 @@
-import pickle as pkl
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -17,6 +17,22 @@ from ._common import (resolve_common_status, require_built_pipeline,
                       require_published_pipeline, error_payload)
 from ._pipeline import (Pipeline, data_edges_stale, pipeline_edges_stale,
                         split_inputs_changed)
+
+
+def _map_splits(fn, raw_splits):
+    return [
+        (fn(test_idx), [(fn(train_idx), None if valid_idx is None else fn(valid_idx))
+                        for train_idx, valid_idx in inner_folds])
+        for test_idx, inner_folds in raw_splits
+    ]
+
+
+def _same_splits(a, b):
+    def flat(raw_splits):
+        return [idx for test_idx, inner_folds in raw_splits
+                for idx in (test_idx, *(i for fold in inner_folds for i in fold))]
+    a, b = flat(a), flat(b)
+    return len(a) == len(b) and all(np.array_equal(x, y) for x, y in zip(a, b))
 
 
 
@@ -128,11 +144,17 @@ class Experimenter(OperationMixin, OsLogMixin):
         ):
         self._set_up(path, name, datastore, data, data_version, sp, sp_v,
                      splitter_params, title, cache, trial_store)
-        self.outer_folds = self._make_outer_folds(self._compute_splits())
+        raw_splits = self._compute_splits()
+        if not _same_splits(raw_splits, self._compute_splits()):
+            warnings.warn(
+                f"Experimenter {name!r}: the splitter gives different folds each time it "
+                f"runs. This Experimenter keeps the folds it was created with, but creating "
+                f"it again will not reproduce them. Set random_state to an integer.",
+                stacklevel=2)
+        self.outer_folds = self._make_outer_folds(raw_splits)
         self.pipeline = Pipeline.empty()
         with self._lock.hold('create', f"Experimenter {name!r}"):
             self._save()
-            self._splitters_blob = self._store.splitters_blob()
             self._mark_changed()
 
     def _set_up(self, path, name, datastore, data, data_version, sp, sp_v,
@@ -158,8 +180,7 @@ class Experimenter(OperationMixin, OsLogMixin):
                                      operation=self._operation)
 
     def _reopen(self):
-        fresh = vars(self._open(self.path, self.datastore, self.cache, self.trial_store,
-                                held=self))
+        fresh = vars(self._open(self.path, self.datastore, self.cache, self.trial_store))
         self.collectors.collectors = fresh.pop('collectors').collectors
         del fresh['_lock']
         self.__dict__.update(fresh)
@@ -219,9 +240,10 @@ class Experimenter(OperationMixin, OsLogMixin):
     def load_experimenter(path, datastore, cache=None, trial_store=None):
         """Reopen the Experimenter rooted at *path*.
 
-        Everything comes out of that directory — meta and splitters from its
+        Everything comes out of that directory — meta and splits from its
         ``__exp.db``, the Pipeline from its ``pipeline.pkl`` — so no Project
-        is involved and no ``pipeline_version`` is resolved. The bound
+        is involved and no ``pipeline_version`` is resolved. The splits come
+        back as the stored indices rather than being recomputed. The bound
         dataset's name and pinned version are in the meta, and are read back
         from *datastore*. The name is the directory's own.
 
@@ -243,25 +265,23 @@ class Experimenter(OperationMixin, OsLogMixin):
         return Experimenter._open(path, datastore, cache, trial_store)
 
     @staticmethod
-    def _open(path, datastore, cache, trial_store, held=None):
+    def _open(path, datastore, cache, trial_store):
         path = Path(path)
         store = ExperimenterStore(path) if ExperimenterStore.stored_at(path) else None
         meta = store.fetch() if store is not None else None
-        blob = store.splitters_blob() if store is not None else None
-        if meta is None or blob is None:
+        splitters = store.load_splitters() if store is not None else None
+        if meta is None or splitters is None:
             raise KeyError(f"No experimenter saved at {path}")
+        split_indices = splitters.pop('split_indices', None)
 
         exp = object.__new__(Experimenter)
         exp._change_id = meta['change_id']
-        exp._splitters_blob = blob
         exp._set_up(path, meta['name'], datastore, meta['data_name'], meta['data_version'],
                     title=meta['title'], cache=cache, trial_store=trial_store,
-                    **pkl.loads(blob))
-        same_splits = held is not None and (
-            (held.data_name, held.data_version, held._splitters_blob)
-            == (exp.data_name, exp.data_version, blob))
+                    **splitters)
         exp.outer_folds = exp._make_outer_folds(
-            held._current_splits() if same_splits else exp._compute_splits())
+            exp._compute_splits() if split_indices is None
+            else _map_splits(lambda idx: idx.astype(np.intp), split_indices))
         exp.pipeline = store.load_pipeline() or Pipeline.empty()
         return exp
 
@@ -439,7 +459,7 @@ class Experimenter(OperationMixin, OsLogMixin):
             self._compute_splits() if raw_splits is None else raw_splits)
         for collector in self.collectors:
             collector._experimenter = None
-        self._store.set(self.name, 'data_version', version)
+        self._store.save_splitters(self.name, self._splitters(), data_version=version)
         return plan
 
     def _require_trial_store(self):
@@ -1174,11 +1194,17 @@ class Experimenter(OperationMixin, OsLogMixin):
             'title': self.title,
             'pipeline_version': self.pipeline_version,
         })
-        self._store.save_splitters(self.name, {
+        self._store.save_splitters(self.name, self._splitters())
+
+    def _splitters(self):
+        dtype = np.int32 if self.data.get_shape()[0] <= np.iinfo(np.int32).max else np.int64
+        return {
             'sp': self.sp,
             'sp_v': self.sp_v,
             'splitter_params': self.splitter_params,
-        })
+            'split_indices': _map_splits(lambda idx: np.asarray(idx, dtype=dtype),
+                                         self._current_splits()),
+        }
 
     def desc_spec(self):
         return desc_spec(self)

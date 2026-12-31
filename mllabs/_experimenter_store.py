@@ -11,7 +11,8 @@ Three kinds of state live here:
 - the meta row (the bound dataset's name and pinned version, title, and
   ``pipeline_version``, which is provenance for the Pipeline copy — see below)
 - the splitters, as a pickle blob rather than columns: they are arbitrary
-  sklearn objects and not ref-serializable
+  sklearn objects and not ref-serializable. The resolved ``split_indices`` go
+  with them, so reopening gives the same folds even from an unseeded splitter
 - the Pipeline, written beside the db as ``pipeline.pkl`` rather than into it,
   via :meth:`save_pipeline`
 """
@@ -113,21 +114,22 @@ class ExperimenterStore:
     def exists(self, name=None):
         return self.fetch(name) is not None
 
-    def save_splitters(self, name, splitters):
-        """Store ``{'sp', 'sp_v', 'splitter_params'}`` as a pickle blob."""
+    def save_splitters(self, name, splitters, data_version=None):
+        """Store ``{'sp', 'sp_v', 'splitter_params', 'split_indices'}`` as a blob.
+
+        *data_version* moves in the same transaction when given: the indices
+        point into that version's rows.
+        """
         with open_db(self.db_path) as conn:
             conn.execute("INSERT OR IGNORE INTO experimenter (name) VALUES (?)", (name,))
             conn.execute(
-                "UPDATE experimenter SET splitters = ? WHERE name = ?",
-                (pkl.dumps(splitters), name),
+                "UPDATE experimenter SET splitters = ?, "
+                "data_version = COALESCE(?, data_version) WHERE name = ?",
+                (pkl.dumps(splitters), data_version, name),
             )
 
     def load_splitters(self, name=None):
         """The stored splitters dict, or ``None`` if there are none."""
-        blob = self.splitters_blob(name)
-        return None if blob is None else pkl.loads(blob)
-
-    def splitters_blob(self, name=None):
         query = "SELECT splitters FROM experimenter"
         params = ()
         if name is not None:
@@ -135,7 +137,7 @@ class ExperimenterStore:
             params = (name,)
         with open_db(self.db_path) as conn:
             row = conn.execute(query, params).fetchone()
-        return None if row is None else row[0]
+        return None if row is None or row[0] is None else pkl.loads(row[0])
 
     def save_pipeline(self, pipeline):
         """Write the Pipeline this Experimenter adopted, beside the db."""
