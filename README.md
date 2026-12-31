@@ -18,6 +18,7 @@ pip install ml-labs[shap]       # SHAP value analysis
 pip install ml-labs[polars]      # Polars DataFrame support
 pip install ml-labs[tensorflow]  # Neural network estimators (NNClassifier, NNRegressor)
 pip install ml-labs[pynvml]      # GPU detection via NVML
+pip install ml-labs[board]       # mlboard, an app to read a project and write its issues
 pip install ml-labs[all]         # All optional dependencies
 ```
 

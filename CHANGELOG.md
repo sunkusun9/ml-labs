@@ -60,6 +60,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fold by fold (#179)
 - `leaderboard(params=True)` adds the parameters that differ between Trials of
   the same processor (#179)
+- mlboard shows a project in the browser and lets you write its issues. This
+  first version has the issues and the probes. Install it with
+  `pip install ml-labs[board]` and run `mlboard ./prj` (#187)
+- Writing an issue takes a lock, so two processes cannot overwrite each other's
+  notes (#187)
 
 ### Changed
 
