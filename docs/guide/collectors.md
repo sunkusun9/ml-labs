@@ -118,7 +118,7 @@ The `'empty'` case is the point of the split: a mis-set `output_var` and a crash
 
 The fold belongs in the key even though a Collector's own unit is the node: a failure happens in one fold, and which one is where the analysis starts.
 
-For `exp()` this is a log, not a gate — nothing is skipped because of it. Only `recollect` reads it to decide what to run. A collector failing never interrupts the run.
+For `exp()` this is a log, not a gate — nothing is skipped because of it. Only `recollect` reads it to decide what to run. A collector failing never interrupts the run. `exp()` and `recollect()` end with a warning that names the Collectors and Trials with `'error'` or `'empty'` outcomes.
 
 ---
 
@@ -137,6 +137,8 @@ collectors.set_collector(
 ```
 
 `output_var` is a DSL string selecting the prediction columns from the output — `'-1:'` for the last column, `None` for all of them. Results go straight into a `metrics.db` as each inner fold finishes.
+
+To pick a class by name, end the pattern with `$`: `'.*_1$'`, or `'.*_setosa$'` for one of several classes. Probability columns are named `{trial}__{target}_{class}` and a pattern only has to match the start of a name, so `'.*_1'` also matches every column of a Trial called `nn_128`.
 
 ```python
 mc = collectors.get_collector('logloss')

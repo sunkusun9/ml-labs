@@ -172,7 +172,69 @@ class TestMetricAnalyzer:
         assert list(board.columns[:4]) == ['test', 'train', 'test_std', 'train_std']
         assert board.loc['a', 'test_std'] == pytest.approx(np.std([0.3, 0.7], ddof=1))
 
+    def test_compare_is_made_outer_fold_by_outer_fold(self, project, analyzer):
+        _score(project, 'base', {(0, 0): 0.4, (0, 1): 0.6, (1, 0): 0.7, (1, 1): 0.7})
+        _score(project, 'up', {(0, 0): 0.6, (0, 1): 0.6, (1, 0): 0.8, (1, 1): 1.0})
+        _score(project, 'mixed', {(0, 0): 0.6, (0, 1): 0.6, (1, 0): 0.5, (1, 1): 0.5})
+        _score(project, 'part', {(0, 0): 0.99})
+        result = analyzer.compare('base')
+        assert list(result.columns) == [
+            'test', 'diff_mean', 'diff_std', 'folds_higher', 'missing_folds']
+        assert list(result.index) == ['up', 'base', 'mixed', 'part']
+        assert result.loc['up', 'diff_mean'] == pytest.approx(0.15)
+        assert result.loc['up', 'diff_std'] == pytest.approx(np.std([0.1, 0.2], ddof=1))
+        assert result['folds_higher'].tolist()[:3] == [2, 0, 1]
+        assert result.loc['base', 'diff_mean'] == 0
+        assert result.loc['part', ['diff_mean', 'diff_std', 'folds_higher']].isna().all()
+        assert result.loc['part', 'missing_folds'] == 3
+
+    def test_compare_names_split_and_direction(self, project, analyzer):
+        for name, value in (('a', 0.5), ('b', 0.6), ('c', 0.7)):
+            _score(project, name, _full(value))
+        assert list(analyzer.compare('a', 'c').index) == ['c', 'a']
+        assert list(analyzer.compare('a', ['a', 'b']).index) == ['b', 'a']
+        by_train = analyzer.compare('a', split='train', ascending=True)
+        assert list(by_train.index) == ['c', 'b', 'a']
+        assert by_train.loc['c', 'diff_mean'] == pytest.approx(-0.2)
+
+    def test_compare_refusals(self, project, analyzer):
+        _define(project, 'waiting')
+        with pytest.raises(ValueError, match="'waiting' has 4 fold"):
+            analyzer.compare('waiting')
+        _score(project, 'a', _full(0.5))
+        _score(project, 'part', {(0, 0): 0.9})
+        with pytest.raises(ValueError, match="'part' has 3 fold"):
+            analyzer.compare('part', ['a'])
+        for args in (('typo',), ('typo', ['a']), ('a', ['typo'])):
+            with pytest.raises(KeyError, match='typo'):
+                analyzer.compare(*args)
+        with pytest.raises(KeyError, match='valid'):
+            analyzer.compare('a', split='valid')
+
+    def test_leaderboard_params_that_differ_within_a_processor(self, project, analyzer):
+        edges = {'X': '{f1}', 'y': '{target}'}
+        project.set_trials([
+            Trial('t2', TREE, edges, params={'max_depth': 2, 'random_state': 0}),
+            Trial('t3', TREE, edges, params={'max_depth': 3, 'random_state': 0,
+                                             'min_samples_leaf': 5}),
+            Trial('f', 'sklearn.ensemble.RandomForestClassifier', edges,
+                  params={'max_depth': 9, 'n_estimators': 10}),
+        ])
+        for name in ('t2', 't3', 'f', 'gone'):
+            _score(project, name, _full(0.5))
+        board = analyzer.leaderboard(params=True)
+        assert [c for c in board.columns if c.startswith('param:')] == [
+            'param:max_depth', 'param:min_samples_leaf']
+        assert board.loc[['t2', 't3', 'f'], 'param:max_depth'].tolist() == [2, 3, 9]
+        assert pd.isna(board.loc['gone', 'param:max_depth'])
+        assert board['param:min_samples_leaf'].isna().to_dict() == {
+            't2': True, 't3': False, 'f': True, 'gone': True}
+        assert not any(c.startswith('param:') for c in analyzer.leaderboard().columns)
+        same = analyzer.leaderboard(['t2', 'f'], params=True)
+        assert list(same.columns) == list(analyzer.leaderboard(['t2', 'f']).columns)
+
     def test_nothing_collected(self, project, analyzer):
+        assert analyzer.leaderboard([], params=True).empty
         _define(project, 'a')
         assert analyzer.folds().empty
         assert analyzer.summary().empty

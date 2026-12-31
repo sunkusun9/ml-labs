@@ -812,7 +812,7 @@ class Experimenter(OperationMixin, OsLogMixin):
 
         logger.info(f"Experimenting {len(jobs)} job(s)")
         self._reopen_outers({(j.name, j.outer_idx) for j in jobs})
-        errors = self._run_trial_jobs(
+        errors, uncollected = self._run_trial_jobs(
             jobs, collectors,
             lambda base: TrialHistTracker(
                 base, trial_store, self.name, self.pipeline_version,
@@ -826,6 +826,21 @@ class Experimenter(OperationMixin, OsLogMixin):
                         f"{len(errors)} error(s): {error_names}")
         else:
             logger.info(f"Exp complete: {len(jobs)} job(s)")
+        self._warn_uncollected(uncollected, logger)
+
+    @staticmethod
+    def _warn_uncollected(uncollected, logger):
+        for status, what, hint in (
+                ('error', 'Collection failed', 'See collect_errors() for the details.'),
+                ('empty', 'Nothing was collected', 'Check that output_var matches a column.')):
+            found, folds = {}, set()
+            for s, collector, trial, outer_idx, inner_idx in uncollected:
+                if s == status:
+                    found.setdefault(collector, set()).add(trial)
+                    folds.add((collector, trial, outer_idx, inner_idx))
+            if found:
+                where = '; '.join(f"{c}: {', '.join(sorted(t))}" for c, t in sorted(found.items()))
+                logger.warning(f"{what} {len(folds)} time(s) ({where}). {hint}")
 
     def _reopen_outers(self, outers):
         built = {(r['trial_name'], r['outer_idx'])
@@ -891,7 +906,7 @@ class Experimenter(OperationMixin, OsLogMixin):
             return
 
         n_total = 0
-        errors = {}
+        errors, uncollected = {}, []
         for names, by_trial in gaps.items():
             group = [targets[n] for n in names]
             jobs = []
@@ -905,18 +920,21 @@ class Experimenter(OperationMixin, OsLogMixin):
                         self.collectors.hist.remove_hist(c.name, trial.name, o)
             logger.info(f"Recollecting {len(jobs)} job(s) for {list(names)}")
             n_total += len(jobs)
-            errors.update(self._run_trial_jobs(
+            group_errors, group_uncollected = self._run_trial_jobs(
                 jobs, group,
                 lambda base: RecollectTracker(
                     base, names, self.pipeline_version,
                     collect_hist=self.collectors.hist, data_version=self.data_version),
-                n_jobs, gpu_id_list, logger))
+                n_jobs, gpu_id_list, logger)
+            errors.update(group_errors)
+            uncollected.extend(group_uncollected)
 
         if errors:
             logger.info(f"Recollect complete: {n_total - len(errors)}/{n_total} job(s), "
                         f"{len(errors)} error(s): {sorted({n for _, _, n in errors})}")
         else:
             logger.info(f"Recollect complete: {n_total} job(s)")
+        self._warn_uncollected(uncollected, logger)
 
     def _collect_gaps(self, trial, names):
         matched = [c.name for c in self.collectors.match(trial.get_spec(), list(names))]
@@ -959,7 +977,7 @@ class Experimenter(OperationMixin, OsLogMixin):
                                          collectors=collectors, tracker=tracker)
         finally:
             tracker.close()
-        return errors
+        return errors, tracker.uncollected
 
     def _resolve_collectors(self, names):
         """Collector instances for *names*, out of this Experimenter's own registry.
