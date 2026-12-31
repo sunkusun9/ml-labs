@@ -1,7 +1,7 @@
 import re
 
 KINDS = ('trial', 'issue', 'data', 'pipeline', 'node', 'exp', 'trainer',
-         'collector', 'predictor', 'file')
+         'collector', 'predictor', 'file', 'probe')
 
 _CODE = (r'(?P<code>^[ ]{0,3}(?P<fence>`{3,}|~{3,})[^\n]*\n.*?(?:^[ ]{0,3}(?P=fence)[`~]*[ \t]*$|\Z)'
          r'|(?<!`)(?P<tick>`+)(?!`)(?:(?!\n[ \t]*\n).)+?(?<!`)(?P=tick)(?!`))')
@@ -87,6 +87,8 @@ def ref_matches(ref, query):
     if ref == query:
         return True
     kind, target = query
+    if ref[0] == kind == 'probe':
+        return ref[1].partition('/')[0] == target
     if ref[0] != kind or kind not in ('data', 'node'):
         return False
     return split_version(target)[1] is None and split_version(ref[1])[0] == target
@@ -110,6 +112,12 @@ class ProjectRefs:
                     f"A node can be referenced once it is published."
                 )
             return kind, f'{name}/v{pipeline.version}'
+        if kind == 'probe':
+            name, sep, number = target.partition('/')
+            if sep and not re.fullmatch(r'[1-9][0-9]*', number):
+                raise KeyError(f"No probe record {target!r}, expected 'name/number'")
+            record = self._project.probes.get(name, int(number) if sep else None)
+            return kind, f'{name}/{record.number}'
         self._require(kind, target)
         return kind, target
 
@@ -136,6 +144,8 @@ class ProjectRefs:
             return project.get_collector(owner, item)
         if kind == 'predictor':
             return project.trainers[owner].predictor_defs.get_by_name(item)
+        if kind == 'probe':
+            return project.probes.get(owner, int(item))
         return project.issues.file(int(owner), item)
 
     def _pipeline(self, version=None):

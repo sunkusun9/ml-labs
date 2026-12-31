@@ -15,6 +15,7 @@ from ._project import Project
 from ._lock import LockedError
 from ._data_store import DataStore
 from ._issues import Issue, Issues
+from ._probes import Probe, Probes
 from .collector import Collector, Collectors, CollectHist, CollectorEntity, CollectorStore, MetricCollector, ProbToLabel, StackingCollector, ModelAttrCollector, SHAPCollector, OutputCollector, ProcessCollector
 from .filter import DataFilter, RandomFilter, IndexFilter
 
@@ -55,6 +56,8 @@ __all__ = [
     'DataStore',
     'Issue',
     'Issues',
+    'Probe',
+    'Probes',
     'BaseLogger',
     'DefaultLogger',
     'ProgressSessionLogger',

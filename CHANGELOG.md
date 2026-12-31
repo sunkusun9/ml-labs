@@ -47,6 +47,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of its Trials, such as one model over several seeds (#180)
 - `project.set_vars(name, columns)` stores a list of columns, and
   `project.vars(*names)` returns it as an edges expression (#180)
+- Probes keep quick experiments in the project. `project.probes.run(name, func,
+  **params)` runs a function that takes the project and stores its code,
+  arguments and results as a numbered record, and `run_many()` does so for a
+  list of arguments. Issues refer to a record with `@probe:name` (#183)
 
 ### Changed
 
