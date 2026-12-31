@@ -230,6 +230,12 @@ e.get_test_data({'y': '{target}'})
 e.get_objs('scale', outer_idx=0, inner_idx=0)     # the fitted processor
 ```
 
+To run something of your own on the same split, take the row numbers of a fold. `valid` is `None` when there is no inner split:
+
+```python
+split = e.get_split(o_idx=0, i_idx=0)             # {'train': ..., 'valid': ..., 'test': ...}
+```
+
 ## Capturing native output
 
 Progress bars and Python logging appear as usual; what escapes is output written by native libraries straight to file descriptors 1 and 2. `os_log()` redirects those to a file for the duration.

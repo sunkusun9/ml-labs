@@ -1,4 +1,5 @@
 from ._metric import MetricAnalyzer
+from ._stacking import StackingAnalyzer
 
 
 class ProjectAnalysis:
@@ -7,3 +8,6 @@ class ProjectAnalysis:
 
     def metric(self, experimenter, collector):
         return MetricAnalyzer(self._project._current_experimenter(experimenter), collector)
+
+    def stacking(self, experimenter, collector):
+        return StackingAnalyzer(self._project._current_experimenter(experimenter), collector)

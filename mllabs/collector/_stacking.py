@@ -12,12 +12,11 @@ class StackingCollector(Collector):
         self.output_var = output_var
         self.method = method
 
+    def _build_rows(self, experimenter):
+        return np.concatenate([f.test_idx for f in experimenter.outer_folds])
+
     def _build_index(self, experimenter):
-        all_valid_idx = np.concatenate([
-            experimenter.outer_folds[i].test_idx
-            for i in range(experimenter.get_n_splits())
-        ])
-        return experimenter.data.iloc(all_valid_idx).get_index()
+        return experimenter.data.iloc(self._build_rows(experimenter)).get_index()
 
     def _target_edge(self, experimenter):
         target_vars = self.connector.edges.get('y') if self.connector.edges else None
@@ -92,7 +91,12 @@ class StackingCollector(Collector):
             arrays.append(agg.to_array())
         return np.concatenate(arrays, axis=0), columns
 
-    def get_dataset(self, experimenter, nodes=None, include_target=True, method=None):
+    def _build_fold(self, experimenter):
+        sizes = [len(f.test_idx) for f in experimenter.outer_folds]
+        return np.repeat(np.arange(len(sizes)), sizes)
+
+    def get_dataset(self, experimenter, nodes=None, include_target=True, method=None,
+                    include_fold=False, include_row=False):
         method = self.method if method is None else method
         data_cls = type(experimenter.data)
         n_splits = experimenter.get_n_splits()
@@ -114,6 +118,21 @@ class StackingCollector(Collector):
             wrapped = data_cls.concat([
                 wrapped,
                 data_cls.from_output(target, target_columns, index)
+            ], axis=1)
+
+        for name, include, build in [('fold', include_fold, self._build_fold),
+                                     ('row', include_row, self._build_rows)]:
+            if not include:
+                continue
+            if name in wrapped.get_columns():
+                raise ValueError(
+                    f"Collector '{self.name}': the dataset already has a column "
+                    f"named '{name}'; use Experimenter.get_split() instead of "
+                    f"include_{name}=True"
+                )
+            wrapped = data_cls.concat([
+                wrapped,
+                data_cls.from_output(build(experimenter).reshape(-1, 1), [name], index)
             ], axis=1)
 
         return wrapped.to_native()

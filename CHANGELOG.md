@@ -33,6 +33,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A node that reads `y` with `method='transform'` warns when its processor has a
   `fit_transform` of its own, such as `TargetEncoder`. Skipping it can leak the
   target into the node's training output (#175)
+- `Experimenter.get_split(o_idx, i_idx)` returns the train, valid and test row
+  numbers of a fold. `StackingCollector.get_dataset()` takes `include_fold=True`
+  and `include_row=True` to add the outer fold of each row and its position in
+  the data (#180)
+- `project.analysis.stacking(experimenter, collector).score(metric, blends)`
+  scores blends of out-of-fold predictions fold by fold, against a `base` if
+  given. `extra` adds predictions made outside the project (#180)
 
 ### Changed
 

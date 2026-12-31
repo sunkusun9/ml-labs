@@ -4,7 +4,7 @@ import pytest
 from sklearn.model_selection import KFold, ShuffleSplit
 
 from mllabs import Project, Trial
-from mllabs.analysis import MetricAnalyzer, agg_folds
+from mllabs.analysis import MetricAnalyzer, StackingAnalyzer, agg_folds
 
 TREE = 'sklearn.tree.DecisionTreeClassifier'
 
@@ -202,3 +202,141 @@ class TestMetricAnalyzer:
         assert board.loc['a', 'missing_folds'] == 0
         assert board.loc['a', 'data_version'] == 1
         assert board.loc['a', 'processor'] is None
+
+
+def _auc(y, p):
+    from sklearn.metrics import roc_auc_score
+    return roc_auc_score(y, p)
+
+
+class TestStackingAnalyzer:
+    LIBRARIES = ['pandas', 'polars']
+
+    def _build(self, path, library='pandas', sp=None, output_var='.*_1$', sp_v=None):
+        rng = np.random.default_rng(0)
+        n = 90
+        f1, f2 = rng.normal(size=n), rng.normal(size=n)
+        data = pd.DataFrame({
+            'f1': f1, 'f2': f2, 'target': (f1 + f2 + rng.normal(size=n) > 0).astype(int)})
+        if library == 'polars':
+            data = pytest.importorskip('polars').from_pandas(data)
+        project = Project(path)
+        project.datasets.set('train', data)
+        e = project.set_experimenter(
+            'cv', 'train', sp=sp or KFold(n_splits=3, shuffle=True, random_state=0), sp_v=sp_v)
+        e.collectors.set_collector(
+            'oof', 'mllabs.StackingCollector',
+            {'__ref__': 'mllabs.Connector', '__params__': {'edges': {'y': '{target}'}}},
+            params={'output_var': output_var})
+        e.collectors.set_collector(
+            'out', 'mllabs.OutputCollector', 'mllabs.Connector', params={'output_var': None})
+        project.set_trials([
+            Trial(name, 'sklearn.linear_model.LogisticRegression',
+                  {'X': '{' + col + '}', 'y': '{target}'}, method='predict_proba')
+            for name, col in [('a', 'f1'), ('b', 'f2')]])
+        project.exp('cv', ['a', 'b'])
+        return project
+
+    def _by_hand(self, project, weights):
+        e = project.experimenters['cv']
+        ds = project.get_collector('cv', 'oof').get_dataset(e, include_fold=True)
+        y, fold = ds['target'].to_numpy(), ds['fold'].to_numpy()
+        p = sum(w * ds[f'{n}__target_1'].to_numpy() for n, w in weights.items())
+        return [_auc(y[fold == k], p[fold == k]) for k in range(e.get_n_splits())]
+
+    @pytest.mark.parametrize('library', LIBRARIES)
+    def test_scores_each_fold_of_a_blend(self, tmp_path, library):
+        project = self._build(tmp_path / 'p', library)
+        sa = project.analysis.stacking('cv', 'oof')
+        assert isinstance(sa, StackingAnalyzer)
+        scores = sa.score(_auc, {'a': 'a', 'equal': ['a', 'b'], 'weighted': {'a': 3, 'b': 1}})
+        assert list(scores.index) == ['a', 'equal', 'weighted']
+        assert list(scores.columns) == [0, 1, 2, 'mean']
+        for name, weights in [('a', {'a': 1}), ('equal', {'a': .5, 'b': .5}),
+                              ('weighted', {'a': .75, 'b': .25})]:
+            expected = self._by_hand(project, weights)
+            np.testing.assert_allclose(scores.loc[name, [0, 1, 2]].astype(float), expected)
+            assert scores.loc[name, 'mean'] == pytest.approx(np.mean(expected))
+
+    def test_base_compares_fold_by_fold(self, tmp_path):
+        project = self._build(tmp_path / 'p')
+        scores = project.analysis.stacking('cv', 'oof').score(_auc, {'mix': ['a', 'b']}, base='a')
+        assert list(scores.index) == ['a', 'mix']
+        diff = np.subtract(self._by_hand(project, {'a': 1, 'b': 1}), self._by_hand(project, {'a': 1}))
+        assert scores.loc['mix', 'diff_mean'] == pytest.approx(diff.mean())
+        assert scores.loc['mix', 'diff_std'] == pytest.approx(diff.std(ddof=1))
+        assert scores.loc['mix', 'folds_higher'] == (diff > 0).sum()
+        assert scores.loc['a', ['diff_mean', 'folds_higher']].tolist() == [0, 0]
+
+    @pytest.mark.parametrize('library', LIBRARIES)
+    def test_extra_predictions_are_matched_by_row(self, tmp_path, library):
+        project = self._build(tmp_path / 'p', library)
+        ds = project.get_collector('cv', 'oof').get_dataset(project.experimenters['cv'], include_row=True)
+        same_as_a = np.full(90, np.nan)
+        same_as_a[ds['row'].to_numpy()] = ds['a__target_1'].to_numpy()
+        scores = project.analysis.stacking('cv', 'oof').score(
+            _auc, {'x': 'x', 'x+b': ['x', 'b'], 'a+b': ['a', 'b']}, base='a', extra={'x': same_as_a})
+        assert scores.loc['x', 'diff_mean'] == 0
+        pd.testing.assert_series_equal(scores.loc['x+b'], scores.loc['a+b'], check_names=False)
+
+    def test_extra_is_checked(self, tmp_path):
+        project = self._build(tmp_path / 'p')
+        sa = project.analysis.stacking('cv', 'oof')
+        with pytest.raises(ValueError, match='has 10 rows'):
+            sa.score(_auc, {'x': 'x'}, extra={'x': np.zeros(10)})
+        with pytest.raises(ValueError, match='missing values'):
+            sa.score(_auc, {'x': 'x'}, extra={'x': np.full(90, np.nan)})
+        with pytest.raises(ValueError, match='name of a collected Trial'):
+            sa.score(_auc, {'a': 'a'}, extra={'a': np.zeros(90)})
+        with pytest.raises(ValueError, match='number of columns'):
+            sa.score(_auc, {'m': ['a', 'x']}, extra={'x': np.zeros((90, 2))})
+
+    def test_extra_needs_rows_tested_once(self, tmp_path):
+        project = self._build(
+            tmp_path / 'p', sp=ShuffleSplit(n_splits=3, test_size=0.5, random_state=0))
+        sa = project.analysis.stacking('cv', 'oof')
+        np.testing.assert_allclose(
+            sa.score(_auc, {'m': ['a', 'b']}).loc['m', [0, 1, 2]].astype(float),
+            self._by_hand(project, {'a': 1, 'b': 1}))
+        with pytest.raises(ValueError, match='at most one test fold'):
+            sa.score(_auc, {'x': 'x'}, extra={'x': np.zeros(90)})
+
+    def test_all_probability_columns_reach_the_metric_together(self, tmp_path):
+        from sklearn.metrics import log_loss
+        project = self._build(tmp_path / 'p', output_var=None)
+        shapes = []
+
+        def metric(y, p):
+            shapes.append((y.ndim, p.shape[1]))
+            return log_loss(y, p)
+        scores = project.analysis.stacking('cv', 'oof').score(metric, {'m': ['a', 'b']})
+        assert set(shapes) == {(1, 2)}
+        assert np.isfinite(scores.loc['m', 'mean'])
+
+    def test_method_chooses_the_inner_aggregation(self, tmp_path):
+        project = self._build(tmp_path / 'p', sp_v=KFold(n_splits=2))
+        e = project.experimenters['cv']
+        sa = project.analysis.stacking('cv', 'oof')
+
+        def total(y, p):
+            return p.sum()
+        for method in ['mean', 'mode']:
+            ds = project.get_collector('cv', 'oof').get_dataset(e, ['a'], method=method, include_fold=True)
+            got = sa.score(total, {'a': 'a'}, method=method).loc['a', [0, 1, 2]].astype(float)
+            np.testing.assert_allclose(got, ds.groupby('fold')['a__target_1'].sum())
+
+    def test_names_and_blends_are_checked(self, tmp_path):
+        project = self._build(tmp_path / 'p')
+        sa = project.analysis.stacking('cv', 'oof')
+        with pytest.raises(KeyError, match='nope'):
+            sa.score(_auc, {'m': ['a', 'nope']})
+        with pytest.raises(KeyError, match='nope'):
+            sa.score(_auc, {'a': 'a'}, base='nope')
+        with pytest.raises(ValueError, match='twice'):
+            sa.score(_auc, {'m': ['a', 'a']})
+        with pytest.raises(ValueError, match='empty'):
+            sa.score(_auc, {'m': []})
+        with pytest.raises(ValueError, match='add up'):
+            sa.score(_auc, {'m': {'a': 1, 'b': -1}})
+        with pytest.raises(TypeError, match='StackingCollector'):
+            project.analysis.stacking('cv', 'out')

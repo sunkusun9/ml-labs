@@ -30,6 +30,7 @@ Project(path, cache_maxsize)         경로·데이터·캐시 소유 + 관리 �
   ├─ pipeline ──build()──► Pipeline 프로젝트당 하나. 빌더가 워킹카피, build가 publish
   │              draft()──► Pipeline 같은 스냅샷, 등록 안 함 (채택 불가)
   ├─ analysis ──metric(exp, col)──► MetricAnalyzer  수집된 결과를 읽어 요약·비교 (저장 없음)
+  │           ──stacking(exp, col)─► StackingAnalyzer  블렌드 채점
   ├─ issues ──Issues──►             가설·결론 기록 (issues/{id}/issue.md). `@kind:name`으로 프로젝트 객체를 가리킴
   ├─ TrialStore                     Trial 정의 + 실행 이력 (프로젝트 전역 — 결과 비교가 목적)
   ├─ ProjectStore                   이름 목록만 (experimenters / trainers)
@@ -404,6 +405,7 @@ trial_seq(id)  -- 오토인크리먼트뿐, next_name()의 전역 카운터
   - `get_worker_logs(worker=None)`: 캡처된 네이티브 출력 — `{worker_idx: text, 'predictor_{i}': text, 'master': text}`. 매 실행마다 덮어씀
   - Trainer의 Predictor 워커는 `predictor_{i}.log`에 쓴다(`_execute_multi(log_name='predictor')`) — `train()` 하나가 노드와 Predictor로 executor를 두 번 부르므로, 이름이 같으면 뒤가 앞을 지운다
 - `get_train_data(edges, o_idx=0, i_idx=0)` / `get_valid_data(...)` / `get_test_data(...)`: 출력 추출 헬퍼
+- `get_split(o_idx=0, i_idx=0)` → `{'train', 'valid', 'test'}` 행 번호(사본). inner split이 없으면 `valid`는 `None`
 - 저장/로드: meta/splitter는 **그 Experimenter의 `{exp_path}/__exp.db`**(`_experimenter_store.py`) — `experimenter(name PK, data_name, data_version, title, pipeline_version, splitters BLOB)`. 프로젝트 전역 experimenter db는 없다
   - **`pipeline_version`이 NULL인 경우는 채택 전(`Pipeline.empty()`)뿐이다.** draft는 이제 채택 자체가 안 되고, 프로젝트 안에서는 `set_experimenter`가 곧바로 최신 published(아무것도 빌드 안 했으면 v0)를 채택시켜서 이 상태가 관측되지 않는다 — standalone에서 `set_pipeline` 없이 돌릴 때만 남는다(그때는 Trial 스탬프도 `None`이라 게이트가 공허 통과한다)
   - splitter 객체(`sp, sp_v, splitter_params`)는 ref-직렬화 불가라 컬럼이 아니라 **BLOB**(pickle)
@@ -638,7 +640,7 @@ predictors(name PK, desc, processor, method, adapter, params, edges, tag,
   - **집계는 읽기 시점으로 미룬다** — `_flush_outer`는 inner 결과를 집계하지 않고 **리스트 그대로** `{node}/{outer_idx}.pkl`에 outer마다 바로 쓴다(전 outer를 메모리에 모았다가 한 번에 쓰면 세션이 끊길 때 끝난 outer까지 잃는다). **원본을 남기는 이유는 inner 집계 방법(mean/mode/simple)에 따라 stacking 입력과 메타 모델 성능이 달라질 수 있어서**, 다시 돌리지 않고 비교하려는 것 — `get_dataset(..., method=)`로 꺼낼 때 고른다(`None`이면 생성자의 `method`). 대가는 디스크·읽기 피크 ×n_inner(inner split이 없으면 차이 없음). `get_dataset(experimenter, ...)`가 experimenter에서 `data_cls`/`n_splits`/index/target을 얻어 그때 집계·결합(index/target은 설정이 아니라 데이터셋 크기의 배열이라 인스턴스에 들고 있지 않음)
   - inner 집계는 base의 `aggregate(data_cls, method, ...)`
   - **target**: Connector의 `edges['y']`가 있으면 그것, 없으면 Pipeline DataSource의 `targets`, 둘 다 없으면 `get_dataset(include_target=True)`가 `ValueError`. 예전엔 `y` edge가 없으면 target이 말없이 빠졌다
-  - 쿼리: **`get_dataset(experimenter, nodes=None, include_target=True, method=None)`** — experimenter가 필수 인자. 저장된 outer가 그 experimenter의 `0..get_n_splits()-1`과 다르면 `ValueError`(일부 outer만 있는 것도 여기서 걸린다). `has_node`는 outer가 하나라도 있으면 참
+  - 쿼리: **`get_dataset(experimenter, nodes=None, include_target=True, method=None, include_fold=False, include_row=False)`** — experimenter가 필수 인자. 뒤의 둘은 마지막에 `fold`(outer 번호)/`row`(원본 데이터의 행 위치) 컬럼을 붙이고, 같은 이름의 컬럼이 이미 있으면 `ValueError`. fold 안의 행 순서는 `get_split(fold)['test']`와 같다. 저장된 outer가 그 experimenter의 `0..get_n_splits()-1`과 다르면 `ValueError`(일부 outer만 있는 것도 여기서 걸린다). `has_node`는 outer가 하나라도 있으면 참
 
 - **ModelAttrCollector** (`_model_attr.py`): 모델 속성 수집 (feature_importances 등)
   - `result_key`, `adapter`(default=None, `get_adapter(connector.processor)`로 자동 설정), `params`
@@ -679,6 +681,10 @@ Stacking/ProcessCollector의 합치기는 요약이 아니라 메타 모델 입�
   - **`leaderboard(trials=None, sort='test', ascending=False, include_std=False)`**: 점수 + `missing_folds` + Trial 정의(`processor`/`desc`/`tag`/`pipeline_version`) + `data_version`(`collect_hist`에서) + `reproducible`(미수행이면 NA). **빠진 fold가 있는 Trial은 정렬 방향과 무관하게 항상 아래** — 적은 fold의 평균은 비교 대상이 아니라서. 지정한 이름은 점수가 없어도 나오고, 모르는 이름은 `KeyError`. metric의 좋은 방향은 알 수 없으므로 `ascending`으로 받는다
   - Experimenter 하나씩만 — split이 다르면 점수를 비교할 수 없다
 - **`agg_folds(folds, inner='mean', outer='mean')`** (`_folds.py`): inner 먼저, 그다음 outer. `None`이면 그 단계를 접지 않는다(inner만 `None`은 `ValueError`)
+- **`StackingAnalyzer(experimenter, collector)`** (`_stacking.py`, 입구는 `Project.analysis.stacking`): `StackingCollector`의 out-of-fold 예측으로 블렌드를 채점한다
+  - `score(metric, blends, base=None, extra=None, method=None)` — `blends`는 `{이름: 이름 하나 | 리스트(같은 비중) | {예측: 가중치}}`. 결과는 블렌드당 한 행(outer fold별 점수 + `mean`), `base`가 있으면 `compare_folds`의 `diff_mean`/`diff_std`/`folds_higher`가 붙는다. metric의 방향을 모르므로 정렬도 승패 판정도 안 한다
+  - `extra`는 프로젝트 밖에서 만든 예측 — 원본 데이터의 행 순서로 전 행. 행이 여러 test fold에 들어가는 splitter에선 거부한다(행당 예측 하나로는 out-of-fold일 수 없다). 실제로 out-of-fold인지는 검사할 수 없다
+- **`compare_folds(scores, base)`** (`_folds.py`): 행=후보, 열=fold인 점수표를 기준 행과 fold별로 비교
 - 공통 기반 클래스는 없다
 
 ## edges 구조 — DSL 문자열 (`_edge_dsl.py`)
