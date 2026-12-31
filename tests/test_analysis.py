@@ -108,7 +108,7 @@ class TestMetricAnalyzer:
         board = analyzer.leaderboard()
         assert set(board.index) == {'a', 'b'}
         assert list(board.columns) == [
-            'test', 'train', 'valid', 'missing_folds', 'processor', 'desc', 'tag',
+            'test', 'train', 'valid', 'missing_folds', 'processor', 'grp', 'desc', 'tag',
             'pipeline_version', 'data_version', 'reproducible']
         assert (board['missing_folds'] == 0).all() and board['reproducible'].all()
         project.trials.mark_not_reproducible(['b'], 'cv')
@@ -324,6 +324,30 @@ class TestStackingAnalyzer:
             ds = project.get_collector('cv', 'oof').get_dataset(e, ['a'], method=method, include_fold=True)
             got = sa.score(total, {'a': 'a'}, method=method).loc['a', [0, 1, 2]].astype(float)
             np.testing.assert_allclose(got, ds.groupby('fold')['a__target_1'].sum())
+
+    def test_a_group_name_means_the_average_of_its_trials(self, tmp_path):
+        project = self._build(tmp_path / 'p')
+        project.set_trial_grp('both')
+        project.set_trial_grp('empty')
+        sa = project.analysis.stacking('cv', 'oof')
+        with pytest.raises(ValueError, match='has no Trials'):
+            sa.score(_auc, {'m': 'empty'})
+        project.add_to_trial_grp('both', ['a', 'b'])
+        scores = sa.score(_auc, {
+            'by hand': ['a', 'b'], 'nested': ['a', 'both'], 'same': {'a': .75, 'b': .25}}, base='both')
+        assert list(scores.index) == ['both', 'by hand', 'nested', 'same']
+        assert scores.loc['by hand', 'diff_mean'] == 0
+        pd.testing.assert_series_equal(scores.loc['nested'], scores.loc['same'], check_names=False)
+        with pytest.raises(ValueError, match='name of a Trial group'):
+            sa.score(_auc, {'m': 'both'}, extra={'both': np.zeros(90)})
+
+    def test_a_group_with_an_uncollected_trial_is_refused(self, tmp_path):
+        project = self._build(tmp_path / 'p')
+        project.set_trial_grp('g')
+        project.add_to_trial_grp('g', 'a')
+        project.chain_trial('a', 'waiting', grp='g')
+        with pytest.raises(KeyError, match='waiting'):
+            project.analysis.stacking('cv', 'oof').score(_auc, {'m': 'g'})
 
     def test_names_and_blends_are_checked(self, tmp_path):
         project = self._build(tmp_path / 'p')

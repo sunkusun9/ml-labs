@@ -19,7 +19,7 @@ ma.leaderboard(ascending=True)                  # a metric where lower is better
 ma.leaderboard(sort='valid', include_std=True)
 ```
 
-One row per Trial: the score of each split, `missing_folds`, then the Trial's `processor`, `desc`, `tag` and `pipeline_version`, the `data_version` its scores were collected on, and whether it is still [`reproducible`](experimenter-trials.md#moving-to-another-version) (empty if it has not run).
+One row per Trial: the score of each split, `missing_folds`, then the Trial's `processor`, `grp`, `desc`, `tag` and `pipeline_version`, the `data_version` its scores were collected on, and whether it is still [`reproducible`](experimenter-trials.md#moving-to-another-version) (empty if it has not run).
 
 - Trials with missing folds always rank below complete ones, whichever way the scores are sorted. A mean over fewer folds is not comparable with the rest.
 - A Trial named in `trials` is listed even when it has no score yet. An unknown name raises `KeyError`.
@@ -66,6 +66,7 @@ sa.score(roc_auc_score, {
 
 One row per blend: the score of each outer fold and their `mean`. `base` is a blend or a single prediction, and adds the fold-by-fold difference from it: `diff_mean`, `diff_std` and `folds_higher`, the number of folds that scored higher. For a metric where lower is better, a low `folds_higher` is the good one.
 
+- The name of a [Trial group](experimenter-trials.md#trial-groups) stands for the average of its Trials: `{'lr+nn': ['lr', 'nn']}` gives half the weight to `lr` and shares the other half among the Trials of `nn`. Every one of them has to be collected.
 - `metric(y, p)` gets NumPy arrays. `p` is one-dimensional when the Collector keeps one column per Trial, otherwise it has all of them.
 - `extra` takes predictions made outside the project: one per row of the Experimenter's data, in the data's order. Make them out-of-fold with `e.get_split(k)`, because the library cannot check that. Rows never used for testing may be NaN.
 - `extra` needs a splitter that tests each row at most once, such as `KFold`.

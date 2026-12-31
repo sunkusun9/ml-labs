@@ -7,7 +7,7 @@ from ._pipeline import (
 )
 
 _CHAINABLE_FIELDS = frozenset(
-    ('processor', 'method', 'adapter', 'params', 'edges', 'desc', 'tag')
+    ('processor', 'method', 'adapter', 'params', 'edges', 'desc', 'tag', 'grp')
 )
 
 
@@ -37,6 +37,62 @@ def _validate_edges(edges, where):
     if not isinstance(edges, dict) or not edges:
         raise ValueError(f"{where}: edges must be a non-empty {{key: dsl_string}} dict")
     _validate_edge_value_types(edges, where)
+
+
+class TrialGroup:
+    __slots__ = ('name', 'parent', 'processor', 'method', 'adapter', 'params',
+                 'edges', 'desc')
+
+    def __init__(self, name, processor=None, edges=None, method=None, adapter=None,
+                 params=None, parent=None, desc=None):
+        where = f"TrialGroup {name!r}"
+        _validate_processor(processor, where)
+        _validate_adapter(adapter, where)
+        _validate_params(params, where)
+        _validate_edge_value_types(edges or {}, where)
+        self.name = name
+        self.parent = parent
+        self.processor = processor
+        self.method = method
+        self.adapter = adapter
+        self.params = dict(params or {})
+        self.edges = dict(edges or {})
+        self.desc = desc
+
+    def __eq__(self, other):
+        return type(self) is type(other) and all(
+            getattr(self, f) == getattr(other, f) for f in self.__slots__)
+
+    __hash__ = None
+
+    def __repr__(self):
+        return f"<TrialGroup {self.name!r}>"
+
+
+def _inherit(own, attrs):
+    return {
+        'processor': attrs['processor'] if own.processor is None else own.processor,
+        'method': attrs['method'] if own.method is None else own.method,
+        'adapter': attrs['adapter'] if own.adapter is None else own.adapter,
+        'params': {**attrs['params'], **own.params},
+        'edges': _combine_edges(own.edges, attrs['edges']),
+    }
+
+
+def resolve_trial_grp(name, grps):
+    chain, seen = [], set()
+    while name is not None:
+        if name in seen:
+            raise ValueError(f"Trial group '{name}' would be its own ancestor")
+        if name not in grps:
+            raise KeyError(f"No Trial group named {name!r}")
+        seen.add(name)
+        chain.append(grps[name])
+        name = grps[name].parent
+    attrs = {'processor': None, 'method': None, 'adapter': None, 'params': {}, 'edges': {}}
+    for grp in reversed(chain):
+        attrs = _inherit(grp, attrs)
+    return attrs
 
 
 class Trial:
@@ -92,21 +148,41 @@ class Trial:
     """
 
     __slots__ = ('name', 'processor', 'method', 'adapter', 'params', 'edges',
-                 'desc', 'tag', 'pipeline_version', 'src_trial')
+                 'desc', 'tag', 'pipeline_version', 'src_trial', 'grp', '_inherits')
 
-    def __init__(self, name, processor, edges, method='predict', adapter=None,
+    def __init__(self, name, processor=None, edges=None, method=None, adapter=None,
                  params=None, desc=None, tag=None, pipeline_version=None,
-                 src_trial=None):
+                 src_trial=None, grp=None):
+        if processor is None and grp is None:
+            raise TypeError(f"Trial {name!r} needs a processor, or a grp to inherit one from")
         self.name = name
         self.processor = processor
         self.edges = dict(edges or {})
-        self.method = method
+        self.method = 'predict' if method is None and grp is None else method
+        self.grp = grp
+        self._inherits = grp is not None
         self.adapter = adapter
         self.params = dict(params or {})
         self.desc = desc
         self.tag = list(tag or [])
         self.pipeline_version = pipeline_version
         self.src_trial = src_trial
+
+    def _joined(self, grp):
+        self.grp = grp
+        self._inherits = False
+        return self
+
+    def _take_from_grp(self, attrs):
+        values = _inherit(self, attrs)
+        if values['processor'] is None:
+            raise ValueError(
+                f"Trial '{self.name}' has no processor, and neither has its group '{self.grp}'")
+        if values['method'] is None:
+            values['method'] = 'predict'
+        for field, value in values.items():
+            setattr(self, field, value)
+        self._inherits = False
 
     def get_spec(self):
         """This Trial's :class:`~mllabs._pipeline.ProcessorSpec`.
@@ -161,6 +237,11 @@ class Trial:
             raise TypeError(
                 f"chain() got unexpected keyword argument(s): {sorted(unknown)}"
             )
+        if self._inherits:
+            raise ValueError(
+                f"Trial '{self.name}' has not taken its values from group '{self.grp}' "
+                f"yet; register it with Project.set_trial first"
+            )
 
         def field(key, default):
             return overrides[key] if key in overrides else default
@@ -177,7 +258,7 @@ class Trial:
             pipeline_version=(self.pipeline_version if pipeline_version == -1
                               else pipeline_version),
             src_trial=self.name,
-        )
+        )._joined(overrides.get('grp'))
 
     def node_names(self):
         """Names of the Pipeline nodes this Trial's edges read.
@@ -239,14 +320,17 @@ class GridTrials:
         tags (list[str], optional): Tags applied to every combo.
     """
 
-    def __init__(self, processor, edges, method='predict', adapter=None,
-                 params=None, param_grid=None, tags=None):
+    def __init__(self, processor=None, edges=None, method=None, adapter=None,
+                 params=None, param_grid=None, tags=None, grp=None):
         where = 'GridTrials'
+        if processor is None and grp is None:
+            raise TypeError(f"{where} needs a processor, or a grp to inherit one from")
         _validate_processor(processor, where)
         _validate_adapter(adapter, where)
         _validate_params(params, where)
         _validate_params(param_grid, where)
-        _validate_edges(edges, where)
+        if edges or grp is None:
+            _validate_edges(edges, where)
 
         param_grid = dict(param_grid or {})
         for key, values in param_grid.items():
@@ -259,8 +343,9 @@ class GridTrials:
                 raise ValueError(f"{where}: param_grid[{key!r}] is empty")
 
         self.processor = processor
-        self.edges = dict(edges)
-        self.method = method
+        self.edges = dict(edges or {})
+        self.method = 'predict' if method is None and grp is None else method
+        self.grp = grp
         self.adapter = adapter
         self.params = dict(params or {})
         self.param_grid = param_grid
@@ -285,11 +370,13 @@ class GridTrials:
                 adapter=self.adapter,
                 params=merged,
                 tag=list(self.tags),
+                grp=self.grp,
             ))
         return result
 
 
-_COMBO_FIELDS = frozenset(('processor', 'edges', 'method', 'adapter', 'params', 'tag', 'desc'))
+_COMBO_FIELDS = frozenset(
+    ('processor', 'edges', 'method', 'adapter', 'params', 'tag', 'desc', 'grp'))
 
 
 class ListTrials:
@@ -350,8 +437,8 @@ class ListTrials:
         tag (list[str], optional): Shared default.
     """
 
-    def __init__(self, combos, processor=None, edges=None, method='predict',
-                 adapter=None, params=None, tag=None):
+    def __init__(self, combos, processor=None, edges=None, method=None,
+                 adapter=None, params=None, tag=None, grp=None):
         where = 'ListTrials'
         if not isinstance(combos, (list, tuple)) or not combos:
             raise ValueError(f"{where}: combos must be a non-empty list of dicts")
@@ -375,8 +462,9 @@ class ListTrials:
             if unknown:
                 raise ValueError(f"{entry_where} has unknown field(s): {sorted(unknown)}")
 
+            entry_grp = combo.get('grp', grp)
             entry_processor = combo.get('processor', processor)
-            if entry_processor is None:
+            if entry_processor is None and entry_grp is None:
                 raise ValueError(
                     f"{entry_where} has no 'processor', and none was given as a shared default"
                 )
@@ -384,21 +472,30 @@ class ListTrials:
             entry_params = {**common_params, **combo.get('params', {})}
             entry_own_edges = combo.get('edges', {})
             _validate_edge_value_types(entry_own_edges, entry_where)
-            entry_edges = _combine_edges(entry_own_edges, common_edges)
+            if entry_grp is None:
+                entry_edges = _combine_edges(entry_own_edges, common_edges)
+            else:
+                shared = {k: v for k, v in entry_own_edges.items() if k in common_edges}
+                entry_edges = {**entry_own_edges, **_combine_edges(shared, common_edges)}
+            entry_method = combo.get('method', method)
+            if entry_method is None and entry_grp is None:
+                entry_method = 'predict'
 
             _validate_processor(entry_processor, entry_where)
             _validate_adapter(entry_adapter, entry_where)
             _validate_params(entry_params, entry_where)
-            _validate_edges(entry_edges, entry_where)
+            if entry_edges or entry_grp is None:
+                _validate_edges(entry_edges, entry_where)
 
             result.append(dict(
                 processor=entry_processor,
                 edges=entry_edges,
-                method=combo.get('method', method),
+                method=entry_method,
                 adapter=entry_adapter,
                 params=entry_params,
                 tag=list(combo.get('tag', common_tag)),
                 desc=combo.get('desc'),
+                grp=entry_grp,
             ))
         self._combos = result
 

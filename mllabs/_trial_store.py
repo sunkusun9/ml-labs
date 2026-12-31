@@ -48,7 +48,7 @@ from pathlib import Path
 
 from ._common import open_db, utc_now
 from ._store import ArtifactStore
-from ._trial import Trial
+from ._trial import Trial, TrialGroup
 
 _SCHEMA_SQL = """
     CREATE TABLE IF NOT EXISTS trials (
@@ -61,7 +61,18 @@ _SCHEMA_SQL = """
         edges            TEXT,
         tag              TEXT,
         pipeline_version INTEGER,
-        src_trial        TEXT
+        src_trial        TEXT,
+        grp              TEXT
+    );
+    CREATE TABLE IF NOT EXISTS trial_grps (
+        name             TEXT PRIMARY KEY,
+        parent           TEXT,
+        processor        TEXT,
+        method           TEXT,
+        adapter          TEXT,
+        params           TEXT,
+        edges            TEXT,
+        desc             TEXT
     );
     CREATE TABLE IF NOT EXISTS experiment_hist (
         trial_name       TEXT NOT NULL,
@@ -119,15 +130,20 @@ class TrialStore(ArtifactStore):
         Args:
             trial (Trial): Trial to register.
         """
+        if trial._inherits:
+            raise ValueError(
+                f"Trial '{trial.name}' has not taken its values from group "
+                f"'{trial.grp}' yet; use Project.set_trial"
+            )
         with open_db(self.db_path) as conn:
             conn.execute(
                 "INSERT OR REPLACE INTO trials "
                 "(name, desc, processor, method, adapter, params, edges, tag, "
-                "pipeline_version, src_trial) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "pipeline_version, src_trial, grp) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (trial.name, trial.desc, trial.processor,
                  trial.method, json.dumps(trial.adapter), json.dumps(trial.params),
                  json.dumps(trial.edges), json.dumps(trial.tag),
-                 trial.pipeline_version, trial.src_trial),
+                 trial.pipeline_version, trial.src_trial, trial.grp),
             )
 
     def register_all(self, trials):
@@ -210,7 +226,8 @@ class TrialStore(ArtifactStore):
         return self._row_to_trial(row) if row else None
 
     def list_trials(self, name=None, processor=None, method=None,
-                     pipeline_version=None, src_trial=None, tag=None, desc=None):
+                     pipeline_version=None, src_trial=None, tag=None, desc=None,
+                     grp=None):
         """Trial definitions, filtered in SQL.
 
         Every given filter is AND-combined; ``None`` (the default) skips it
@@ -229,7 +246,7 @@ class TrialStore(ArtifactStore):
         for column, value in (('name', name), ('processor', processor),
                               ('method', method),
                               ('pipeline_version', pipeline_version),
-                              ('src_trial', src_trial)):
+                              ('src_trial', src_trial), ('grp', grp)):
             if value is not None:
                 where.append(f"{column} = ?")
                 params.append(value)
@@ -268,7 +285,43 @@ class TrialStore(ArtifactStore):
             tag=json.loads(row['tag']) if row['tag'] else [],
             pipeline_version=row['pipeline_version'],
             src_trial=row['src_trial'],
-        )
+        )._joined(row['grp'])
+
+    # ------------------------------------------------------------------
+    # groups
+    # ------------------------------------------------------------------
+
+    def register_grp(self, grp):
+        with open_db(self.db_path) as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO trial_grps "
+                "(name, parent, processor, method, adapter, params, edges, desc) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (grp.name, grp.parent, grp.processor, grp.method, json.dumps(grp.adapter),
+                 json.dumps(grp.params), json.dumps(grp.edges), grp.desc),
+            )
+
+    def list_grps(self):
+        with open_db(self.db_path) as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute("SELECT * FROM trial_grps ORDER BY rowid").fetchall()
+        return [TrialGroup(
+            name=r['name'], parent=r['parent'], processor=r['processor'], method=r['method'],
+            adapter=json.loads(r['adapter']), params=json.loads(r['params']),
+            edges=json.loads(r['edges']), desc=r['desc'],
+        ) for r in rows]
+
+    def get_grp(self, name):
+        return next((g for g in self.list_grps() if g.name == name), None)
+
+    def remove_grp(self, name):
+        with open_db(self.db_path) as conn:
+            conn.execute("DELETE FROM trial_grps WHERE name = ?", (name,))
+
+    def set_grp_of(self, names, grp):
+        with open_db(self.db_path) as conn:
+            conn.executemany(
+                "UPDATE trials SET grp = ? WHERE name = ?", [(grp, n) for n in names])
 
     # ------------------------------------------------------------------
     # history

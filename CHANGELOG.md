@@ -40,6 +40,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `project.analysis.stacking(experimenter, collector).score(metric, blends)`
   scores blends of out-of-fold predictions fold by fold, against a `base` if
   given. `extra` adds predictions made outside the project (#180)
+- Trial groups: `project.set_trial_grp()` defines settings that a new Trial with
+  `grp=` takes as its own. Changing a group leaves its Trials as they are, and
+  existing Trials can join or leave with `add_to_trial_grp()` and
+  `remove_from_trial_grp()`. In `score()` a group's name stands for the average
+  of its Trials, such as one model over several seeds (#180)
 
 ### Changed
 
@@ -49,6 +54,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   version they were defined against (#172)
 - `exp()` refuses to continue a partly finished Trial whose finished folds are
   no longer reproducible (#172)
+- `trials` in `trials.db` has a new `grp` column. Projects written by earlier
+  versions cannot read or add Trials (#180)
 - `experiment_hist` in `trials.db` has a new `reproducible` column. Projects
   written by earlier versions cannot run Trials or read their status (#172)
 - `PipelineBuilder` keeps no definitions in memory. Each method queries and

@@ -18,11 +18,12 @@ class StackingAnalyzer:
         self.collector = found
 
     def score(self, metric, blends, base=None, extra=None, method=None):
-        blends = {name: self._weights(name, parts) for name, parts in blends.items()}
         if base is not None and base not in blends:
-            blends = {base: {base: 1.0}, **blends}
-
+            blends = {base: base, **blends}
         extra = self._extra(extra or {})
+        blends = {name: self._expand_grps(self._weights(name, parts), extra)
+                  for name, parts in blends.items()}
+
         used = dict.fromkeys(part for parts in blends.values() for part in parts)
         predictions, columns = {}, {}
         for name in used:
@@ -64,6 +65,23 @@ class StackingAnalyzer:
         if sum(parts.values()) <= 0:
             raise ValueError(f"blend '{name}': weights must add up to more than 0, got {parts}")
         return parts
+
+    def _expand_grps(self, parts, extra):
+        store = self.experimenter.trial_store
+        grps = set() if store is None else {g.name for g in store.list_grps()}
+        clash = grps & set(extra)
+        if clash:
+            raise ValueError(f"extra {sorted(clash)} has the name of a Trial group")
+        expanded = {}
+        for part, weight in parts.items():
+            members = [part]
+            if part in grps:
+                members = [t.name for t in store.list_trials(grp=part)]
+                if not members:
+                    raise ValueError(f"Trial group '{part}' has no Trials")
+            for name in members:
+                expanded[name] = expanded.get(name, 0) + weight / len(members)
+        return expanded
 
     def _collected(self, name, method):
         if not self.collector.has_node(name):

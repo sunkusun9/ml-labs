@@ -175,7 +175,7 @@ PipelineBuilder  — 가변. grps 계층, SQLite(pipeline.db), set_grp/set_node
 ### Trial (`_trial.py`)
 평가할 구성 하나. **Experiment 클래스는 없음** — Trial 리스트를 직접 넘긴다.
 
-- **`Trial`**: `name`, `processor`, `method`, `adapter`, `params`, `edges`, `desc`, `tag`, `pipeline_version`, `src_trial`
+- **`Trial`**: `name`, `processor`, `method`, `adapter`, `params`, `edges`, `desc`, `tag`, `pipeline_version`, `src_trial`, `grp`
   - `desc`: 순수 표시용 설명 문자열 — `PipelineBuilder`의 `desc`와 같은 역할(매칭/diff/저장 식별에 전혀 관여 안 함). 안 주면 `None`
   - **`pipeline_version`은 정의의 일부다** — 어느 Pipeline 버전에 대한 후보인지. `None`이면 미스탬프이고 `Project.set_trial`이 최신 published로 채운다. `TrialStore.has()`가 이걸 비교하고 `exp()`가 채택 버전과 대조한다("Trial/Predictor 버전 스탬프" 섹션)
   - `get_spec()`: 노드의 `Pipeline.get_node_spec()`과 **똑같은 `ProcessorSpec`** 반환 — `pipeline_version`은 안 들어간다. 실행 입력이 아니라 게이트라서 `desc`/`tag`와 같은 자리다
@@ -186,7 +186,12 @@ PipelineBuilder  — 가변. grps 계층, SQLite(pipeline.db), set_grp/set_node
   - **`chain(name, pipeline_version=None, **overrides)`** → `Trial`: 자신에서 파생된 새 Trial. `name`은 **필수**(같은 `TrialStore`에 들어가므로 `self.name` 재사용은 자기 자신의 행을 덮어씀). 지정 안 한 필드는 상속하되 `params`는 `self.params` 위에 partial merge, `edges`는 키별로 `_combine_edges`(그룹/노드 상속과 같은 `+`/`-` 관례)로 결합 — 완전 대체가 아님. override는 **존재 여부로 읽는다**(`adapter=None`은 명시적으로 지우는 것과 미지정 상속을 구분해야 해서 `**overrides`를 씀, 단순 키워드 기본값 `None`으로는 둘을 못 가른다). `pipeline_version`은 `None`(기본, unstamped — `Project.set_trial`이 최신 published로 채움) / `-1`(`self.pipeline_version` 상속) / 그 외 정수(그대로 사용). `src_trial=self.name` 자동 세팅
   - **자동 이름은 여기서 안 만든다** — `Trial`은 store 참조가 없는 순수 데이터라 "전역에서 유일한 다음 번호"를 스스로 답할 수 없다. 그건 `TrialStore.next_name`이 맡고, `Project.chain_trial`이 이름 채우기 + `chain()` + 등록을 한 호출로 묶는다
 
-- **`GridTrials(processor, edges, method, adapter, params, param_grid, tags)`** — `Project.make_trials`용 생성기. `combos() -> list[dict]`가 전부(각 dict는 `processor`/`edges`/`method`/`adapter`/`params`/`tag` — `Trial(name=..., **combo)`의 `name` 뺀 나머지)
+- **`TrialGroup`**: Trial을 만들 때 쓰는 틀 — `name`/`parent`/`processor`/`method`/`adapter`/`params`/`edges`/`desc`. 저장은 `TrialStore.trial_grps`, 저작은 `Project.set_trial_grp`(전체 교체)
+  - **`grp`를 준 새 Trial은 `Project.set_trials`에서 그룹 값을 물려받아 자기 값으로 저장한다** — Trial 쪽이 우선, `params`/`edges`는 키별(`_combine_edges`). 물려받는 건 그때 한 번이고(`Trial._inherits`), store에서 나온 Trial은 다시 안 물려받는다. 그래서 그룹은 언제든 바꿀 수 있고 기존 Trial은 그대로다. 아직 안 물려받은 Trial은 `chain()`/`trials.register()`가 거부
+  - 그 뒤 `grp`는 이름표일 뿐이다 — `has()` 비교에 안 들어가고, `add_to_trial_grp`/`remove_from_trial_grp`가 끝난 Trial도 값 그대로 넣고 뺀다. `grp` 없이 다시 등록하면 소속을 유지한다. `chain()`은 소속을 안 물려받는다(`grp=`로 지정)
+  - 그룹과 Trial은 이름을 공유하지 않는다 — `StackingAnalyzer.score`에서 그룹 이름이 직접 속한 Trial들의 평균을 뜻해서. Trial이나 자식 그룹이 남은 그룹은 `remove_trial_grp`가 거부
+
+- **`GridTrials(processor, edges, method, adapter, params, param_grid, tags, grp)`** — `Project.make_trials`용 생성기. `combos() -> list[dict]`가 전부(각 dict는 `processor`/`edges`/`method`/`adapter`/`params`/`tag` — `Trial(name=..., **combo)`의 `name` 뺀 나머지)
   - **이름을 전혀 안 만든다** — 예전 자유함수 `make_trials`가 `{name}_{idx}`를 combo 개수 기반 zero-pad로 파생시켰던 게 결함이었다(#132): 1개→2개면 원래 이름이 사라지고, 10개→11개면 자릿수가 늘어 **전부** 밀리고, grid 값이 하나 늘면 같은 idx가 다른 조합을 가리키게 됐다. `GridTrials`는 애초에 이름 개념이 없어서 이 결함이 구조적으로 불가능하다 — 이름은 순전히 `Project.make_trials` 쪽(`TrialStore.next_name`) 책임
   - `params`(전 combo 공통) + `param_grid`(`{param: [values]}`) 카테시안 곱, grid 키 정렬 기준 결정적 순서
   - `_validate_processor`/`_validate_adapter`/`_validate_params`로 생성자에서 spec 검증 (Pipeline과 동일 규칙)
@@ -320,7 +325,8 @@ Experimenter/Trainer 디렉토리를 바꾸는 작업은 한 번에 하나다. �
 ### TrialStore (`_trial_store.py`)
 ```sql
 trials(name PK, desc, processor, method, adapter, params, edges, tag,
-       pipeline_version, src_trial)
+       pipeline_version, src_trial, grp)
+trial_grps(name PK, parent, processor, method, adapter, params, edges, desc)
 experiment_hist(trial_name, experimenter, outer_idx, inner_idx,  -- PK
                 pipeline_version, data_version, status, recorded_at, info,
                 reproducible)
