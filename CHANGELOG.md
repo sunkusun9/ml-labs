@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-31
+
+The reasoning behind an experiment is kept in the project too: issues for
+hypotheses and conclusions, probes for quick experiments, and mlboard to read
+it all in a browser. Finished Trials stay as records when a version moves.
+
+Projects written by earlier versions cannot be used with this one. Create the
+project again; see **Changed** for what is affected.
+
 ### Added
 
 - `project.issues` keeps hypotheses and conclusions with the project, one
@@ -62,9 +71,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the same processor (#179)
 - mlboard shows a project in the browser and lets you write its issues. The
   probes, Trials, Experimenters, Trainers, Pipeline versions and datasets are
-  read-only.
-  Install it with
-  `pip install ml-labs[board]` and run `mlboard ./prj` (#187)
+  read-only. Install it with `pip install ml-labs[board]` and run
+  `mlboard ./prj` (#187)
 - Writing an issue takes a lock, so two processes cannot overwrite each other's
   notes (#187)
 
@@ -107,7 +115,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a change another process had just made. Opening now writes nothing (#170)
 - Database files stayed open after use, so on Windows removing or replacing an
   Experimenter or Trainer could fail with `PermissionError` (#170)
-
 - A group could be put under its own child, a group could be renamed to the
   name of a node, and a node could join a group whose edges name a removed
   node. All three now raise `ValueError` (#168)
