@@ -4,10 +4,8 @@ import math
 from mllabs._common import error_payload
 from mllabs._edge_dsl import referenced_nodes
 from mllabs._experimenter_store import ExperimenterStore
-from mllabs._pipeline import Pipeline
 from mllabs._predictor_store import PredictorStore
 from mllabs._serialize import serialize_value
-from mllabs._store import NodeStore
 from mllabs._trainer_store import TrainerStore
 from mllabs.analysis._folds import agg_folds
 from mllabs.collector import CollectHist, CollectorStore, MetricCollector
@@ -80,18 +78,6 @@ def _by_fold(rows, name):
     return found
 
 
-def _folds(splitters, *histories):
-    splits = (splitters or {}).get('split_indices')
-    if splits is not None:
-        return [(o, i) for o, (_, inner) in enumerate(splits) for i in range(len(inner))]
-    try:
-        inner = splitters['sp_v']
-        n_inner = 1 if inner is None else inner.get_n_splits()
-        return [(o, i) for o in range(splitters['sp'].get_n_splits()) for i in range(n_inner)]
-    except Exception:
-        return sorted({fold for found in histories for folds in found.values() for fold in folds})
-
-
 def _state(rows, total):
     if not rows:
         return 'not run'
@@ -100,17 +86,18 @@ def _state(rows, total):
     return 'done' if len(rows) == total else 'partial'
 
 
-def _nodes(project, experimenter, pipeline, history, folds):
-    store = NodeStore(project.exp_path(experimenter) / '__folds')
+def _nodes(e):
+    folds = e._folds
+    history = _by_fold(e.node_store.get_hist(), 'node_name')
     result = []
-    for name in pipeline.topo_order():
-        built = {fold for fold in folds if store.status(name, *fold) == 'built'}
+    for name in e.pipeline.topo_order():
+        built = {fold for fold in folds if e.node_store.status(name, *fold) == 'built'}
         errors = [{'outer_idx': o, 'inner_idx': i, **error_payload(row['info'])}
                   for (o, i), row in history.get(name, {}).items()
                   if row['status'] == 'error' and (o, i) not in built]
         state = ('error' if errors else 'not built' if not built
                  else 'built' if len(built) == len(folds) else 'partial')
-        result.append({'name': name, 'processor': pipeline.get_node(name).processor,
+        result.append({'name': name, 'processor': e.pipeline.get_node(name).processor,
                        'state': state, 'folds': len(built), 'errors': errors})
     return result
 
@@ -146,12 +133,9 @@ def _collected(project, experimenter):
 
 
 def _summary(project, name):
-    store = ExperimenterStore(project.exp_path(name))
-    splitters = store.load_splitters()
-    pipeline = store.load_pipeline() or Pipeline.empty()
+    e = project._experimenter_records(name)
+    folds = e._folds
     trial_rows = _by_fold(project.trials.get_hist(experimenter=name), 'trial_name')
-    node_rows = _by_fold(NodeStore(project.exp_path(name) / '__folds').get_hist(), 'node_name')
-    folds = _folds(splitters, trial_rows, node_rows)
     states = {t.name: _state(trial_rows.get(t.name), len(folds)) for t in project.trials.list_trials()}
     meta = _experimenter(project, name)
     return {
@@ -159,13 +143,12 @@ def _summary(project, name):
         'data_latest': project.datasets.latest(meta['data_name']),
         'pipeline_latest': project.list_pipeline_versions()[-1]['version'],
         'folds': len(folds), 'outer_folds': len({o for o, _ in folds}),
-        'splitters': {k: None if (splitters or {}).get(k) is None else ' '.join(repr(splitters[k]).split())
+        'splitters': {k: None if e.splitters[k] is None else ' '.join(repr(e.splitters[k]).split())
                       for k in ('sp', 'sp_v')},
-        'splitter_params': {k: as_text(v) for k, v in
-                            ((splitters or {}).get('splitter_params') or {}).items()},
+        'splitter_params': {k: as_text(v) for k, v in e.splitters['splitter_params'].items()},
         'trials': {state: sorted(n for n, s in states.items() if s == state)
                    for state in ('done', 'partial', 'error', 'not run')},
-        'nodes': _nodes(project, name, pipeline, node_rows, folds),
+        'nodes': _nodes(e),
     }
 
 
@@ -189,8 +172,7 @@ def trials(project, experimenter=None):
     rows, scores, reproducible, total = {}, {}, {}, 0
     if experimenter is not None:
         rows = _by_fold(project.trials.get_hist(experimenter=experimenter), 'trial_name')
-        splitters = ExperimenterStore(project.exp_path(experimenter)).load_splitters()
-        total = len(_folds(splitters, rows))
+        total = len(project._experimenter_records(experimenter)._folds)
         reproducible = project.trials.reproducible(experimenter)
         for metric, collector in _metrics(project, experimenter).items():
             folds = collector.get_metrics()

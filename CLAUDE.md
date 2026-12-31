@@ -233,7 +233,8 @@ PipelineBuilder  — 가변. grps 계층, SQLite(pipeline.db), set_grp/set_node
 - **레지스트리**: `experimenters`/`trainers` — `{name: 객체}`. 접근할 때마다 `list_*()`를 훑어 **아직 안 들고 있는 이름만** 연다(`datasets`를 주입해서 — 각자 저장된 이름+버전을 꺼냄). `list_experimenters()`/`list_trainers()`는 이름만 답하는 싼 질문이라 별개로 남는다
   - **`set_*`가 만든 객체가 곧 레지스트리가 돌려주는 객체다** — "안 들고 있는 것만 연다"의 요점이 이것. 한 디렉토리에 살아있는 인스턴스가 둘이면 각자 자기 Collectors와 노드 캐시를 들고 있어서, 노드 모델과 출력 캐시는 다른 쪽이 다시 만들어도 옛것이 남는다
   - 그래서 "다 훑었나" 플래그가 없다 — dict는 **내가 든 것** 하나만 뜻한다. 접근할 때 색인에서 빠진 이름은 버리고, 든 것이 옛것인지는 보지 않는다(다음 작업이 시작할 때 본다 — "작업 lock" 섹션)
-  - **조회 메소드는 든 것이 옛것이면 새로 열어서 답한다**(`_current_experimenter`/`_current_trainer`) — `status`/`pending_trials`/`mismatched_trials`/`stale_nodes`/`uncollected_trials`/`collect_errors`/`get_collector`/`analysis.metric`/`dry_run`. 새로 연 것은 보관하지 않고, 든 객체도 바꾸지 않는다
+  - **기록만 필요한 조회는 Experimenter/Trainer를 열지 않는다**(`_experimenter_records`/`_trainer_records`, "기록 조회" 섹션) — `status`/`pending_trials`/`mismatched_trials`/`stale_nodes`/`uncollected_trials`/`collect_errors`/`analysis.metric`. 매번 디스크에서 새로 읽으므로 든 것이 옛것인지도 상관없다
+  - 객체나 데이터가 필요한 조회(`get_collector`/`analysis.stacking`/`dry_run`)는 든 것이 옛것이면 새로 열어서 답한다(`_current_experimenter`/`_current_trainer`). 새로 연 것은 보관하지 않고, 든 객체도 바꾸지 않는다
 - **`set_experimenter(name, data, data_version=None, pipeline_version=None, exist='error', **kw)` / `set_trainer(...)`**: get-or-create. `exist`는 `set_collector`와 같은 세 모드 — `'error'`(기본, 이미 있으면 `ValueError`), `'skip'`(있으면 그대로 반환), `'replace'`(지우고 무조건 새로 만듦). **`'diff'` 모드는 없다** — `set_grp`/`set_node`의 `'diff'`는 필드 단위 in-place 갱신이라 값싸지만, 여기서 "재생성"은 split 재계산 + provenance 리셋이라(#128) 결과가 같은지 미리 알아보는 것 자체가 다시 만드는 것만큼 비싸다. `sp`/`sp_v`도 ref-spec이 아니라 산 객체라 `==` 비교를 신뢰할 수 없어서 필드 diff가 애초에 성립 안 함
   - `exist='error'`가 기본인 이유는 옛 `add_*`와 호출부 하위호환을 맞추기 위해서가 아니라, 실수로 덮어쓰는 사고를 막는 게 여전히 맞는 기본값이라서다 — `'skip'`/`'replace'`는 명시적 opt-in
   - `'skip'`은 이 프로젝트가 관리하는 이름일 때만 기존 것을 반환한다. 디렉토리는 있는데 색인엔 없는 경우(`stored_at`은 참, `managed`엔 없음)는 "돌려줄 기존 것"이 뭔지 답할 수 없어 그대로 `ValueError` — `'error'`/`'replace'`는 두 경우 다 처리(전자는 거부, 후자는 둘 다 지움)
@@ -262,8 +263,8 @@ PipelineBuilder  — 가변. grps 계층, SQLite(pipeline.db), set_grp/set_node
 - **`chain_trial(src_name, name=None, pipeline_version=None, **overrides)`**: 등록된 Trial 하나에서 파생시켜 바로 등록. `self.trials.get_by_name(src_name)`으로 원본을 찾고(없으면 `KeyError`), `name`이 없으면 `self.trials.next_name(src_name)`으로 채운 뒤 `Trial.chain(...)` → `self.set_trial(...)`로 넘긴다 — freeze gate와 버전 스탬핑이 여느 저작과 똑같이 적용됨. 이름 충돌을 막는 별도 로직은 없다: `next_name`이 이미 등록된 걸 피해가지 않고, `set_trial`의 freeze gate가 유일한 안전망(성공 이력 없는 이름끼리 겹치면 조용히 덮어써진다 — 손으로 지은 이름이 겹칠 때와 같은 리스크)
 - **`error_trials(experimenter=None)`**: Trial 실행 실패를 fold당 dict 하나로 — `trial_name`/`experimenter`/`outer_idx`/`inner_idx`/`pipeline_version`/`data_version` + 평탄화된 `type`/`message`/`traceback`. `Experimenter.error_nodes`의 Trial판이고 **여기 있는 이유는 이력의 주인이 여기라서**(노드 이력은 Experimenter, Trial 이력은 프로젝트). 깨끗하면 `[]`
 - **`status()`**: 프로젝트 현황을 순수 dict로 — `pipeline`(`latest`/`unpublished`), `datasets`(이름별 최신 버전), `experimenters`/`trainers`(이름별 평평한 dict라 `pd.DataFrame(...).T`로 바로 표가 됨). 각 행은 바인딩된 버전과 최신 버전, 노드·Trial·Predictor **개수만** 담는다 — 이름은 아래 목록 메소드들의 몫
-  - 조회만 한다: `unpublished`는 `draft()`와 최신 published를 `_same_definition`으로 비교. 단 fold 그리드가 필요해서 모든 Experimenter/Trainer를 연다
-  - Trial은 `done`/`error`/`partial`/`not_started`/`mismatched` 중 정확히 하나. `error + partial + not_started` = `pending_trials(name)`, `mismatched` = `mismatched_trials(name)` — 판정이 `_pending_folds`와 `_refusal` 하나씩이라 갈라질 수 없다
+  - 조회만 한다: `unpublished`는 `draft()`와 최신 published를 `_same_definition`으로 비교. Experimenter/Trainer를 열지 않는다("기록 조회" 섹션)
+  - Trial은 `done`/`error`/`partial`/`not_started`/`mismatched` 중 정확히 하나. `error + partial + not_started` = `pending_trials(name)`, `mismatched` = `mismatched_trials(name)` — 셋 다 `_trial_states()`를 센다
   - `trials_not_reproducible`은 `done` 중 재현 불가인 수, `trials_uncollected`는 `recollect()`가 채울 Trial 수(`_collect_gaps`, 재현 가능한 것만)
   - Trainer의 노드 수는 `train()`이 만들 노드 기준(`retired` Predictor는 제외)
 - **`pending_trials(experimenter=None)`**: 아직 돌려야 할 등록된 Trial 이름 목록
@@ -314,6 +315,14 @@ Trial이 아닌 빠른 실험의 코드·인자·결과를 프로젝트에 남�
 - 같은 프로세스에서 돌므로 이미 import된 모듈은 다시 로딩되지 않고, 그 모듈의 전역 설정도 공유된다
 - 저장할 수 없는 값 하나 때문에 나머지를 잃지 않는다 — 경고하고 그 값만 `not stored`
 - 참조는 `@probe:name` → `@probe:name/3`(쓸 때의 최신 번호)
+
+### 기록 조회 (`_records.py`)
+데이터 없이 디렉토리의 기록만으로 답하는 조회. `ExperimenterRecords(path, trial_store, datastore)`/`TrainerRecords(path)`는 데이터셋을 드는 자리가 없다(`datastore`는 Collector 레지스트리를 조립할 때만 넘긴다).
+
+- **판정은 `ExperimenterQueries`/`TrainerQueries` 한 곳에 있고 `Experimenter`/`Trainer`도 이걸 상속한다** — `_pending_folds`/`_refusal`/`_collect_gaps`/`stale_nodes`/`collect_errors`/`uncollected_trials`/`error_nodes`, Trainer는 `_nodes_for`/`_reach_of`/`stale_nodes`. 그래서 `pending_trials`와 `exp()`가 갈라질 수 없다. 상속하는 쪽이 내놓을 것은 `_fold_counts`(outer별 inner 수)와 store들뿐
+- `_trial_states()` → `{이름: 'done'|'error'|'partial'|'not_started'|'mismatched'}` — `status`/`pending_trials`/`mismatched_trials`가 이걸 센다. 이력을 한 번에 읽는다
+- fold 수는 저장된 `split_indices`로 센다. 없으면 splitter의 `get_n_splits()`, 데이터가 있어야 셀 수 있는 splitter면 `ValueError`(추측하지 않는다)
+- `collectors`는 처음 쓸 때 조립한다 — 프로젝트 밖 모듈의 metric 함수를 import하므로, 안 쓰는 조회까지 그 모듈을 요구하지 않게
 
 ### 작업 lock (`_lock.py`)
 Experimenter/Trainer 디렉토리를 바꾸는 작업은 한 번에 하나다. 조회는 lock을 안 잡고, 여는 것(`load_*`)은 디스크에 아무것도 안 쓴다.
@@ -697,7 +706,7 @@ Collector가 요약하지 않는 이유: 저장된 fold만 보여서 빠진 fold
 Stacking/ProcessCollector의 합치기는 요약이 아니라 메타 모델 입력 조립/앙상블이라 Collector에 있다.
 
 - **`Project.analysis`** (`ProjectAnalysis`, `_entry.py`): 이름을 객체로 바꾸는 얇은 입구. `metric(experimenter, collector)`가 부를 때마다 새 `MetricAnalyzer`를 만든다
-- **`MetricAnalyzer(experimenter, collector)`** (`_metric.py`): Experimenter 객체 + Collector 이름을 받는다 → Project 없이 연 Experimenter에서도 쓴다. `MetricCollector`가 아니면 `TypeError`, 미등록이면 `KeyError`
+- **`MetricAnalyzer(experimenter, collector)`** (`_metric.py`): Experimenter 또는 `ExperimenterRecords` + Collector 이름을 받는다(입구는 후자를 넘긴다) → Project 없이 연 Experimenter에서도 쓴다. `MetricCollector`가 아니면 `TypeError`, 미등록이면 `KeyError`
   - `folds(trials=None)` / `summary(trials=None, inner='mean', outer='mean')` — `trials`는 이름 하나 또는 리스트(정규식 아님)
   - **`compare(base, trials=None, split='test', ascending=False)`**: 기준 Trial과 outer fold별 비교(inner는 먼저 평균) — 점수 + `compare_folds`의 세 컬럼 + `missing_folds`. 빠진 fold가 있는 Trial은 차이를 비우고 맨 아래, 기준에 빠진 fold가 있으면 `ValueError`
   - `leaderboard(params=True)`: 나온 Trial 중 **같은 processor끼리** 값이 다른 params를 `param:{이름}` 컬럼으로 붙인다(`compare_specs`). 다른 processor의 Trial은 자기가 지정한 값만 보인다
@@ -1119,7 +1128,7 @@ Trial은 기록이다 — 버전이 바뀌어도 지우거나 다시 돌리지 �
 - `app.py`: FastAPI. `open_project`가 `project.db`를 확인한 뒤 `Project`를 연다(`Project(path)`는 없는 경로를 만들어 버리므로). Experimenter를 열면 데이터셋을 읽으므로 어느 화면도 열지 않는다
   - 핸들러는 전부 `async def` — `Project`를 한 스레드에서만 쓰기 위해서다
   - `127.0.0.1`에서만 듣고, 다른 Host와 다른 Origin의 쓰기를 거부한다. 본문의 HTML은 실행하지 않고, 래스터 이미지가 아닌 첨부는 내려받게만 한다
-- `records.py`: Trial·Experimenter·파이프라인·데이터셋·Trainer 조회. 각 store만 읽는다(`project.experimenters`/`status()`/`analysis`는 Experimenter를 열므로 쓰지 않는다). fold 수는 저장된 `split_indices`로 센다. 없으면 splitter의 `get_n_splits()`, 그것도 안 되면 이력에 나온 fold 수로 대신한다
+- `records.py`: Trial·Experimenter·파이프라인·데이터셋·Trainer 조회. 각 store와 `ExperimenterRecords`만 읽는다(`project.experimenters`는 데이터를 읽으므로 쓰지 않는다). Collector를 조립하지도 않는다 — metric 함수의 모듈이 서버에 없어도 화면은 나와야 한다
 - `frontend/`: React + Vite + Mantine(JSX, 해시 라우팅), 화면 언어는 영어. `npm run build`가 `mllabd/static/`에 쓴다 — git에는 없고 패키지에는 들어가므로, 소스로 쓸 땐 한 번 빌드해야 한다
 - 테스트는 `tests/test_mllabd.py`(API). 화면은 CI에서 빌드만 확인한다
 

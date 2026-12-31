@@ -7,7 +7,7 @@ from contextlib import suppress
 import numpy as np
 import pandas as pd
 import pytest
-from sklearn.model_selection import ShuffleSplit
+from sklearn.model_selection import KFold, LeaveOneOut, ShuffleSplit
 
 import mock
 from mllabs import ListTrials, LockedError, Predictor, Project, Trial
@@ -133,6 +133,65 @@ def test_what_stays_possible_during_a_run(project, hook):
     status, pending = calls[0]
     assert status['experimenters']['cv']['trials_not_started'] == 2
     assert pending == ['dt', 'new']
+
+
+@pytest.fixture
+def worked(project):
+    project.set_collector('cv', 'acc', 'mllabs.collector.MetricCollector', CONNECTOR,
+                          params={'output_var': None, 'metric_func': {
+                              '__callable__': 'sklearn.metrics.accuracy_score'}})
+    project.set_trials([Trial('bad', TREE, EDGES, params={'max_depth': -1}),
+                        Trial('half', TREE, EDGES), Trial('new', TREE, EDGES)])
+    project.build('cv', os_log=False)
+    project.exp('cv', ['dt', 'bad', 'half'], os_log=False)
+    project.trials.remove_hist('half', 'cv', 1)
+    project.experimenters['cv'].collectors.hist.remove_hist('acc', 'dt', 0)
+    project.train('final', [Predictor('dt', TREE, EDGES)], os_log=False)
+    return project
+
+
+def test_queries_never_load_data(worked, monkeypatch):
+    def no_data(*args, **kwargs):
+        raise AssertionError('loaded a dataset')
+    other = Project(worked.path)
+    monkeypatch.setattr(other.datasets, 'get', no_data)
+    cv = other.status()['experimenters']['cv']
+    assert {k: v for k, v in cv.items() if k.startswith('trials_') and v} == {
+        'trials_done': 1, 'trials_error': 1, 'trials_partial': 1, 'trials_not_started': 1,
+        'trials_uncollected': 1}
+    assert cv['nodes_built'] == 1 and other.status()['trainers']['final']['nodes_built'] == 1
+    assert other.pending_trials('cv') == ['bad', 'half', 'new']
+    assert other.mismatched_trials('cv') == []
+    assert other.uncollected_trials() == {'cv': {'acc': ['dt']}}
+    assert other.collect_errors() == []
+    assert set(other.analysis.metric('cv', 'acc').leaderboard().index) >= {'dt', 'half'}
+    _edit(other)
+    assert other.stale_nodes() == {'experimenters': {'cv': ['std']}, 'trainers': {'final': ['std']}}
+
+
+def test_records_agree_with_the_open_experimenter(worked):
+    e, records = worked.experimenters['cv'], worked._experimenter_records('cv')
+    assert records._folds == e._folds == [(0, 0), (1, 0)]
+    assert records._trial_states() == e._trial_states()
+    for trial in worked.trials.list_trials():
+        assert records._pending_folds(trial.name) == e._pending_folds(trial.name)
+        assert records._collect_gaps(trial, ['acc']) == e._collect_gaps(trial, ['acc'])
+    assert {j.name for j in e._make_jobs(worked.pending_trials('cv'))} == {'bad', 'half', 'new'}
+
+
+@pytest.mark.parametrize('sp, sp_v, folds', [
+    (KFold(3), None, 3), (KFold(3), ShuffleSplit(2, random_state=0), 6), (LeaveOneOut(), None, None)])
+def test_folds_of_an_experimenter_written_without_indices(project, sp, sp_v, folds):
+    e = project.set_experimenter('old', 'train', sp=sp, sp_v=sp_v)
+    splitters = e._store.load_splitters()
+    del splitters['split_indices']
+    e._store.save_splitters('old', splitters)
+    records = project._experimenter_records('old')
+    if folds is None:
+        with pytest.raises(ValueError, match='earlier version'):
+            records._folds
+    else:
+        assert len(records._folds) == folds and records._folds == e._folds
 
 
 def test_a_proxy_refused_by_the_lock_leaves_the_log_alone(project, hook):

@@ -17,6 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `mlboard` is now `mllabd`, and the `board` extra is `server`: install with
   `pip install ml-labs[server]` and run `mllabd ./prj`. The old names are gone
   (#167)
+- `project.status()`, `pending_trials`, `mismatched_trials`, `collect_errors`,
+  `uncollected_trials`, `stale_nodes` and `analysis.metric()` read the
+  project's records only. They no longer load a dataset (#167)
 
 ### Fixed
 

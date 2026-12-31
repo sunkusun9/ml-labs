@@ -134,7 +134,7 @@ class MetricAnalyzer:
         return versions
 
     def _n_folds(self):
-        return sum(len(f.train_data_flows) for f in self.experimenter.outer_folds)
+        return len(self.experimenter._folds)
 
     def _missing_folds(self, folds):
         scored = folds.T.groupby(level=['outer', 'inner']).count() > 0
