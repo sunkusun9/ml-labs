@@ -2,9 +2,15 @@ body { word-break: keep-all; overflow-wrap: anywhere; }
 
 .page { max-width: 1100px; margin: 0 auto; }
 .number { font-variant-numeric: tabular-nums; font-family: var(--mantine-font-family-monospace); font-size: 0.8125rem; }
-.nowrap { white-space: nowrap; }
+.graph { border: 1px solid var(--mantine-color-default-border); border-radius: 4px; }
+.graph .react-flow__node { padding: 3px 8px; cursor: pointer; }
+.graph .react-flow__node.selected { border-color: var(--mantine-primary-color-filled); box-shadow: 0 0 0 1px var(--mantine-primary-color-filled); }
+.graph-name { font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.graph-kind { font-size: 11px; opacity: 0.7; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fields td:first-child { padding-left: 0; }
+.page th, .nowrap { white-space: nowrap; }
 .wrap { white-space: pre-wrap; }
-.scroll { max-height: 480px; overflow: auto; }
+.scroll { max-height: 480px; overflow: auto; overflow-wrap: normal; }
 
 .markdown { line-height: 1.75; }
 .markdown > :first-child { margin-top: 0; }

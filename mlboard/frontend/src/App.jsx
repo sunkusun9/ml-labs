@@ -4,9 +4,18 @@ import { useDisclosure } from '@mantine/hooks'
 import { useApi } from './api.js'
 import { Problem } from './common.jsx'
 import { IssueList, IssueNew, IssuePage } from './Issues.jsx'
+import { DatasetList, DatasetPage } from './Datasets.jsx'
+import { ExperimenterList, ExperimenterPage } from './Experimenters.jsx'
+import { PipelinePage } from './Pipeline.jsx'
 import { ProbeList, ProbePage } from './Probes.jsx'
+import { TrainerList, TrainerPage } from './Trainers.jsx'
+import { TrialList, TrialPage } from './Trials.jsx'
 
-const SECTIONS = [['issues', 'Issues'], ['probes', 'Probes']]
+const SECTIONS = [
+  ['issues', 'Issues'], ['probes', 'Probes'], ['trials', 'Trials'],
+  ['experimenters', 'Experimenters'], ['trainers', 'Trainers'],
+  ['pipeline', 'Pipeline'], ['datasets', 'Datasets'],
+]
 
 function readRoute() {
   const [path, query] = (window.location.hash.slice(1) || '/issues').split('?')
@@ -36,6 +45,15 @@ function Page({ parts: [section, first, second], query }) {
   if (section === 'issues') return <IssueList refTo={query.get('ref') ?? ''} />
   if (section === 'probes' && second) return <ProbePage name={first} number={second} />
   if (section === 'probes') return <ProbeList name={first} />
+  if (section === 'trials' && first) return <TrialPage name={first} />
+  if (section === 'trials') return <TrialList experimenter={query.get('exp') ?? ''} />
+  if (section === 'experimenters' && first) return <ExperimenterPage name={first} />
+  if (section === 'experimenters') return <ExperimenterList />
+  if (section === 'pipeline') return <PipelinePage version={first} node={second} />
+  if (section === 'datasets' && first) return <DatasetPage name={first} version={second} />
+  if (section === 'datasets') return <DatasetList />
+  if (section === 'trainers' && first) return <TrainerPage name={first} />
+  if (section === 'trainers') return <TrainerList />
   return <Problem>No such page</Problem>
 }
 

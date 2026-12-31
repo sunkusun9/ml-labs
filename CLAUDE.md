@@ -1115,9 +1115,10 @@ Trial은 기록이다 — 버전이 바뀌어도 지우거나 다시 돌리지 �
 ## mlboard (프로젝트를 브라우저로 보는 앱)
 `mlboard ./prj`(`python -m mlboard`). 이슈만 쓸 수 있고 나머지는 읽기만 한다. `mllabs`는 이 패키지를 모른다.
 
-- `app.py`: FastAPI. `open_project`가 `project.db`를 확인한 뒤 `Project`를 연다(`Project(path)`는 없는 경로를 만들어 버리므로). Experimenter를 열면 데이터셋을 읽으므로 이슈·Probe 화면은 열지 않는다
+- `app.py`: FastAPI. `open_project`가 `project.db`를 확인한 뒤 `Project`를 연다(`Project(path)`는 없는 경로를 만들어 버리므로). Experimenter를 열면 데이터셋을 읽으므로 어느 화면도 열지 않는다
   - 핸들러는 전부 `async def` — `Project`를 한 스레드에서만 쓰기 위해서다
   - `127.0.0.1`에서만 듣고, 다른 Host와 다른 Origin의 쓰기를 거부한다. 본문의 HTML은 실행하지 않고, 래스터 이미지가 아닌 첨부는 내려받게만 한다
+- `records.py`: Trial·Experimenter·파이프라인·데이터셋·Trainer 조회. 각 store만 읽는다(`project.experimenters`/`status()`/`analysis`는 Experimenter를 열므로 쓰지 않는다). fold 수는 저장된 splitter의 `get_n_splits()`로 세고, 데이터가 있어야 셀 수 있는 splitter면 이력에 나온 fold 수로 대신한다
 - `frontend/`: React + Vite + Mantine(JSX, 해시 라우팅), 화면 언어는 영어. `npm run build`가 `mlboard/static/`에 쓴다 — git에는 없고 패키지에는 들어가므로, 소스로 쓸 땐 한 번 빌드해야 한다
 - 테스트는 `tests/test_mlboard.py`(API). 화면은 CI에서 빌드만 확인한다
 

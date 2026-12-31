@@ -1,6 +1,6 @@
 import { Anchor, Code, Group, Image, Paper, Stack, Table, Text, Title } from '@mantine/core'
 import { useApi } from './api.js'
-import { Loaded, Mentions, PageTitle, Problem, Status, When } from './common.jsx'
+import { Loaded, Mentions, PageTitle, Problem, seconds, Status, When } from './common.jsx'
 
 const pathOf = (p) => `${encodeURIComponent(p.name)}/${p.number}`
 
@@ -10,10 +10,6 @@ function Pairs({ of }) {
       <Text span inherit c="dimmed">{key}</Text> {text}
     </Text>
   ))
-}
-
-function seconds(elapsed) {
-  return elapsed == null ? '' : `${elapsed < 10 ? elapsed.toFixed(2) : Math.round(elapsed)} s`
 }
 
 export function ProbeList({ name }) {

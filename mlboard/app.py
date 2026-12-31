@@ -1,5 +1,5 @@
-import json
 import mimetypes
+import sqlite3
 import tempfile
 from pathlib import Path
 from urllib.parse import quote, urlsplit
@@ -12,6 +12,9 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from mllabs import Project
 from mllabs._refs import format_ref, replace_links
+
+from . import records
+from .records import as_text
 
 STATIC = Path(__file__).parent / 'static'
 HOSTS = ['127.0.0.1', 'localhost']
@@ -35,10 +38,6 @@ def _send(path):
     return FileResponse(path, filename=path.name, media_type='application/octet-stream')
 
 
-def _as_text(value):
-    return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=repr)
-
-
 def _issue(issue):
     files = issue.files
 
@@ -51,14 +50,14 @@ def _issue(issue):
 
 def _probe_summary(summary):
     return {**summary,
-            'params': {k: _as_text(v) for k, v in summary['params'].items()},
-            'values': {k: _as_text(v) for k, v in summary['values'].items()}}
+            'params': {k: as_text(v) for k, v in summary['params'].items()},
+            'values': {k: as_text(v) for k, v in summary['values'].items()}}
 
 
 def _probe_value(probe, key, stored):
     shown = {'key': key, 'kind': stored['kind']}
     if stored['kind'] == 'plain':
-        return {**shown, 'text': _as_text(stored['value'])}
+        return {**shown, 'text': as_text(stored['value'])}
     if 'file' not in stored:
         return {**shown, 'error': stored['error']}
     shown['file'] = stored['file']
@@ -117,6 +116,12 @@ def create_app(project):
     async def busy(request, e):
         return JSONResponse({'detail': str(e)}, 409)
 
+    @app.exception_handler(IndexError)
+    @app.exception_handler(sqlite3.OperationalError)
+    async def unreadable(request, e):
+        return JSONResponse({'detail': f"Cannot read the project's records: {e}. It may have been "
+                                       f"written by another version of mllabs."}, 500)
+
     @app.get('/api/project')
     async def about():
         path = project.path.resolve()
@@ -172,6 +177,42 @@ def create_app(project):
         if file not in {v.get('file') for v in p._meta['values'].values()}:
             raise KeyError(f"No file {file!r} in {name}/{number}")
         return _send(p.path / 'files' / file)
+
+    @app.get('/api/trials')
+    async def trials(experimenter: str = None):
+        return records.trials(project, experimenter or None)
+
+    @app.get('/api/trials/{name:path}')
+    async def trial(name: str):
+        return records.trial(project, name)
+
+    @app.get('/api/experimenters')
+    async def experimenters():
+        return records.experimenters(project)
+
+    @app.get('/api/experimenters/{name}')
+    async def experimenter(name: str):
+        return records.experimenter(project, name)
+
+    @app.get('/api/pipeline')
+    async def pipeline_versions():
+        return records.pipeline_versions(project)
+
+    @app.get('/api/pipeline/{version}')
+    async def pipeline(version: int):
+        return records.pipeline(project, version)
+
+    @app.get('/api/datasets')
+    async def datasets():
+        return records.datasets(project)
+
+    @app.get('/api/datasets/{name}')
+    async def dataset(name: str, version: int = None):
+        return records.dataset(project, name, version)
+
+    @app.get('/api/trainers')
+    async def trainers():
+        return records.trainers(project)
 
     if STATIC.is_dir():
         app.mount('/', StaticFiles(directory=STATIC, html=True), name='static')

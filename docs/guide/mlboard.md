@@ -13,8 +13,15 @@ Then open `http://127.0.0.1:8765`. The folder defaults to `./prj`, and `--port` 
 |---|---|---|
 | Issues | the list, each issue with its files, and the issues that mention it | new issues, notes, conclusions, reopening, attached files |
 | Probes | every record with its code, arguments, results and error | nothing |
+| Trials | the Trials of one Experimenter with their scores and status; each Trial with its definition, folds, errors and the Trainers it was promoted to | nothing |
+| Experimenters | the splits, data and pipeline version of each, how far its nodes and Trials are, and its Collectors with what they failed to collect | nothing |
+| Pipeline | each published version as a graph, and the definition of a node | nothing |
+| Datasets | versions, columns, and the Experimenters and Trainers that use them | nothing |
+| Trainers | the Predictors of each Trainer, their status and the Trial they came from | nothing |
 
-- References such as `@issue:3` and `@probe:te_check/1` are links. A reference to something without a screen of its own, such as `@trial:b16`, lists the issues that mention it.
+- References such as `@issue:3`, `@trial:b16` and `@node:std/v3` are links to the screen that shows them. Those screens list the issues that mention them.
+- The Trial list shows the mean test score of each `MetricCollector`. A Trial with fewer scored folds than the Experimenter has is sorted below the others. Click a column to sort by it; mlboard cannot know whether a lower score is better.
+- The screens read the project's records only. No dataset or model is loaded.
 - A reference you write is checked as in `project.issues`: a name the project does not have is refused, and the text stays in the box.
 - Paste an image into the text box to attach it.
 - Tables show their first 100 rows. Opening a record reads its stored results with pickle, so open only projects you trust.
