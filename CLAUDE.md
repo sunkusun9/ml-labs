@@ -1129,8 +1129,8 @@ Trial은 기록이다 — 버전이 바뀌어도 지우거나 다시 돌리지 �
   - 핸들러는 전부 `async def` — `Project`를 한 스레드에서만 쓰기 위해서다
   - `127.0.0.1`에서만 듣고, 다른 Host와 다른 Origin의 쓰기를 거부한다. 본문의 HTML은 실행하지 않고, 래스터 이미지가 아닌 첨부는 내려받게만 한다
 - `records.py`: Trial·Experimenter·파이프라인·데이터셋·Trainer 조회. 각 store와 `ExperimenterRecords`만 읽는다(`project.experimenters`는 데이터를 읽으므로 쓰지 않는다). `leaderboard`(와 `project.status()`)만 Collector를 조립하고 나머지는 안 한다 — metric 함수의 모듈이 서버에 없어도 화면은 나와야 한다. `show()`는 참조 하나를 조회로 바꾼다(`Project.resolve`는 Experimenter를 열어서 안 쓴다)
-- `__main__.py`: 떠 있는 동안 `{prj}/__server.json`(주소·토큰·pid, 0600)을 둔다. 토큰이 틀리면 401 — 남은 파일이 다른 프로젝트의 서버를 가리켜도 그 답을 쓰지 않게. 읽기는 토큰 없이도 된다(브라우저)
-- **`mllabs_client.py`**(명령 `mllabs`): 서버에 묻는 터미널 명령. 표준 라이브러리만 쓰고 `mllabs`를 import하지 않으며(시작이 느려지므로 패키지 밖의 모듈), 프로젝트를 직접 열지 않는다. `--json`은 서버의 답 그대로, 실패는 stderr와 종료 코드 1
+- `__main__.py`: 떠 있는 동안 `{prj}/__server.json`(주소·토큰·pid, 0600)을 둔다. 토큰이 틀리면 401 — 남은 파일이 다른 프로젝트의 서버를 가리켜도 그 답을 쓰지 않게. 읽기는 토큰 없이도 된다(브라우저). 쓰기는 맞는 토큰(명령)이나 같은 Origin(브라우저)이 있어야 한다
+- **`mllabs_client.py`**(명령 `mllabs`): 서버에 묻고 이슈를 쓰는 터미널 명령. 조회는 모든 종류가 `ls`/`show`를 쓰고, `issue` 아래에는 이슈에만 있는 동작만 둔다. 표준 라이브러리만 쓰고 `mllabs`를 import하지 않으며(시작이 느려지므로 패키지 밖의 모듈), 프로젝트를 직접 열지 않는다. `--json`은 서버의 답 그대로, 실패는 stderr와 종료 코드 1
 - `frontend/`: React + Vite + Mantine(JSX, 해시 라우팅), 화면 언어는 영어. `npm run build`가 `mllabd/static/`에 쓴다 — git에는 없고 패키지에는 들어가므로, 소스로 쓸 땐 한 번 빌드해야 한다
 - 테스트는 `tests/test_mllabd.py`(API와 `mllabs` 명령). 화면은 CI에서 빌드만 확인한다
 

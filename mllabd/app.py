@@ -87,7 +87,8 @@ def _probe(project, name, number=None):
 def _show(project, ref):
     kind, target = parse_ref(ref if ref.startswith('@') else '@' + ref)
     if kind == 'issue' and target.isdigit():
-        found = _issue(project.issues.get(int(target)))
+        issue = project.issues.get(int(target))
+        found = {**_issue(issue), 'folder': str((issue.path / 'files').resolve()) if issue.files else None}
         found.pop('html')
     elif kind == 'probe':
         name, _, number = target.partition('/')
@@ -120,10 +121,10 @@ def create_app(project, token=None):
     @app.middleware('http')
     async def guard(request: Request, call_next):
         given = request.headers.get('authorization')
-        if given is not None and not secrets.compare_digest(
-                given.encode(), f'Bearer {token}'.encode()):
+        if given is not None and (token is None or not secrets.compare_digest(
+                given.encode(), f'Bearer {token}'.encode())):
             return JSONResponse({'detail': 'Refused: the token is not for this server'}, 401)
-        if request.method not in ('GET', 'HEAD'):
+        if given is None and request.method not in ('GET', 'HEAD'):
             origin = request.headers.get('origin')
             if origin is None or urlsplit(origin).netloc != request.headers.get('host'):
                 return JSONResponse({'detail': 'Refused: the request came from another site'}, 403)
@@ -187,6 +188,10 @@ def create_app(project, token=None):
     @app.get('/api/issues')
     async def issues(status: str = None, ref: str = None):
         return project.issues.list(status=status or None, ref=ref or None)[::-1]
+
+    @app.get('/api/issues/check')
+    async def check():
+        return project.issues.check()
 
     @app.get('/api/issues/{id}')
     async def issue(id: int):

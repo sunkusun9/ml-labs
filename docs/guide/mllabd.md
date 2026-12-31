@@ -42,6 +42,20 @@ mllabs leaderboard cv auc --params     # Trials ranked by a metric, with the par
 mllabs errors --traceback              # failed nodes, Trials, Predictors and collections
 ```
 
+It also writes issues:
+
+```
+mllabs issue add "Shallow trees are enough" --file plot.png <<'EOF'
+Compare with @trial:b16. ![scores](plot.png)
+EOF
+mllabs issue note 3 -m "Public score 0.8385"
+mllabs issue close 3 supported -m "Better on all five folds"    # or rejected, inconclusive
+mllabs issue reopen 3 -m "The data changed"
+mllabs issue check                     # references and files that are gone
+```
+
+The text comes from `-m` or from standard input. `add` prints the new issue as `@issue:3`, and `show issue:3` says which folder holds its files.
+
 - `--json` prints the full answer as JSON. A problem is written to stderr, and the exit code is not zero.
 - The project is `./prj`. Use `--project` or the `MLLABS_PROJECT` variable for another folder.
 - The command never opens the project itself. Without a server it says how to start one.

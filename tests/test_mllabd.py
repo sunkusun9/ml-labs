@@ -1,3 +1,4 @@
+import io
 import json
 import os
 import sqlite3
@@ -266,6 +267,14 @@ class TestAccess:
         assert client.post('/api/issues', data={'title': 't'}).status_code == 403
         assert len(project.issues) == 0
 
+    def test_a_token_allows_writing(self, project):
+        for token, given, code in [('t', 'Bearer t', 200), ('t', 'Bearer x', 401),
+                                   (None, 'Bearer None', 401)]:
+            client = TestClient(create_app(project, token), base_url=URL,
+                                headers={'authorization': given})
+            assert client.post('/api/issues', data={'title': 't'}).status_code == code
+        assert len(project.issues) == 1
+
     def test_other_host_names_are_refused(self, project):
         client = TestClient(create_app(project), base_url='http://evil.example')
         assert client.get('/api/issues').status_code == 400
@@ -424,6 +433,63 @@ class TestClientCommand:
         with pytest.raises(SystemExit, match='No mllabs project'):
             client_main(['status', '--project', str(tmp_path / 'no')])
         assert not (tmp_path / 'no').exists()
+
+    @pytest.fixture
+    def write(self, project, serve, capsys, monkeypatch):
+        with announced(project.path, serve(Project(project.path)), 'secret'):
+            def write(*args, stdin=''):
+                monkeypatch.setattr(sys, 'stdin', io.TextIOWrapper(io.BytesIO(stdin.encode())))
+                client_main(['issue', *args, '--project', str(project.path)])
+                return capsys.readouterr().out
+            yield write
+
+    def test_an_issue_from_start_to_end(self, project, write, tmp_path, capsys):
+        image, table = tmp_path / '그림.png', tmp_path / 'a.csv'
+        image.write_bytes(PNG + b'\r\n--x\r\n')
+        table.write_text('a,b\n')
+        assert write('add', '첫 이슈', '--file', str(image), '--file', str(table),
+                     stdin='@trial:b16\n\n![p](그림.png)\n') == '@issue:1\n'
+        issue = project.issues.get(1)
+        assert (issue.title, issue.files) == ('첫 이슈', ['a.csv', '그림.png'])
+        assert issue.text.startswith('@trial:b16\n\n![p](files/그림.png)')
+        assert project.issues.file(1, '그림.png').read_bytes() == PNG + b'\r\n--x\r\n'
+        write('close', '1', 'supported', '-m', 'it holds', stdin='not read')
+        write('note', '1', '-m', 'after closing')
+        issue = project.issues.get(1)
+        assert issue.status == 'supported' and 'after closing' in issue.text
+        assert 'not read' not in issue.text
+        assert json.loads(write('reopen', '1', '-m', 'new data', '--json')) == {'id': 1}
+        assert project.issues.get(1).status == 'open'
+        client_main(['show', 'issue:1', '--project', str(project.path)])
+        assert f"folder: {(project.path / 'issues/1/files').resolve()}" in capsys.readouterr().out
+
+    def test_a_refused_issue_writes_nothing(self, project, write, tmp_path):
+        project.issues.add('t', 'x')
+        before = project.issues.get(1).text
+        for args, why in [(('add', 't', '-m', '@trial:no'), '@trial:no'), (('add', ' '), 'title'),
+                          (('add', 't', '--file', str(tmp_path / 'no')), 'Cannot attach'),
+                          (('note', '1'), 'nothing to write'), (('note', '9', '-m', 'x'), 'No issue 9'),
+                          (('close', '1', 'supported'), 'conclusion'),
+                          (('reopen', '1', '-m', 'x'), 'already open')]:
+            with pytest.raises(SystemExit, match=why):
+                write(*args)
+        with pytest.raises(SystemExit):
+            write('close', '1', 'done', '-m', 'x')
+        assert len(project.issues) == 1 and project.issues.get(1).text == before
+
+    def test_check(self, project, write):
+        project.issues.add('t', '@trial:b16')
+        assert write('check') == 'No problems\n'
+        project.remove_trial('b16')
+        assert '@issue:1  @trial:b16: ' in write('check')
+
+    def test_references_to_a_collector_and_a_predictor_load_no_data(self, path, worked, run):
+        id = worked.issues.add('refs', '@collector:cv/acc @predictor:full/good')
+        run('issue', 'note', str(id), '-m', '@collector:cv/acc @predictor:full/good')
+        assert 'collector' not in run('issue', 'check')
+        for ref in ('@collector:cv/no', '@predictor:full/no'):
+            with pytest.raises(SystemExit, match=ref):
+                run('issue', 'note', str(id), '-m', ref)
 
     def test_a_missing_module_is_named(self, project, serve):
         project.datasets.set('train', pd.DataFrame({'f1': range(8), 't': [0, 1] * 4}))

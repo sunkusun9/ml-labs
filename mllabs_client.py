@@ -1,6 +1,7 @@
 import argparse
 import json
 import os
+import secrets
 import signal
 import sys
 import unicodedata
@@ -18,6 +19,21 @@ LISTS = {
 
 class ClientError(Exception):
     pass
+
+
+def _multipart(fields, files):
+    boundary = secrets.token_hex(16)
+    parts = [(f'name="{name}"', value.encode()) for name, value in fields.items()]
+    for path in map(Path, files):
+        try:
+            content = path.read_bytes()
+        except OSError as e:
+            raise ClientError(f'Cannot attach {path}: {e.strerror}') from None
+        name = path.name.replace('"', '%22').replace('\r', '%0D').replace('\n', '%0A')
+        parts.append((f'name="files"; filename="{name}"', content))
+    body = b''.join(b'--%b\r\nContent-Disposition: form-data; %b\r\n\r\n%b\r\n'
+                    % (boundary.encode(), head.encode(), content) for head, content in parts)
+    return body + f'--{boundary}--\r\n'.encode(), f'multipart/form-data; boundary={boundary}'
 
 
 class Server:
@@ -40,8 +56,15 @@ class Server:
 
     def get(self, path, **params):
         query = parse.urlencode({k: v for k, v in params.items() if v is not None}, doseq=True)
-        asked = request.Request(f'{self.url}{path}' + (f'?{query}' if query else ''),
-                                headers={'Authorization': f'Bearer {self.token}'})
+        return self._ask(request.Request(f'{self.url}{path}' + (f'?{query}' if query else '')))
+
+    def post(self, path, fields, files):
+        body, kind = _multipart(fields, files)
+        return self._ask(request.Request(f'{self.url}{path}', data=body, method='POST',
+                                         headers={'Content-Type': kind}))
+
+    def _ask(self, asked):
+        asked.add_header('Authorization', f'Bearer {self.token}')
         try:
             with self._opener.open(asked, timeout=TIMEOUT) as answer:
                 return json.load(answer)
@@ -185,7 +208,7 @@ def _print_shown(found):
     if found['ref'].startswith('@issue:'):
         print(f"#{found['id']} {found['title']}\n{found['status']}, created {found['created']}\n")
         print(found['text'].strip())
-        found = {k: found[k] for k in ('files', 'mentioned_by')}
+        found = {k: found[k] for k in ('files', 'folder', 'mentioned_by')}
         if any(found.values()):
             print()
     _record(found)
@@ -236,6 +259,33 @@ def _ls(server, args):
     return found
 
 
+def _text(args):
+    if args.message is not None:
+        return args.message
+    if sys.stdin is None or sys.stdin.isatty():
+        return ''
+    try:
+        return sys.stdin.buffer.read().decode('utf-8')
+    except UnicodeDecodeError:
+        raise ClientError('The text on standard input is not UTF-8') from None
+
+
+def _write_issue(server, args):
+    fields = {'text': _text(args)}
+    if args.action == 'add':
+        return server.post('/api/issues', {**fields, 'title': args.title}, args.file)
+    if args.action == 'close':
+        fields['status'] = args.status
+    return server.post(f'/api/issues/{args.id}/{args.action}', fields, args.file)
+
+
+def _print_problems(found):
+    for row in found:
+        print(f"@issue:{row['id']}  {row['target']}: {row['problem']}")
+    if not found:
+        print('No problems')
+
+
 def _parser():
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument('--project', default=os.environ.get('MLLABS_PROJECT') or './prj', metavar='DIR',
@@ -243,11 +293,11 @@ def _parser():
     common.add_argument('--json', action='store_true', help='print the full answer as JSON')
 
     parser = argparse.ArgumentParser(
-        prog='mllabs', description='Ask the mllabd server about its project.')
+        prog='mllabs', description='Read a project and write its issues through the mllabd server.')
     commands = parser.add_subparsers(dest='command', required=True, metavar='command')
 
-    def add(name, help):
-        return commands.add_parser(name, help=help, description=help, parents=[common])
+    def add(name, help, to=commands, parents=()):
+        return to.add_parser(name, help=help, description=help, parents=[common, *parents])
 
     add('status', 'what is built, run and outdated')
     ls = add('ls', 'list one kind of thing')
@@ -268,6 +318,23 @@ def _parser():
     errors = add('errors', 'what failed, and why')
     errors.add_argument('experimenter', nargs='?', help='only in this Experimenter')
     errors.add_argument('--traceback', action='store_true')
+
+    written = argparse.ArgumentParser(add_help=False)
+    written.add_argument('-m', '--message', metavar='TEXT',
+                         help='the text; without it, the text is read from standard input')
+    written.add_argument('--file', action='append', default=[], metavar='PATH',
+                         help='attach this file, repeatable')
+    numbered = argparse.ArgumentParser(add_help=False)
+    numbered.add_argument('id', type=int, help='issue number')
+    help = 'write an issue; read one with: show issue:3'
+    issue = commands.add_parser('issue', help=help, description=help).add_subparsers(
+        dest='action', required=True, metavar='action')
+    add('add', 'open an issue', issue, [written]).add_argument('title')
+    add('note', 'add a note at the end', issue, [numbered, written])
+    add('close', 'close with a conclusion', issue, [numbered, written]).add_argument(
+        'status', choices=('supported', 'rejected', 'inconclusive'))
+    add('reopen', 'open again, saying why', issue, [numbered, written])
+    add('check', 'find references and files that are gone', issue)
     return parser
 
 
@@ -283,9 +350,13 @@ def _run(args):
         found, show = server.get(
             '/api/leaderboard', experimenter=args.experimenter, collector=args.collector,
             trial=args.trial, sort=args.sort, ascending=args.ascending, params=args.params), _print_board
-    else:
+    elif args.command == 'errors':
         found = server.get('/api/errors', experimenter=args.experimenter)
         show = lambda found: _print_errors(found, args.traceback)
+    elif args.action == 'check':
+        found, show = server.get('/api/issues/check'), _print_problems
+    else:
+        found, show = _write_issue(server, args), lambda found: print(f"@issue:{found['id']}")
     if args.json:
         print(json.dumps(found, ensure_ascii=False, indent=1))
     else:

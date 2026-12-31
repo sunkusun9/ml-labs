@@ -1,5 +1,7 @@
 import re
 
+from .collector import CollectorStore
+
 KINDS = ('trial', 'issue', 'data', 'pipeline', 'node', 'exp', 'trainer',
          'collector', 'predictor', 'file', 'probe')
 
@@ -171,10 +173,10 @@ class ProjectRefs:
             found = target in project.list_trainers()
         elif kind == 'collector':
             found = (owner in project.list_experimenters()
-                     and project.get_collector(owner, item) is not None)
+                     and item in CollectorStore(project.exp_path(owner) / 'collectors').names())
         elif kind == 'predictor':
             found = (owner in project.list_trainers()
-                     and project.trainers[owner].predictor_defs.get_by_name(item) is not None)
+                     and item in project._trainer_records(owner).predictor_names())
         else:
             found = (owner.isdigit() and int(owner) in project.issues
                      and item in project.issues.get(int(owner)).files)

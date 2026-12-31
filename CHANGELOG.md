@@ -10,7 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - The `mllabs` command asks a running mllabd about its project: `status`, `ls`,
-  `show`, `leaderboard` and `errors`, with `--json` (#167)
+  `show`, `leaderboard` and `errors`, with `--json`. `mllabs issue` writes
+  issues: `add`, `note`, `close`, `reopen` and `check` (#167)
 - Creating an Experimenter warns when its splitter gives different folds each
   time it runs, such as one that shuffles without a `random_state` (#167)
 
