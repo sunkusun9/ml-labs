@@ -68,6 +68,24 @@ predictions = inferencer.process(test_df, nodes=['lgb1', 'xgb1'])
 
 `nodes` must be a name or list of names from `inferencer.selected_predictors`. An unknown name raises `ValueError`.
 
+### Blending Predictors
+
+Pass `blends` to get weighted means of the Predictors instead of their own outputs. Use it for one model over several seeds, or for a blend chosen with [`score()`](../guide/analysis.md#scoring-blends):
+
+```python
+predictions = inferencer.process(test_df, blends={
+    'nn': ['nn_s1', 'nn_s2', 'nn_s3', 'nn_s4'],     # equal weights
+    'final': {'lgb1': 2, 'nn_s1': 1},               # your own weights, scaled to add up to 1
+})
+```
+
+Each blend gets its own columns, such as `final__target_1`. The blend is made within each split, before `agg` combines the splits.
+
+- The names are Predictor names. An Inferencer knows nothing about the project, so list the Trials of a Trial group one by one.
+- The Predictors of a blend need the same output columns. The `v` filter is applied first.
+- Classifiers with `method='predict'` are refused, because class labels have no average.
+- `nodes` and `blends` cannot be used together.
+
 ## Aggregation Strategies
 
 | `agg` | Behaviour | Use when |

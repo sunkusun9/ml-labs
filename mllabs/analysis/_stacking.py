@@ -1,6 +1,7 @@
 import numpy as np
 import pandas as pd
 
+from .._common import blend_weights
 from .._data_wrapper import unwrap
 from ..collector import StackingCollector
 from ._folds import compare_folds
@@ -21,7 +22,7 @@ class StackingAnalyzer:
         if base is not None and base not in blends:
             blends = {base: base, **blends}
         extra = self._extra(extra or {})
-        blends = {name: self._expand_grps(self._weights(name, parts), extra)
+        blends = {name: self._expand_grps(blend_weights(name, parts), extra)
                   for name, parts in blends.items()}
 
         used = dict.fromkeys(part for parts in blends.values() for part in parts)
@@ -51,20 +52,6 @@ class StackingAnalyzer:
 
         result = scores.assign(mean=scores.mean(axis=1))
         return result if base is None else result.join(compare_folds(scores, base))
-
-    def _weights(self, name, parts):
-        if isinstance(parts, str):
-            parts = [parts]
-        if not isinstance(parts, dict):
-            parts = list(parts)
-            if len(set(parts)) != len(parts):
-                raise ValueError(f"blend '{name}' names a prediction twice: {parts}")
-            parts = dict.fromkeys(parts, 1.0)
-        if not parts:
-            raise ValueError(f"blend '{name}' is empty")
-        if sum(parts.values()) <= 0:
-            raise ValueError(f"blend '{name}': weights must add up to more than 0, got {parts}")
-        return parts
 
     def _expand_grps(self, parts, extra):
         store = self.experimenter.trial_store

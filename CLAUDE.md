@@ -558,9 +558,10 @@ predictors(name PK, desc, processor, method, adapter, params, edges, tag,
   - **문자열과 원시값만** 담는다(`splitter`는 `_obj_to_ref`로 ref 문자열, `splitter_params`는 `serialize_value`). 프로젝트를 떠나는 유일한 아티팩트라 "어느 Trainer가 어느 pipeline 버전으로 냈나"를 자기가 말할 수 있어야 하는데, 그러자고 Trainer나 splitter 객체를 싣고 다니면 배포 쪽이 프로젝트를 끌고 들어온다
   - `node_specs`가 **무엇을 하는가**를 말하고 이건 **어디서 왔는가**를 말한다 — 스펙만으로는 되짚을 수 없는 절반
   - `split_indices`는 안 담는다 — 원시값이지만 행 수만큼의 배열이라 스펙이 아니라 데이터다
-- `process(data, agg='mean', nodes=None)`: split 결과 자동 집계 (`nodes`는 Predictor 이름 필터)
+- `process(data, agg='mean', nodes=None, blends=None)`: split 결과 자동 집계 (`nodes`는 Predictor 이름 필터)
   - `agg`: `'mean'`/`'mode'`/callable/`None`(list 반환). 단일 split이면 집계 없이 반환
   - `nodes`: str/list — 출력할 노드 선택 (None=전체). 미등록 노드 지정 시 ValueError
+  - `blends`: `{이름: 이름 하나 | 리스트 | {Predictor: 가중치}}` — Predictor 출력 대신 가중 평균을 `{이름}__...` 컬럼으로 낸다(seed 평균, 모델 블렌딩). 형식과 검사는 `StackingAnalyzer.score`와 같은 `_common.blend_weights`. split마다 섞은 뒤 `agg`한다. Trial 그룹 이름은 모른다(프로젝트 밖이라). 출력 컬럼이 다르거나 라벨을 내는 분류기(`classes_`가 있는 `predict`)면 거부, `nodes`와 같이 못 쓴다
 - 저장/로드: `save(path)`, `load(cls, path)` — 단일 `__inferencer.pkl`에 node_objs 포함. `load`는 `trainer_spec`을 `.get()`으로 읽어 provenance 이전에 쓴 피클도 그대로 열린다
 
 #### Inferencer는 프로젝트 밖
