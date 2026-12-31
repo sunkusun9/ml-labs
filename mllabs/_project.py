@@ -24,6 +24,7 @@ from ._project_store import ProjectStore
 from ._common import error_payload
 from ._issues import Issues
 from ._lock import OperationLock, removing
+from ._probes import Probes
 from ._refs import ProjectRefs
 from .analysis import ProjectAnalysis
 
@@ -73,6 +74,7 @@ class Project:
         self.datasets = DataStore(self.path / 'data')
         self.analysis = ProjectAnalysis(self)
         self.issues = Issues(self)
+        self.probes = Probes(self)
         self._pipeline = None
         self._experimenters = {}
         self._trainers = {}

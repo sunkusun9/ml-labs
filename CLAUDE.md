@@ -299,10 +299,20 @@ PipelineBuilder  — 가변. grps 계층, SQLite(pipeline.db), set_grp/set_node
 
 - `project.issues`: `add(title, body, files)` → 번호 / `note` / `close(id, status, conclusion)` / `reopen(id, reason)` / `get` → `Issue` / `list(status=, ref=)` → dict 리스트 / `file(id, name)` → 경로 / `check()` → 깨진 참조·파일·상태
 - 상태는 `open`/`supported`/`rejected`/`inconclusive`. 노트·결론은 본문 끝에 시각 제목을 달아 이어 붙이고, 앞의 내용은 다시 쓰지 않는다. 머리말 값은 JSON이고 모르는 키는 보존한다
-- **본문의 `@kind:name`이 곧 연결이다** — 별도 링크 테이블이 없고 `list(ref=)`가 파일을 훑는다. 종류: `trial`/`issue`/`data`/`pipeline`/`node`/`exp`/`trainer`/`collector`/`predictor`/`file`. 코드 블록·인라인 코드 안은 무시. ASCII 이름이 아니면 `@trial:{이름}`
+- **본문의 `@kind:name`이 곧 연결이다** — 별도 링크 테이블이 없고 `list(ref=)`가 파일을 훑는다. 종류: `trial`/`issue`/`data`/`pipeline`/`node`/`exp`/`trainer`/`collector`/`predictor`/`file`/`probe`. 코드 블록·인라인 코드 안은 무시. ASCII 이름이 아니면 `@trial:{이름}`
 - **쓸 때 검사하고 버전을 박는다**(`ProjectRefs.pin`): `@data:train` → `@data:train/v1`, `@node:std` → `@node:std/v3`(최신 published). 안 박으면 옛 결론이 새 데이터·새 정의에 대한 말이 된다. 나중에 지워진 대상은 본문에 남고 `check()`가 보고한다
 - `Project.resolve('@trial:b16')`: 참조 → 객체. 모든 store를 보는 건 Project뿐이라 여기 있다
 - 첨부(`files={이름: 값}`): 경로·Figure(`savefig`)·DataFrame(CSV). 본문엔 이름만 쓰면 `files/이름` 링크가 되고, 안 쓴 파일은 끝에 붙는다. 이슈 안에서 이름 재사용은 거부
+
+### Probes (`_probes.py`)
+Trial이 아닌 빠른 실험의 코드·인자·결과를 프로젝트에 남긴다. 함수는 `def f(prj, **인자)`이고 `{이름: 값}`을 돌려준다.
+
+- `project.probes`: `run(name, func=None, **params)` → `Probe`(실패하면 기록하고 다시 던진다) / `run_many(name, func=None, params=[...])` → 리스트(차례로 실행, 실패해도 계속) / `get(name, number=None)` / `list(name=None)` / `names()`. `func`를 생략하면 최신 기록의 코드를 쓴다
+- `probes/{name}/{n}/`: `code.py` + `record.json`(상태·인자·시각·에러·단순 값) + `files/`(pickle/PNG/복사한 파일). 실행마다 새 번호, 덮어쓰지 않는다. 삭제 메소드는 없다
+- **저장한 코드가 곧 실행한 코드다** — 넘겨받은 함수가 아니라 소스를 빈 네임스페이스에서 `exec`한 것을 부른다. 그래서 바깥 이름은 안 보이고, 돌리기 전에 `symtable`로 찾아 한 번에 거부한다. 직접 만든 `.py`의 import도 거부(코드가 안 남으므로) — 설치 위치(site-packages, editable 설치의 소스 폴더)로 구분
+- 같은 프로세스에서 돌므로 이미 import된 모듈은 다시 로딩되지 않고, 그 모듈의 전역 설정도 공유된다
+- 저장할 수 없는 값 하나 때문에 나머지를 잃지 않는다 — 경고하고 그 값만 `not stored`
+- 참조는 `@probe:name` → `@probe:name/3`(쓸 때의 최신 번호)
 
 ### 작업 lock (`_lock.py`)
 Experimenter/Trainer 디렉토리를 바꾸는 작업은 한 번에 하나다. 조회는 lock을 안 잡고, 여는 것(`load_*`)은 디스크에 아무것도 안 쓴다.
@@ -1029,6 +1039,7 @@ Trial은 기록이다 — 버전이 바뀌어도 지우거나 다시 돌리지 �
                                     # 이 프로젝트가 무엇을 관리하나(멤버십). 나머지는 각자 디렉토리에
   trials.db                         # trials + experiment_hist
   issues/{id}/issue.md              # Issues — 머리말 + 본문 + 노트 + 결론. 첨부는 {id}/files/
+  probes/{name}/{n}/                # Probes — code.py + record.json + files/
   data/                             # DataStore — 이름별 버전 데이터셋. 각자 디렉토리엔 이름+버전만
     data.db                         #   versions(name, version, ...) / columns(name, version, col, ...)
     {name}/v{n}.pkl                 #   버전마다 하나
