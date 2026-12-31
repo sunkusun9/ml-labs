@@ -7,7 +7,7 @@ from ._inferencer import Inferencer
 from ._connector import Connector
 from ._pipeline import ColSelector, Pipeline, PipelineBuilder, ProcessorSpec
 from ._describer import compare_specs
-from ._trial import Trial, GridTrials, ListTrials
+from ._trial import Trial, TrialGroup, GridTrials, ListTrials
 from ._trial_store import TrialStore
 from ._predictor import Predictor
 from ._predictor_store import PredictorStore
@@ -44,6 +44,7 @@ __all__ = [
     'ProcessorSpec',
     'compare_specs',
     'Trial',
+    'TrialGroup',
     'GridTrials',
     'ListTrials',
     'TrialStore',

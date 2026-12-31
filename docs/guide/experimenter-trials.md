@@ -131,6 +131,30 @@ project.chain_trial('lgb_base', 'lgb_wide', edges={'X': '+ extra:(*)'})
 
 Fields not given are inherited. `params` merges over the source's, and `edges` combines per key with the same `+`/`-` rule as group inheritance, so `'+ extra:(*)'` appends to the source's `X`. Without a name, one is minted from `src_name`'s prefix by `next_name`. The new Trial records where it came from in `src_trial` (reference only), and registration goes through `set_trial`, so freezing and version stamping apply as usual. `pipeline_version=-1` keeps the source's version; the default stamps the latest.
 
+### Trial groups
+
+A group is a template for making Trials. A new Trial with `grp=` takes the group's settings when it is registered, and from then on they are its own:
+
+```python
+project.set_trial_grp('nn', processor='mllabs.nn.NNClassifier', method='predict_proba',
+                      edges={'X': 'scale:(*)', 'y': '{target}'}, params={'epochs': 50})
+project.set_trials([Trial(f'nn_s{s}', grp='nn', params={'random_state': s}) for s in (1, 2, 3, 4)])
+```
+
+What the Trial sets itself wins; `params` and `edges` combine per key as in a node group. `parent=` builds a group on another one. `GridTrials` and `ListTrials` take `grp=` too.
+
+A group can be changed at any time, and Trials already made from it stay as they are. `set_trial_grp` replaces all of the group's settings, so repeat the ones to keep. Running an old `Trial('nn_s1', grp='nn')` line again after a change defines it with the new settings, which is refused if `nn_s1` already succeeded.
+
+Afterwards the group is only a label on the Trial, so any Trial can join or leave without its values or results changing:
+
+```python
+project.add_to_trial_grp('nn', ['nn_old'])
+project.remove_from_trial_grp(['nn_old'])
+project.trials.list_trials(grp='nn')
+```
+
+In [`score()`](analysis.md#scoring-blends) a group's name stands for the average of its Trials, which is how to compare a model averaged over seeds. Since a group may hold Trials with different settings, keep one group for each average. Child groups are not included.
+
 ### Finding registered Trials
 
 ```python
@@ -228,6 +252,12 @@ e.get_train_data({'X': 'scale:(*)'}, o_idx=0, i_idx=0)
 e.get_valid_data({'X': 'scale:(*)'})
 e.get_test_data({'y': '{target}'})
 e.get_objs('scale', outer_idx=0, inner_idx=0)     # the fitted processor
+```
+
+To run something of your own on the same split, take the row numbers of a fold. `valid` is `None` when there is no inner split:
+
+```python
+split = e.get_split(o_idx=0, i_idx=0)             # {'train': ..., 'valid': ..., 'test': ...}
 ```
 
 ## Capturing native output

@@ -6,6 +6,10 @@ to the same `ProcessorSpec` — what differs is the question each answers.
 
 ::: mllabs.Trial
 
+::: mllabs.TrialGroup
+    options:
+      show_if_no_docstring: true
+
 ::: mllabs.GridTrials
 
 ::: mllabs.ListTrials

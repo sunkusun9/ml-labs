@@ -137,6 +137,23 @@ Valid types are `numerical`, `ordinal`, `nominal`, `text`, `binary`, `datetime`.
 
 The schema is what `check_data_compatibility()` verifies a dataset against, and a change to it is what can stale downstream nodes — but only the nodes that actually read the changed columns.
 
+### Named column lists
+
+Raw columns are listed one by one in `edges`. To avoid typing the same list again, store it under a name:
+
+```python
+project.set_vars('num', ['age', 'income'])
+project.set_vars('cat', ['city'])
+
+project.vars('num')                    # '{age, income}'
+project.vars('num', 'cat')             # '{age, income, city}'
+project.list_vars()                    # {'cat': ['city'], 'num': ['age', 'income']}
+
+p.set_grp('num_block', method='transform', edges={'X': project.vars('num')})
+```
+
+`vars()` returns a plain string with every column written out, so changing a list later does not touch the nodes and Trials already defined with it. Once the schema is declared, `set_vars` refuses a column that is not in it.
+
 ## Nodes
 
 ```python

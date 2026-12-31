@@ -390,6 +390,31 @@ class TestExperimenterInit:
         flow = e.outer_folds[0].train_data_flows[0]
         assert flow.data_source.valid_idx is not None
 
+    def test_get_split_gives_the_rows_of_a_fold(self, tmp_path, sample_data):
+        e = Experimenter(
+            path=tmp_path / 'exp_split', name='e_split', datastore=_ds(tmp_path, sample_data), data='train',
+            sp=ShuffleSplit(n_splits=2, test_size=0.2, random_state=42),
+            sp_v=KFold(n_splits=3, shuffle=True, random_state=42),
+        )
+        for o in range(2):
+            for i in range(3):
+                split = e.get_split(o, i)
+                assert sorted(np.concatenate(list(split.values()))) == list(range(len(sample_data)))
+                for part, read in [('train', e.get_train_data), ('valid', e.get_valid_data),
+                                   ('test', e.get_test_data)]:
+                    got = read({'X': '{f1}'}, o, i)['X'].to_array().ravel()
+                    np.testing.assert_array_equal(got, sample_data['f1'].to_numpy()[split[part]])
+
+    def test_get_split_without_inner_has_no_valid(self, exp):
+        split = exp.get_split(1)
+        assert split['valid'] is None
+        assert len(split['train']) + len(split['test']) == exp.data.get_shape()[0]
+
+    def test_get_split_hands_out_copies(self, exp):
+        before = exp.get_split()['test']
+        exp.get_split()['test'][:] = 0
+        np.testing.assert_array_equal(exp.get_split()['test'], before)
+
     def test_pipeline_empty(self, exp, pipeline):
         user_grps = {k: v for k, v in pipeline.grps.items() if not k.startswith('__')}
         assert len(user_grps) == 0

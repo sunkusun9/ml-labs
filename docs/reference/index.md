@@ -9,11 +9,11 @@ Auto-generated from source docstrings via [mkdocstrings](https://mkdocstrings.gi
 | [Project](project.md) | `Project`, `DataStore`, `TrialStore` |
 | [Pipeline](pipeline.md) | `PipelineBuilder`, `Pipeline`, `ProcessorSpec`, `ColSelector` |
 | [Experimenter](experimenter.md) | `Experimenter`, `DataCache` |
-| [Trials & Predictors](trials.md) | `Trial`, `GridTrials`, `ListTrials`, `Predictor`, `PredictorStore`, `compare_specs` |
+| [Trials & Predictors](trials.md) | `Trial`, `TrialGroup`, `GridTrials`, `ListTrials`, `Predictor`, `PredictorStore`, `compare_specs` |
 | [Trainer](trainer.md) | `Trainer` |
 | [Inferencer](inferencer.md) | `Inferencer` |
 | [Collectors](collectors.md) | `Collectors`, `CollectHist`, `Collector` and the built-in collectors |
-| [Analysis](analysis.md) | `MetricAnalyzer`, `agg_folds` |
+| [Analysis](analysis.md) | `MetricAnalyzer`, `StackingAnalyzer`, `agg_folds` |
 | [Adapters](adapters.md) | `ModelAdapter`, `LightGBMAdapter`, `XGBoostAdapter`, `CatBoostAdapter`, `KerasAdapter`, sklearn adapters |
 | [Connector](connector.md) | `Connector` |
 | [Filters](filters.md) | `DataFilter`, `RandomFilter`, `IndexFilter` |

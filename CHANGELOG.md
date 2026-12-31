@@ -33,6 +33,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A node that reads `y` with `method='transform'` warns when its processor has a
   `fit_transform` of its own, such as `TargetEncoder`. Skipping it can leak the
   target into the node's training output (#175)
+- `Experimenter.get_split(o_idx, i_idx)` returns the train, valid and test row
+  numbers of a fold. `StackingCollector.get_dataset()` takes `include_fold=True`
+  and `include_row=True` to add the outer fold of each row and its position in
+  the data (#180)
+- `project.analysis.stacking(experimenter, collector).score(metric, blends)`
+  scores blends of out-of-fold predictions fold by fold, against a `base` if
+  given. `extra` adds predictions made outside the project (#180)
+- Trial groups: `project.set_trial_grp()` defines settings that a new Trial with
+  `grp=` takes as its own. Changing a group leaves its Trials as they are, and
+  existing Trials can join or leave with `add_to_trial_grp()` and
+  `remove_from_trial_grp()`. In `score()` a group's name stands for the average
+  of its Trials, such as one model over several seeds (#180)
+- `project.set_vars(name, columns)` stores a list of columns, and
+  `project.vars(*names)` returns it as an edges expression (#180)
 
 ### Changed
 
@@ -42,6 +56,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   version they were defined against (#172)
 - `exp()` refuses to continue a partly finished Trial whose finished folds are
   no longer reproducible (#172)
+- `trials` in `trials.db` has a new `grp` column. Projects written by earlier
+  versions cannot read or add Trials (#180)
 - `experiment_hist` in `trials.db` has a new `reproducible` column. Projects
   written by earlier versions cannot run Trials or read their status (#172)
 - `PipelineBuilder` keeps no definitions in memory. Each method queries and

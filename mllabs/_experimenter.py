@@ -1,6 +1,7 @@
 import pickle as pkl
 from pathlib import Path
 
+import numpy as np
 from sklearn.model_selection import ShuffleSplit
 
 from ._data_wrapper import wrap, unwrap, DataWrapperProvider
@@ -1094,6 +1095,14 @@ class Experimenter(OperationMixin, OsLogMixin):
         return [Job(trial.name, spec, o, i, self.outer_folds[o].train_data_flows[i],
                     need_gpu=need_gpu)
                 for o, i in folds]
+
+    def get_split(self, o_idx=0, i_idx=0):
+        source = self.outer_folds[o_idx].train_data_flows[i_idx].data_source
+        return {
+            'train': np.array(source.train_idx),
+            'valid': None if source.valid_idx is None else np.array(source.valid_idx),
+            'test': np.array(source.test_idx),
+        }
 
     def get_train_data(self, edges, o_idx=0, i_idx=0):
         return self.outer_folds[o_idx].train_data_flows[i_idx].get_train(edges)

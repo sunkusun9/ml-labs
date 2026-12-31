@@ -53,7 +53,7 @@ class MetricAnalyzer:
             board = board.join(std.add_suffix('_std'))
         board['missing_folds'] = self._missing_folds(folds).reindex(
             names, fill_value=self._n_folds())
-        for field in ('processor', 'desc', 'tag', 'pipeline_version'):
+        for field in ('processor', 'grp', 'desc', 'tag', 'pipeline_version'):
             board[field] = pd.Series(
                 [getattr(defs.get(n), field, None) for n in names], index=names, dtype=object)
         data_versions = self._data_versions()

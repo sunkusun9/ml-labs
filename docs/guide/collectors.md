@@ -191,6 +191,13 @@ ds_mean = sc.get_dataset(e, method='mean')
 ds_mode = sc.get_dataset(e, method='mode')   # same collection, other aggregation
 ```
 
+`include_fold=True` adds a `fold` column with the outer fold of each row, for scoring fold by fold. `include_row=True` adds a `row` column with its position in the Experimenter's data, for matching it with other columns or with predictions made elsewhere.
+
+```python
+ds = sc.get_dataset(e, include_fold=True, include_row=True)
+age = project.datasets.get('train', e.data_version)['age'].to_numpy()[ds['row'].to_numpy()]
+```
+
 Each outer fold is written to disk as soon as all of its inner folds have arrived, so `get_dataset` works once every outer fold is there, whether they ran in one `exp()` call or several. If a Trial fails on one inner fold, the next `exp()` re-runs that whole outer fold, so the inner folds that did finish are collected again.
 
 !!! warning "A Collector attached after the run collects nothing"

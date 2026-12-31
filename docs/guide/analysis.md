@@ -19,7 +19,7 @@ ma.leaderboard(ascending=True)                  # a metric where lower is better
 ma.leaderboard(sort='valid', include_std=True)
 ```
 
-One row per Trial: the score of each split, `missing_folds`, then the Trial's `processor`, `desc`, `tag` and `pipeline_version`, the `data_version` its scores were collected on, and whether it is still [`reproducible`](experimenter-trials.md#moving-to-another-version) (empty if it has not run).
+One row per Trial: the score of each split, `missing_folds`, then the Trial's `processor`, `grp`, `desc`, `tag` and `pipeline_version`, the `data_version` its scores were collected on, and whether it is still [`reproducible`](experimenter-trials.md#moving-to-another-version) (empty if it has not run).
 
 - Trials with missing folds always rank below complete ones, whichever way the scores are sorted. A mean over fewer folds is not comparable with the rest.
 - A Trial named in `trials` is listed even when it has no score yet. An unknown name raises `KeyError`.
@@ -47,6 +47,36 @@ ma.summary(outer=None)          # one score per outer fold
 ```
 
 `inner` and `outer` take any pandas aggregation name or function. Inner folds are always aggregated first. In these methods `trials` is one name or a list of names, never a regex.
+
+---
+
+## Scoring blends
+
+`stacking()` reads a `StackingCollector` and scores weighted means of its out-of-fold predictions, one outer fold at a time.
+
+```python
+from sklearn.metrics import roc_auc_score
+
+sa = project.analysis.stacking('cv', 'oof')     # Experimenter name, StackingCollector name
+sa.score(roc_auc_score, {
+    'lr+cb': ['lr', 'cb'],                      # equal weights
+    'lr+nn': {'lr': 0.75, 'nn': 0.25},          # your own weights, scaled to add up to 1
+}, base='lr', extra={'nn': p_nn})
+```
+
+One row per blend: the score of each outer fold and their `mean`. `base` is a blend or a single prediction, and adds the fold-by-fold difference from it: `diff_mean`, `diff_std` and `folds_higher`, the number of folds that scored higher. For a metric where lower is better, a low `folds_higher` is the good one.
+
+- The name of a [Trial group](experimenter-trials.md#trial-groups) stands for the average of its Trials: `{'lr+nn': ['lr', 'nn']}` gives half the weight to `lr` and shares the other half among the Trials of `nn`. Every one of them has to be collected.
+- `metric(y, p)` gets NumPy arrays. `p` is one-dimensional when the Collector keeps one column per Trial, otherwise it has all of them.
+- `extra` takes predictions made outside the project: one per row of the Experimenter's data, in the data's order. Make them out-of-fold with `e.get_split(k)`, because the library cannot check that. Rows never used for testing may be NaN.
+- `extra` needs a splitter that tests each row at most once, such as `KFold`.
+- `method` chooses how inner folds are combined, as in `get_dataset`.
+
+When you test an idea outside the project, refit its baseline there too and pass both in `extra`. If the baseline does not match its Trial, the setup differs and so does any gain you measure:
+
+```python
+sa.score(roc_auc_score, {'refit': 'refit', 'idea': 'idea'}, base='lr', extra={'refit': p_refit, 'idea': p_idea})
+```
 
 ---
 

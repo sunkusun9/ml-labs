@@ -380,6 +380,49 @@ class TestStackingCollector:
         assert len(ds) == int(len(built_exp.e.data.data) * 0.2) * 2  # ShuffleSplit, n_splits = 2, test_size = 0.2
         assert 'target' in ds.columns
 
+    @pytest.mark.parametrize('library', ['pandas', 'polars'])
+    def test_get_dataset_fold_and_row_match_get_split(self, tmp_path, sample_data, library):
+        data = sample_data.assign(pos=np.arange(len(sample_data)))
+        data.index = data.index + 1000
+        if library == 'polars':
+            data = pytest.importorskip('polars').from_pandas(data)
+        project = _project(tmp_path / 'proj_fold', data)
+        project.pipeline.set_datasource(
+            {'f1': 'numerical', 'f2': 'numerical', 'f3': 'numerical',
+             'target': 'binary', 'pos': 'numerical'}, targets=['pos'])
+        project.pipeline.build()
+        e = project.set_experimenter(
+            'exp_fold', 'train', sp=KFold(n_splits=3, shuffle=True, random_state=42))
+        sc = e.collectors.set_collector(
+            'stk', 'mllabs.StackingCollector', 'mllabs._connector.Connector', params={'output_var': None})
+        trial = Trial('dt', TREE, {'X': '{f1, f2, f3}', 'y': '{target}'})
+        _run(Built(project=project, e=e, trial=trial), collectors=[sc.name])
+
+        ds = sc.get_dataset(e, include_fold=True, include_row=True)
+        assert list(ds.columns)[-2:] == ['fold', 'row']
+        assert not {'fold', 'row'} & set(sc.get_dataset(e).columns)
+        fold, row = ds['fold'].to_numpy(), ds['row'].to_numpy()
+        assert np.issubdtype(fold.dtype, np.integer) and np.issubdtype(row.dtype, np.integer)
+        np.testing.assert_array_equal(row, ds['pos'].to_numpy())
+        for k in range(3):
+            np.testing.assert_array_equal(row[fold == k], e.get_split(k)['test'])
+
+    @pytest.mark.parametrize('name', ['fold', 'row'])
+    def test_get_dataset_refuses_a_second_column_of_that_name(self, tmp_path, sample_data, name):
+        data = sample_data.rename(columns={'target': name})
+        project = _project(tmp_path / 'proj_clash', data)
+        e = project.set_experimenter('exp_clash', 'train', sp=KFold(n_splits=2))
+        y = '{' + name + '}'
+        sc = e.collectors.set_collector(
+            'stk', 'mllabs.StackingCollector',
+            {'__ref__': 'mllabs.Connector', '__params__': {'edges': {'y': y}}},
+            params={'output_var': None})
+        trial = Trial('dt', TREE, {'X': '{f1, f2, f3}', 'y': y})
+        _run(Built(project=project, e=e, trial=trial), collectors=[sc.name])
+        assert name in sc.get_dataset(e).columns
+        with pytest.raises(ValueError, match=f"column named '{name}'"):
+            sc.get_dataset(e, **{f'include_{name}': True})
+
     def test_get_dataset_no_target(self, built_exp):
         sc = built_exp.e.collectors.set_collector('stk', 'mllabs.StackingCollector', 'mllabs._connector.Connector', params={'output_var': None})
         _run(built_exp, collectors=[sc.name])

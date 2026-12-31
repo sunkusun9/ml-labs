@@ -9,6 +9,7 @@ same object.
 Components still work standalone — a Project is a convenience over them, not a
 requirement.
 """
+import re
 from contextlib import ExitStack, contextmanager, nullcontext
 from pathlib import Path
 
@@ -17,7 +18,7 @@ from ._data_store import DataStore
 from ._data_wrapper import wrap
 from ._predictor import Predictor
 from ._predictor_store import ERROR, INIT, RETIRED, TRAINED
-from ._trial import Trial
+from ._trial import Trial, TrialGroup, resolve_trial_grp
 from ._trial_store import TrialStore
 from ._project_store import ProjectStore
 from ._common import error_payload
@@ -377,6 +378,39 @@ class Project:
         """Names of every Trainer this project manages."""
         return self.store.list_trainers()
 
+    def set_vars(self, name, columns):
+        if isinstance(columns, str):
+            raise TypeError(f"set_vars({name!r}) takes a list of column names, not a string")
+        columns = list(dict.fromkeys(columns))
+        if not columns:
+            raise ValueError(f"set_vars({name!r}) got no columns")
+        unusable = [c for c in columns if not isinstance(c, str) or not re.fullmatch(r'[^\s,}]+', c)]
+        if unusable:
+            raise ValueError(
+                f"set_vars({name!r}): {unusable} cannot be written in edges. A column name "
+                f"is a string without spaces, ',' or '}}'."
+            )
+        schema = self.pipeline.datasource.schema
+        unknown = [c for c in columns if c not in schema] if schema else []
+        if unknown:
+            raise ValueError(f"set_vars({name!r}): {unknown} not in the DataSource schema")
+        self.store.set_vars(name, columns)
+
+    def vars(self, *names):
+        if not names:
+            raise TypeError("vars() needs at least one name; list_vars() shows them all")
+        stored = self.store.list_vars()
+        unknown = [n for n in names if n not in stored]
+        if unknown:
+            raise KeyError(f"No vars named {unknown}. Defined: {list(stored)}")
+        return '{' + ', '.join(dict.fromkeys(c for n in names for c in stored[n])) + '}'
+
+    def list_vars(self):
+        return self.store.list_vars()
+
+    def remove_vars(self, name):
+        self.store.remove_vars(name)
+
     def _require_free(self, kind, name, managed, sub, stored_at, attr):
         # Two different questions. The index says what this project manages;
         # the directory says whether the spot is physically taken — by something
@@ -468,16 +502,29 @@ class Project:
         trials = list(trials)
         for trial in trials:
             self._stamp_version(trial)
+        grps = {g.name: g for g in self.trials.list_grps()}
+        for trial in trials:
+            if trial.name in grps:
+                raise ValueError(f"'{trial.name}' is already the name of a Trial group")
+            if trial.grp is not None and trial.grp not in grps:
+                raise KeyError(f"Trial '{trial.name}': no Trial group named {trial.grp!r}")
+            if trial._inherits:
+                trial._take_from_grp(resolve_trial_grp(trial.grp, grps))
         by_name = {}
         for trial in trials:
             first = by_name.setdefault(trial.name, trial)
             if (first.get_spec() != trial.get_spec()
-                    or first.pipeline_version != trial.pipeline_version):
+                    or first.pipeline_version != trial.pipeline_version
+                    or first.grp != trial.grp):
                 raise ValueError(
                     f"set_trials() got two different definitions named "
                     f"'{trial.name}'. Give one of them another name."
                 )
         trials = list(by_name.values())
+        for trial in trials:
+            if trial.grp is None:
+                stored = self.trials.get_by_name(trial.name)
+                trial.grp = None if stored is None else stored.grp
         changed = [t for t in trials if not self.trials.has(t)]
         redefined = any(self.trials.get_by_name(t.name) is not None for t in changed)
         with ExitStack() as stack:
@@ -496,7 +543,51 @@ class Project:
                         f"project.remove_trial({trial.name!r}) to drop the results too."
                     )
             self.trials.register_all(changed)
+            for trial in trials:
+                if trial.grp is not None:
+                    self.trials.set_grp_of([trial.name], trial.grp)
         return [t.name for t in changed]
+
+    def set_trial_grp(self, name, processor=None, edges=None, method=None, adapter=None,
+                      params=None, parent=None, desc=None):
+        grp = TrialGroup(name, processor=processor, edges=edges, method=method,
+                         adapter=adapter, params=params, parent=parent, desc=desc)
+        if self.trials.get_by_name(name) is not None:
+            raise ValueError(f"'{name}' is already the name of a Trial")
+        grps = {g.name: g for g in self.trials.list_grps()}
+        if grps.get(name) == grp:
+            return None
+        grps[name] = grp
+        for other in grps:
+            resolve_trial_grp(other, grps)
+        self.trials.register_grp(grp)
+        return name
+
+    def add_to_trial_grp(self, name, trials):
+        if self.trials.get_grp(name) is None:
+            raise KeyError(f"No Trial group named {name!r}")
+        self.trials.set_grp_of(self._registered_trials(trials), name)
+
+    def remove_from_trial_grp(self, trials):
+        self.trials.set_grp_of(self._registered_trials(trials), None)
+
+    def _registered_trials(self, names):
+        names = [names] if isinstance(names, str) else list(names)
+        unknown = [n for n in names if self.trials.get_by_name(n) is None]
+        if unknown:
+            raise KeyError(f"No such Trial(s): {unknown}")
+        return names
+
+    def remove_trial_grp(self, name):
+        trials = [t.name for t in self.trials.list_trials(grp=name)]
+        children = [g.name for g in self.trials.list_grps() if g.parent == name]
+        if trials or children:
+            raise ValueError(
+                f"Trial group '{name}' still has Trials {trials} and child groups "
+                f"{children}. Take the Trials out with remove_from_trial_grp() and "
+                f"remove the child groups first."
+            )
+        self.trials.remove_grp(name)
 
     def _stamp_version(self, trial):
         """Fill in *trial*'s ``pipeline_version``, or check the one it brought.

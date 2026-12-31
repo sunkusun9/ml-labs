@@ -8,7 +8,7 @@ import pandas as pd
 from sklearn.model_selection import ShuffleSplit
 
 from mllabs._experimenter import Experimenter
-from mllabs import (Project, TrialStore, Trial, GridTrials, Predictor, PipelineBuilder,
+from mllabs import (Project, TrialStore, Trial, GridTrials, ListTrials, Predictor, PipelineBuilder,
                     Collectors, Connector, MetricCollector)
 
 
@@ -401,6 +401,190 @@ class TestSetTrialStampsTheVersion:
         gen = GridTrials(processor=TREE, edges=EDGES, param_grid={'max_depth': [3, 5]})
         project.make_trials('dt', gen, pipeline_version=0)
         assert [t.pipeline_version for t in project.trials.list_trials()] == [0, 0]
+
+
+class TestVars:
+    def test_lists_become_one_edges_expression(self, project):
+        project.set_vars('num', ['a', 'b'])
+        project.set_vars('more', ('b', 'c', 'c'))
+        assert project.vars('num') == '{a, b}'
+        assert project.vars('num', 'more') == '{a, b, c}'
+        assert Project(project.path).list_vars() == {'more': ['b', 'c'], 'num': ['a', 'b']}
+
+    def test_changing_a_list_leaves_what_used_it_alone(self, project, builder):
+        project.set_vars('x', ['f1'])
+        project.set_trial(Trial('t1', TREE, {'X': project.vars('x'), 'y': '{target}'}))
+        builder.set_node('n1', grp='scale', edges={'X': project.vars('x')})
+        project.set_vars('x', ['f1', 'target'])
+        assert project.vars('x') == '{f1, target}'
+        assert project.trials.get_by_name('t1').edges['X'] == '{f1}'
+        assert builder.nodes['n1'].edges['X'] == '{f1}'
+
+    def test_columns_are_checked(self, project, builder):
+        with pytest.raises(ValueError, match='nope'):
+            project.set_vars('x', ['f1', 'nope'])
+        with pytest.raises(TypeError, match='list of column names'):
+            project.set_vars('x', 'f1')
+        with pytest.raises(ValueError, match='no columns'):
+            project.set_vars('x', [])
+        for bad in ('job level', 'a,b', 'a}', '', 3):
+            with pytest.raises(ValueError, match='cannot be written in edges'):
+                project.set_vars('x', [bad])
+        assert project.list_vars() == {}
+
+    def test_names_are_checked(self, project):
+        project.set_vars('num', ['a'])
+        with pytest.raises(KeyError, match='cat'):
+            project.vars('num', 'cat')
+        with pytest.raises(TypeError, match='at least one'):
+            project.vars()
+        project.remove_vars('num')
+        assert project.list_vars() == {}
+
+
+class TestTrialGroups:
+    @pytest.fixture
+    def grouped(self, project):
+        project.set_trial_grp('tree', processor=TREE, edges=EDGES, method='predict_proba',
+                              params={'max_depth': 3, 'min_samples_leaf': 2})
+        return project
+
+    def _stored(self, project, name):
+        return project.trials.get_by_name(name)
+
+    def test_a_new_trial_takes_the_group_values_as_its_own(self, grouped):
+        grouped.set_trial(Trial('t1', grp='tree', params={'max_depth': 5}))
+        t = self._stored(grouped, 't1')
+        assert (t.processor, t.method, t.edges, t.grp) == (TREE, 'predict_proba', EDGES, 'tree')
+        assert t.params == {'max_depth': 5, 'min_samples_leaf': 2}
+
+    def test_changing_the_group_leaves_existing_trials_alone(self, grouped):
+        grouped.set_trial(Trial('t1', grp='tree'))
+        before = self._stored(grouped, 't1').get_spec()
+        assert grouped.set_trial_grp('tree', processor=TREE, edges=EDGES, params={'max_depth': 9}) == 'tree'
+        assert self._stored(grouped, 't1').get_spec() == before
+        assert grouped.set_trial(self._stored(grouped, 't1')) is None
+        assert self._stored(grouped, 't1').get_spec() == before
+        grouped.set_trial(Trial('t2', grp='tree'))
+        t2 = self._stored(grouped, 't2')
+        assert (t2.params, t2.method) == ({'max_depth': 9}, 'predict')
+
+    def test_an_unchanged_group_is_no_change(self, grouped):
+        assert grouped.set_trial_grp(
+            'tree', processor=TREE, edges=EDGES, method='predict_proba',
+            params={'max_depth': 3, 'min_samples_leaf': 2}) is None
+
+    def test_defining_a_succeeded_trial_again_after_the_group_changed_is_refused(self, grouped):
+        grouped.set_trial(Trial('t1', grp='tree'))
+        grouped.trials.record('t1', 'run_a', 0, 0, status='built')
+        assert grouped.set_trial(Trial('t1', grp='tree')) is None
+        grouped.set_trial_grp('tree', processor=TREE, edges=EDGES)
+        with pytest.raises(ValueError, match='cannot be redefined'):
+            grouped.set_trial(Trial('t1', grp='tree'))
+
+    def test_a_child_group_builds_on_its_parent(self, grouped):
+        grouped.set_trial_grp('deep', parent='tree', params={'max_depth': 9},
+                              edges={'X': '+ {f1}'})
+        grouped.set_trial(Trial('d1', grp='deep'))
+        t = self._stored(grouped, 'd1')
+        assert t.params == {'max_depth': 9, 'min_samples_leaf': 2}
+        assert t.edges == {'X': EDGES['X'] + ' + {f1}', 'y': EDGES['y']}
+        assert (t.processor, t.grp) == (TREE, 'deep')
+
+    def test_groups_that_cannot_resolve_are_refused(self, grouped):
+        grouped.set_trial_grp('deep', parent='tree')
+        with pytest.raises(ValueError, match='own ancestor'):
+            grouped.set_trial_grp('tree', parent='deep')
+        with pytest.raises(KeyError, match='nope'):
+            grouped.set_trial_grp('x', parent='nope')
+        with pytest.raises(ValueError, match='continue'):
+            grouped.set_trial_grp('x', edges={'X': '+ {f1}'})
+        assert [g.name for g in grouped.trials.list_grps()] == ['tree', 'deep']
+
+    def test_a_trial_needs_a_processor_from_somewhere(self, project):
+        with pytest.raises(TypeError, match='needs a processor'):
+            Trial('t1')
+        project.set_trial_grp('bare', params={'max_depth': 3})
+        with pytest.raises(ValueError, match='has no processor'):
+            project.set_trial(Trial('t1', grp='bare'))
+        with pytest.raises(KeyError, match='nope'):
+            project.set_trial(Trial('t1', grp='nope'))
+        assert project.trials.list_trials() == []
+
+    def test_an_existing_trial_joins_and_leaves_as_it_is(self, grouped):
+        grouped.set_trial(_trial('old', params={'max_depth': 7}))
+        grouped.trials.record('old', 'run_a', 0, 0, status='built')
+        before = self._stored(grouped, 'old').get_spec()
+        grouped.add_to_trial_grp('tree', 'old')
+        joined = self._stored(grouped, 'old')
+        assert (joined.grp, joined.get_spec()) == ('tree', before)
+        assert [t.name for t in grouped.trials.list_trials(grp='tree')] == ['old']
+        assert grouped.set_trial(_trial('old', params={'max_depth': 7})) is None
+        assert self._stored(grouped, 'old').grp == 'tree'
+        grouped.remove_from_trial_grp(['old'])
+        left = self._stored(grouped, 'old')
+        assert (left.grp, left.get_spec()) == (None, before)
+
+    def test_joining_checks_names_before_moving_any(self, grouped):
+        grouped.set_trial(_trial('old'))
+        with pytest.raises(KeyError, match='nope'):
+            grouped.add_to_trial_grp('nope', 'old')
+        with pytest.raises(KeyError, match='missing'):
+            grouped.add_to_trial_grp('tree', ['old', 'missing'])
+        assert self._stored(grouped, 'old').grp is None
+
+    def test_groups_and_trials_do_not_share_names(self, grouped):
+        with pytest.raises(ValueError, match='name of a Trial group'):
+            grouped.set_trial(_trial('tree'))
+        grouped.set_trial(_trial('dt'))
+        with pytest.raises(ValueError, match='name of a Trial'):
+            grouped.set_trial_grp('dt')
+
+    def test_a_group_in_use_is_not_removed(self, grouped):
+        grouped.set_trial(Trial('t1', grp='tree'))
+        grouped.set_trial_grp('deep', parent='tree')
+        with pytest.raises(ValueError, match='still has'):
+            grouped.remove_trial_grp('tree')
+        grouped.remove_trial_grp('deep')
+        grouped.remove_trial('t1')
+        grouped.remove_trial_grp('tree')
+        assert grouped.trials.list_grps() == []
+
+    def test_generators_make_trials_in_a_group(self, grouped):
+        names = grouped.make_trials('g', GridTrials(grp='tree', param_grid={'random_state': [1, 2]}))
+        stored = [self._stored(grouped, n) for n in names]
+        assert [t.params for t in stored] == [
+            {'max_depth': 3, 'min_samples_leaf': 2, 'random_state': s} for s in (1, 2)]
+        assert {(t.method, t.grp) for t in stored} == {('predict_proba', 'tree')}
+
+        names = grouped.make_trials('l', ListTrials(
+            [{'edges': {'X': '+ {f1}'}}, {'grp': None, 'processor': TREE, 'edges': EDGES}], grp='tree'))
+        first, second = [self._stored(grouped, n) for n in names]
+        assert first.edges['X'] == EDGES['X'] + ' + {f1}'
+        assert (second.grp, second.method, second.params) == (None, 'predict', {})
+
+    def test_a_chained_trial_keeps_values_but_not_the_group(self, grouped):
+        with pytest.raises(ValueError, match='has not taken its values'):
+            Trial('t1', grp='tree').chain('t2')
+        with pytest.raises(ValueError, match='has not taken its values'):
+            grouped.trials.register(Trial('t1', grp='tree'))
+        grouped.set_trial(Trial('t1', grp='tree'))
+        grouped.set_trial_grp('tree', processor=TREE, edges=EDGES, params={'splitter': 'random'})
+        grouped.chain_trial('t1', 't2')
+        grouped.chain_trial('t1', 't3', params={'random_state': 3}, grp='tree')
+        t1, t2, t3 = [self._stored(grouped, n) for n in ('t1', 't2', 't3')]
+        assert (t2.grp, t2.params) == (None, t1.params)
+        assert (t3.grp, t3.params) == ('tree', {**t1.params, 'random_state': 3})
+
+    def test_a_grouped_trial_runs(self, project, builder):
+        project.publish_pipeline()
+        project.set_experimenter(
+            'run_a', 'train', sp=ShuffleSplit(n_splits=2, test_size=0.2, random_state=0))
+        project.build('run_a')
+        project.set_trial_grp('tree', processor=TREE, edges=EDGES)
+        project.set_trial(Trial('t1', grp='tree', params={'max_depth': 2}))
+        project.exp('run_a', ['t1'])
+        assert project.pending_trials('run_a') == []
 
 
 class TestMakeTrials:
