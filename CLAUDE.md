@@ -398,6 +398,7 @@ trial_seq(id)  -- 오토인크리먼트뿐, next_name()의 전역 카운터
     - **이름이지 인스턴스가 아니다** — 정의는 주입된 `self.trial_store`에서 꺼낸다. Trial은 프로젝트 소유인데 예전엔 등록이 `exp()`의 부수효과라, 실행하지 않고는 프로젝트에 넣을 수 없었고 한 Experimenter가 다른 Experimenter가 쓰던 이름을 조용히 재정의할 수 있었다. 저작은 `Project.set_trial`, 여기는 실행만
     - 미등록 이름은 `KeyError`, 이름 자리에 `Trial`을 넘기면 `TypeError`(안 잡으면 sqlite 바인딩 에러로 새어나가 원인이 안 보임)
     - `collectors`: **이 Experimenter의 `self.collectors`에 등록된 이름 리스트**. `None`=전부, `[]`=수집 안 함. 인스턴스를 넘기면 `TypeError`(`_resolve_collectors`) — 레지스트리가 모르는 Collector는 여기 쓸 자리가 없어서 조용히 이 Experimenter 밖에 결과를 떨군다. 미등록 이름은 `Collectors.resolve`가 `KeyError`
+    - 끝날 때 `'error'`/`'empty'` 수집 결과가 있으면 Collector와 Trial 이름을 `logger.warning`으로 알린다(`recollect`도 — `TrialHistTracker.uncollected`를 모아 `_warn_uncollected`). 재학습 실패(`phase='run'`)는 job 에러로 이미 보고되므로 빠진다
     - 수집 이력은 항상 `self.collectors.hist` — 한 호출의 선택이 아니라 Experimenter에 속하므로 인자가 없다
     - **버전이 다르면 job을 안 만들고 `ValueError`** — `trial.pipeline_version != self.pipeline_version`. 결과가 돌지도 않은 정의 밑에 쌓이고, 수집 데이터는 노드 이름+fold로만 키잉돼 버전이 안 들어가서 한 이름의 두 버전이 서로의 메트릭을 덮어쓴다
       - **단, job이 생길 자리에서만 따진다** — fold 상태를 먼저 보고 남은 게 없으면 버전 대조 없이 넘어간다. 쓸 결과가 없으면 잘못 쌓일 것도 없고, "같은 이름을 다시 넘기면 이어진다"가 완료된 라운드에 대해서도 참이어야 한다(안 그러면 노트북을 위에서부터 다시 돌리는 게 에러가 된다). 일부 fold만 남았으면 그대로 거부 — 거기가 정확히 새 결과가 옛 결과 옆에 붙는 자리다
@@ -696,7 +697,9 @@ Stacking/ProcessCollector의 합치기는 요약이 아니라 메타 모델 입�
 - **`Project.analysis`** (`ProjectAnalysis`, `_entry.py`): 이름을 객체로 바꾸는 얇은 입구. `metric(experimenter, collector)`가 부를 때마다 새 `MetricAnalyzer`를 만든다
 - **`MetricAnalyzer(experimenter, collector)`** (`_metric.py`): Experimenter 객체 + Collector 이름을 받는다 → Project 없이 연 Experimenter에서도 쓴다. `MetricCollector`가 아니면 `TypeError`, 미등록이면 `KeyError`
   - `folds(trials=None)` / `summary(trials=None, inner='mean', outer='mean')` — `trials`는 이름 하나 또는 리스트(정규식 아님)
-  - **`leaderboard(trials=None, sort='test', ascending=False, include_std=False)`**: 점수 + `missing_folds` + Trial 정의(`processor`/`desc`/`tag`/`pipeline_version`) + `data_version`(`collect_hist`에서) + `reproducible`(미수행이면 NA). **빠진 fold가 있는 Trial은 정렬 방향과 무관하게 항상 아래** — 적은 fold의 평균은 비교 대상이 아니라서. 지정한 이름은 점수가 없어도 나오고, 모르는 이름은 `KeyError`. metric의 좋은 방향은 알 수 없으므로 `ascending`으로 받는다
+  - **`compare(base, trials=None, split='test', ascending=False)`**: 기준 Trial과 outer fold별 비교(inner는 먼저 평균) — 점수 + `compare_folds`의 세 컬럼 + `missing_folds`. 빠진 fold가 있는 Trial은 차이를 비우고 맨 아래, 기준에 빠진 fold가 있으면 `ValueError`
+  - `leaderboard(params=True)`: 나온 Trial 중 **같은 processor끼리** 값이 다른 params를 `param:{이름}` 컬럼으로 붙인다(`compare_specs`). 다른 processor의 Trial은 자기가 지정한 값만 보인다
+  - **`leaderboard(trials=None, sort='test', ascending=False, include_std=False, params=False)`**: 점수 + `missing_folds` + Trial 정의(`processor`/`desc`/`tag`/`pipeline_version`) + `data_version`(`collect_hist`에서) + `reproducible`(미수행이면 NA). **빠진 fold가 있는 Trial은 정렬 방향과 무관하게 항상 아래** — 적은 fold의 평균은 비교 대상이 아니라서. 지정한 이름은 점수가 없어도 나오고, 모르는 이름은 `KeyError`. metric의 좋은 방향은 알 수 없으므로 `ascending`으로 받는다
   - Experimenter 하나씩만 — split이 다르면 점수를 비교할 수 없다
 - **`agg_folds(folds, inner='mean', outer='mean')`** (`_folds.py`): inner 먼저, 그다음 outer. `None`이면 그 단계를 접지 않는다(inner만 `None`은 `ValueError`)
 - **`StackingAnalyzer(experimenter, collector)`** (`_stacking.py`, 입구는 `Project.analysis.stacking`): `StackingCollector`의 out-of-fold 예측으로 블렌드를 채점한다

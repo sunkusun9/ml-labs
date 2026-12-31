@@ -54,6 +54,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Inferencer.process(data, blends={name: parts})` returns weighted means of
   Predictors, such as one model over several seeds. `parts` is written as in
   `score()` (#180)
+- `exp()` and `recollect()` end with a warning when a Collector failed or
+  collected nothing, naming the Collectors and Trials (#179)
+- `MetricAnalyzer.compare(base, trials=None)` compares Trials with a baseline
+  fold by fold (#179)
+- `leaderboard(params=True)` adds the parameters that differ between Trials of
+  the same processor (#179)
 
 ### Changed
 

@@ -24,9 +24,10 @@ One row per Trial: the score of each split, `missing_folds`, then the Trial's `p
 - Trials with missing folds always rank below complete ones, whichever way the scores are sorted. A mean over fewer folds is not comparable with the rest.
 - A Trial named in `trials` is listed even when it has no score yet. An unknown name raises `KeyError`.
 - `include_std=True` adds `{split}_std`, the standard deviation between outer folds. It is empty with a single outer fold.
+- `params=True` adds a `param:{name}` column for each parameter that differs between listed Trials of the same processor. A Trial of another processor shows its own value there, or nothing if it does not set that parameter.
 - The metric's direction is not known to the library, so set `ascending` yourself.
 
-One leaderboard covers one Experimenter, because scores from different splits are not comparable. To see how the top Trials differ, pass their specs to `compare_specs`:
+One leaderboard covers one Experimenter, because scores from different splits are not comparable. To see every difference between the top Trials, edges included, pass their specs to `compare_specs`:
 
 ```python
 from mllabs import compare_specs
@@ -34,6 +35,22 @@ from mllabs import compare_specs
 top = ma.leaderboard().index[:5]
 compare_specs({n: project.trials.get_by_name(n).get_spec() for n in top})
 ```
+
+---
+
+## Comparing with a baseline
+
+When the gains are smaller than the spread between folds, compare fold by fold:
+
+```python
+ma.compare('lgb1')                              # every scored Trial against lgb1
+ma.compare('lgb1', trials=['lgb2', 'xgb1'])
+ma.compare('lgb1', split='valid', ascending=True)
+```
+
+Each row has the mean score, then the difference from the baseline over outer folds: `diff_mean`, `diff_std` and `folds_higher`, the number of folds that scored higher. For a metric where lower is better, a low `folds_higher` is the good one. Inner folds are averaged first.
+
+A Trial with missing folds is listed at the bottom without a difference. A baseline with missing folds raises `ValueError`.
 
 ---
 
