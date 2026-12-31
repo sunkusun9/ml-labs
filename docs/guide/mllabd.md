@@ -12,6 +12,7 @@ Then open `http://127.0.0.1:8765`. The folder defaults to `./prj`, and `--port` 
 | Screen | Shows | Writes |
 |---|---|---|
 | Issues | the list, each issue with its files, and the issues that mention it | new issues, notes, conclusions, reopening, attached files |
+| Jobs | what the `mllabs` command was told to run, with the progress and log of each job as it runs | nothing |
 | Probes | every record with its code, arguments, results and error | nothing |
 | Trials | the Trials of one Experimenter with their scores and status; each Trial with its definition, folds, errors and the Trainers it was promoted to | nothing |
 | Experimenters | the splits, data and pipeline version of each, how far its nodes and Trials are, and its Collectors with what they failed to collect | nothing |
@@ -26,7 +27,7 @@ Then open `http://127.0.0.1:8765`. The folder defaults to `./prj`, and `--port` 
 - Paste an image into the text box to attach it.
 - Tables show their first 100 rows. Opening a record reads its stored results with pickle, so open only projects you trust.
 
-It can run while a notebook works on the same project. Reload the page to see what changed. If both write issues at the same moment, one waits for the other.
+It can run while a notebook works on the same project. Reload the page to see what changed; only the Jobs screen follows by itself. If both write issues at the same moment, one waits for the other.
 
 Only your own computer can connect to it. For a project on another machine, run mllabd there and forward the port: `ssh -L 8765:localhost:8765 server`.
 
@@ -55,6 +56,29 @@ mllabs issue check                     # references and files that are gone
 ```
 
 The text comes from `-m` or from standard input. `add` prints the new issue as `@issue:3`, and `show issue:3` says which folder holds its files.
+
+And it runs things:
+
+```
+mllabs build cv --jobs 4               # --node std, --rebuild, --gpu 0
+mllabs exp cv shallow deep             # these Trials, or --pending for all that are not finished
+mllabs probe run gap --code - -p n=5 <<'EOF'
+def gap(prj, n):
+    board = prj.analysis.metric('cv', 'auc').leaderboard()
+    return {'gap': (board['train'] - board['test']).head(n).mean()}
+EOF
+mllabs ls jobs
+mllabs show job:3                      # what was asked, how it ended, and its log
+mllabs stop 3
+mllabs restart
+```
+
+Each of these is a job. mllabd runs one at a time, in order, in one process that keeps the project open. Use a probe for anything without a command of its own: its function is given that open project, and its code and results are kept (see [Probes](probes.md)).
+
+- A command waits for its job and shows the log. The exit code is not zero if the job failed. Ctrl+C stops the waiting, not the job; `mllabs wait 3` waits again. `--detach` does not wait at all.
+- `stop` ends a job within about ten seconds. Finished folds are kept, and running the same Trials again continues from there.
+- The process keeps the code it has loaded. After changing mllabs or a module of your own, use `mllabs restart`.
+- Jobs are recorded in `jobs/` in the project folder. When mllabd stops, a running job stops with it and is marked `interrupted`. It is not started again by itself.
 
 - `--json` prints the full answer as JSON. A problem is written to stderr, and the exit code is not zero.
 - The project is `./prj`. Use `--project` or the `MLLABS_PROJECT` variable for another folder.

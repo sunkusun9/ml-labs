@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 
-async function request(url, options) {
+export async function request(url, options) {
   let response
   try {
     response = await fetch(url, options)

@@ -918,6 +918,10 @@ def _execute_multi(jobs, n_jobs, store, gpu_id_list=None, collectors=None, track
                 if tracker:
                     tracker.error(0, job.name, job.outer_idx, job.inner_idx, errors[key])
         _record_blocked(jobs, done, errors, readiness, tracker)
+    except KeyboardInterrupt:
+        for w, _ in workers:
+            w.terminate()
+        raise
     finally:
         _teardown()
 

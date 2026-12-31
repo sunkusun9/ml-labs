@@ -8,6 +8,7 @@ const STATUS_COLORS = {
   running: 'blue', done: 'green', error: 'red', partial: 'yellow', 'not run': 'gray',
   'not built': 'gray', empty: 'yellow',
   built: 'green', trained: 'green', init: 'gray', retired: 'gray',
+  queued: 'gray', failed: 'red', stopped: 'yellow', interrupted: 'yellow',
 }
 
 function localTime(at) {

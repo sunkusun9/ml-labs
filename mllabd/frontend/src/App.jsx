@@ -6,13 +6,14 @@ import { Problem } from './common.jsx'
 import { IssueList, IssueNew, IssuePage } from './Issues.jsx'
 import { DatasetList, DatasetPage } from './Datasets.jsx'
 import { ExperimenterList, ExperimenterPage } from './Experimenters.jsx'
+import { JobList, JobPage } from './Jobs.jsx'
 import { PipelinePage } from './Pipeline.jsx'
 import { ProbeList, ProbePage } from './Probes.jsx'
 import { TrainerList, TrainerPage } from './Trainers.jsx'
 import { TrialList, TrialPage } from './Trials.jsx'
 
 const SECTIONS = [
-  ['issues', 'Issues'], ['probes', 'Probes'], ['trials', 'Trials'],
+  ['issues', 'Issues'], ['jobs', 'Jobs'], ['probes', 'Probes'], ['trials', 'Trials'],
   ['experimenters', 'Experimenters'], ['trainers', 'Trainers'],
   ['pipeline', 'Pipeline'], ['datasets', 'Datasets'],
 ]
@@ -43,6 +44,8 @@ function Page({ parts: [section, first, second], query }) {
   if (section === 'issues' && first === 'new') return <IssueNew />
   if (section === 'issues' && first) return <IssuePage key={first} id={first} />
   if (section === 'issues') return <IssueList refTo={query.get('ref') ?? ''} />
+  if (section === 'jobs' && first) return <JobPage key={first} number={first} />
+  if (section === 'jobs') return <JobList />
   if (section === 'probes' && second) return <ProbePage name={first} number={second} />
   if (section === 'probes') return <ProbeList name={first} />
   if (section === 'trials' && first) return <TrialPage name={first} />

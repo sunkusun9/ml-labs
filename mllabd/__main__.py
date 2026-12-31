@@ -33,6 +33,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         import uvicorn
+        from mllabs._lock import LockedError, OperationLock
         from .app import STATIC, create_app, open_project
     except ModuleNotFoundError as e:
         sys.exit(f"mllabd needs {e.name}: pip install 'ml-labs[server]'")
@@ -45,15 +46,24 @@ def main(argv=None):
     if os.getcwd() not in sys.path:
         sys.path.insert(0, os.getcwd())
     token = secrets.token_urlsafe(32)
-    config = uvicorn.Config(create_app(project, token), host='127.0.0.1', port=args.port,
-                            log_level='warning')
-    sock = config.bind_socket()
-    sock.listen()
-    url = f'http://127.0.0.1:{sock.getsockname()[1]}'
+    (project.path / 'jobs').mkdir(exist_ok=True)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
-    with announced(project.path, url, token), contextlib.suppress(KeyboardInterrupt):
-        print(f'{project.path.resolve()}\n{url}  (Ctrl+C to stop)', flush=True)
-        uvicorn.Server(config).run(sockets=[sock])
+    try:
+        with OperationLock(project.path / 'jobs').hold('serve', f'The project at {project.path.resolve()}'):
+            app = create_app(project, token)
+            config = uvicorn.Config(app, host='127.0.0.1', port=args.port, log_level='warning')
+            sock = config.bind_socket()
+            sock.listen()
+            url = f'http://127.0.0.1:{sock.getsockname()[1]}'
+            with announced(project.path, url, token):
+                print(f'{project.path.resolve()}\n{url}  (Ctrl+C to stop)', flush=True)
+                try:
+                    with contextlib.suppress(KeyboardInterrupt):
+                        uvicorn.Server(config).run(sockets=[sock])
+                finally:
+                    app.state.jobs.close()
+    except LockedError as e:
+        sys.exit(str(e))
 
 
 if __name__ == '__main__':

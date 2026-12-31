@@ -5,7 +5,7 @@ import tempfile
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
-from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi import Body, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from markdown_it import MarkdownIt
@@ -15,6 +15,7 @@ from mllabs import Project
 from mllabs._refs import format_ref, parse_ref, replace_links
 
 from . import records
+from .jobs import Jobs
 from .records import as_text
 
 STATIC = Path(__file__).parent / 'static'
@@ -104,6 +105,51 @@ def _show(project, ref):
             'mentioned_by': [i for i in mentions if kind != 'issue' or i['id'] != found['id']]}
 
 
+def _job(project, kind, body):
+    def names(key):
+        found = body.get(key)
+        if found is not None and not (isinstance(found, list) and found
+                                      and all(isinstance(n, str) for n in found)):
+            raise ValueError(f'{key!r} has to be a list of names')
+        return found
+
+    if kind == 'probe':
+        name, code, params = body.get('name'), body.get('code'), body.get('params') or {}
+        if not isinstance(name, str) or not isinstance(code, (str, type(None))) \
+                or not isinstance(params, dict):
+            raise ValueError("A probe needs a 'name', and may have 'code' and 'params'")
+        if code is None and name not in project.probes:
+            raise KeyError(f"No probe named {name!r}, so its code has to be given")
+        shown = ', '.join(f'{k}={as_text(v)}' for k, v in params.items())
+        return f'probe {name}({shown})', {'name': name, 'code': code, 'params': params}
+    if kind not in ('build', 'exp'):
+        raise KeyError(f'No job of kind {kind!r}')
+
+    experimenter = body.get('experimenter')
+    if experimenter not in project.list_experimenters():
+        raise KeyError(f'No Experimenter {experimenter!r}')
+    n_jobs, gpu = body.get('n_jobs', 1), body.get('gpu')
+    if type(n_jobs) is not int or n_jobs < 1:
+        raise ValueError("'n_jobs' has to be 1 or more")
+    if gpu is not None and not (isinstance(gpu, list) and all(type(i) is int for i in gpu)):
+        raise ValueError("'gpu' has to be a list of GPU numbers")
+    args = {'experimenter': experimenter, 'n_jobs': n_jobs, 'gpu': gpu}
+    if kind == 'build':
+        nodes = names('nodes')
+        known = project._experimenter_records(experimenter).pipeline.nodes
+        unknown = [n for n in nodes or [] if n not in known]
+        if unknown:
+            raise KeyError(f"No node {', '.join(unknown)} in the pipeline of {experimenter!r}")
+        args.update(nodes=nodes, rebuild=bool(body.get('rebuild')))
+        return f"build {experimenter}" + (f": {', '.join(nodes)}" if nodes else ''), args
+    trials = names('trials')
+    unknown = [n for n in trials or [] if project.trials.get_by_name(n) is None]
+    if unknown:
+        raise KeyError(f"No Trial {', '.join(unknown)}")
+    args['trials'] = trials
+    return f"exp {experimenter}: {', '.join(trials) if trials else 'pending'}", args
+
+
 async def _received(files, write):
     with tempfile.TemporaryDirectory() as folder:
         paths = {}
@@ -117,6 +163,7 @@ async def _received(files, write):
 
 def create_app(project, token=None):
     app = FastAPI(title='mllabd', docs_url=None, redoc_url=None, openapi_url=None)
+    jobs = app.state.jobs = Jobs(project.path)
 
     @app.middleware('http')
     async def guard(request: Request, call_next):
@@ -184,6 +231,35 @@ def create_app(project, token=None):
     async def about():
         path = project.path.resolve()
         return {'name': path.name if path.name != 'prj' else path.parent.name, 'path': str(path)}
+
+    def allowed(request):
+        if request.headers.get('authorization') is None:
+            raise HTTPException(403, 'Refused: running something needs the token of this server')
+
+    @app.get('/api/jobs')
+    async def job_list():
+        return jobs.list()[::-1]
+
+    @app.get('/api/jobs/{number}')
+    async def job(number: int, after: int = Query(0, ge=0)):
+        return jobs.get(number, after)
+
+    @app.post('/api/jobs/{kind}')
+    async def submit(request: Request, kind: str, body: dict = Body(...)):
+        allowed(request)
+        return {'number': jobs.submit(kind, *_job(project, kind, body))}
+
+    @app.post('/api/jobs/{number}/stop')
+    async def stop(request: Request, number: int):
+        allowed(request)
+        jobs.stop(number)
+        return {'number': number}
+
+    @app.post('/api/restart')
+    async def restart(request: Request):
+        allowed(request)
+        jobs.restart()
+        return {}
 
     @app.get('/api/issues')
     async def issues(status: str = None, ref: str = None):

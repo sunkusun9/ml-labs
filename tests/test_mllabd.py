@@ -366,7 +366,7 @@ class TestClientCommand:
         assert 'experimenter idle: train v1 (latest v2), pipeline v1' in shown
         assert 'trials: 1 done, 1 error, 1 not started' in shown
 
-    @pytest.mark.parametrize('kind', client_lists)
+    @pytest.mark.parametrize('kind', [k for k in client_lists if k != 'jobs'])
     def test_ls(self, run, answer, kind):
         assert answer('ls', kind)
         assert len(run('ls', kind).splitlines()) >= 2

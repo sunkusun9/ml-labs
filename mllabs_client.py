@@ -4,6 +4,7 @@ import os
 import secrets
 import signal
 import sys
+import time
 import unicodedata
 from pathlib import Path
 from urllib import error, parse, request
@@ -13,8 +14,11 @@ TIMEOUT = 60
 LISTS = {
     'trials': '/api/trials', 'issues': '/api/issues', 'probes': '/api/probes',
     'experimenters': '/api/experimenters', 'datasets': '/api/datasets',
-    'pipelines': '/api/pipeline', 'trainers': '/api/trainers',
+    'pipelines': '/api/pipeline', 'trainers': '/api/trainers', 'jobs': '/api/jobs',
 }
+POLL = 0.5
+LOG_LINES = 100
+WAITING = ('queued', 'running')
 
 
 class ClientError(Exception):
@@ -62,6 +66,11 @@ class Server:
         body, kind = _multipart(fields, files)
         return self._ask(request.Request(f'{self.url}{path}', data=body, method='POST',
                                          headers={'Content-Type': kind}))
+
+    def order(self, path, body=None):
+        return self._ask(request.Request(
+            f'{self.url}{path}', data=json.dumps(body or {}).encode(), method='POST',
+            headers={'Content-Type': 'application/json'}))
 
     def _ask(self, asked):
         asked.add_header('Authorization', f'Bearer {self.token}')
@@ -200,6 +209,7 @@ def _print_list(kind, found):
             rows = [{**p, 'params': _short(p['params']), 'values': _short(p['values'])} for p in found]
         columns = {'issues': ['id', 'status', 'title', 'created'],
                    'probes': ['name', 'number', 'status', 'started_at', 'params', 'values'],
+                   'jobs': ['number', 'status', 'title', 'started_at', 'finished_at'],
                    'datasets': ['name', 'version', 'n_rows', 'columns', 'created_at', 'note']}[kind]
     _table(rows, columns) if rows else print(f'No {kind}')
 
@@ -252,10 +262,10 @@ def _ls(server, args):
     if args.status is not None:
         if args.kind == 'trials':
             found['trials'] = [t for t in found['trials'] if t['state'] == args.status]
-        elif args.kind in ('issues', 'probes'):
+        elif args.kind in ('issues', 'probes', 'jobs'):
             found = [r for r in found if r['status'] == args.status]
         else:
-            raise ClientError('--status is for trials, issues and probes')
+            raise ClientError('--status is for trials, issues, probes and jobs')
     return found
 
 
@@ -286,6 +296,108 @@ def _print_problems(found):
         print('No problems')
 
 
+def _progress(job):
+    found = job.get('progress')
+    if job['status'] == 'queued':
+        return 'queued'
+    if not found or not found['total']:
+        return 'running'
+    return ' | '.join([f"{found['done']}/{found['total']}", *found['workers']])
+
+
+def _follow(server, number, quiet):
+    bar = not quiet and sys.stderr.isatty()
+    after = 0
+    try:
+        while True:
+            job = server.get(f'/api/jobs/{number}', after=after)
+            if bar:
+                print('\r\033[2K', end='', file=sys.stderr, flush=True)
+            if job['log'] and not quiet:
+                print(job['log'], end='', flush=True)
+            more, after = job['log_end'] > after, job['log_end']
+            if job['status'] not in WAITING:
+                if not more:
+                    return job
+                continue
+            if bar:
+                width = os.get_terminal_size(sys.stderr.fileno()).columns - 1
+                print(_progress(job)[:width], end='', file=sys.stderr, flush=True)
+            time.sleep(POLL)
+    except KeyboardInterrupt:
+        raise ClientError(f'Job {number} goes on. Stop it with: mllabs stop {number}, '
+                          f'or wait again with: mllabs wait {number}') from None
+
+
+def _print_end(job):
+    if job['result']:
+        _record(job['result'])
+    print(f"job:{job['number']} {job['status']}" + (f", {_cell(job['error'])}" if job['error'] else ''))
+
+
+def _job_log(server, number):
+    job = server.get(f'/api/jobs/{number}')
+    text, end = job['log'], job['log_end']
+    while job['log']:
+        job = server.get(f'/api/jobs/{number}', after=end)
+        text, end = text + job['log'], job['log_end']
+    return {**job, 'log': text}
+
+
+def _print_job(job):
+    lines = job['log'].splitlines()
+    shown = {k: v for k, v in job.items() if k not in ('log', 'log_end', 'progress')}
+    if job['progress']:
+        shown['progress'] = _progress(job)
+    _record(shown)
+    if len(lines) > LOG_LINES:
+        print(f'\n(the last {LOG_LINES} of {len(lines)} lines; --json has them all)')
+    if lines:
+        print()
+        print('\n'.join(lines[-LOG_LINES:]))
+
+
+def _param(text):
+    name, sep, value = text.partition('=')
+    if not sep or not name:
+        raise argparse.ArgumentTypeError(f'expected NAME=VALUE, got {text!r}')
+    try:
+        return name, json.loads(value)
+    except ValueError:
+        return name, value
+
+
+def _gpus(text):
+    try:
+        return [int(i) for i in text.split(',')]
+    except ValueError:
+        raise argparse.ArgumentTypeError(f'expected numbers such as 0,1, got {text!r}') from None
+
+
+def _code(path):
+    if path is None:
+        return None
+    try:
+        data = sys.stdin.buffer.read() if path == '-' else Path(path).read_bytes()
+        return data.decode('utf-8')
+    except (OSError, UnicodeDecodeError) as e:
+        raise ClientError(f'Cannot read {path}: {e}') from None
+
+
+def _submit(server, args):
+    if args.command == 'probe':
+        body = {'name': args.name, 'code': _code(args.code), 'params': dict(args.param)}
+    else:
+        body = {'experimenter': args.experimenter, 'n_jobs': args.jobs, 'gpu': args.gpu}
+        if args.command == 'build':
+            body.update(nodes=args.node, rebuild=args.rebuild)
+        else:
+            if bool(args.trials) == args.pending:
+                raise ClientError('Name the Trials to run, or use --pending')
+            body['trials'] = args.trials or None
+    return server.order(f'/api/jobs/{args.command}', body)
+
+
 def _parser():
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument('--project', default=os.environ.get('MLLABS_PROJECT') or './prj', metavar='DIR',
@@ -303,11 +415,11 @@ def _parser():
     ls = add('ls', 'list one kind of thing')
     ls.add_argument('kind', choices=LISTS)
     ls.add_argument('--exp', metavar='NAME', help='trials: in this Experimenter (default: the first)')
-    ls.add_argument('--status', help='trials, issues, probes: only those with this status')
+    ls.add_argument('--status', help='trials, issues, probes, jobs: only those with this status')
     ls.add_argument('--ref', help='issues: only those that mention this, e.g. trial:b16')
     show = add('show', 'show one thing in full')
     show.add_argument('ref', help='trial:b16, issue:3, probe:name, exp:cv, node:std, data:train, '
-                                  'pipeline:v2, trainer:final, collector:cv/auc, predictor:final/b16')
+                                  'pipeline:v2, trainer:final, collector:cv/auc, predictor:final/b16, job:3')
     board = add('leaderboard', "rank an Experimenter's Trials by a metric")
     board.add_argument('experimenter', nargs='?', help='may be left out if there is only one')
     board.add_argument('collector', nargs='?', help='a MetricCollector, may be left out if there is only one')
@@ -318,6 +430,32 @@ def _parser():
     errors = add('errors', 'what failed, and why')
     errors.add_argument('experimenter', nargs='?', help='only in this Experimenter')
     errors.add_argument('--traceback', action='store_true')
+
+    detach = argparse.ArgumentParser(add_help=False)
+    detach.add_argument('--detach', action='store_true', help='print the job and do not wait for it')
+    running = argparse.ArgumentParser(add_help=False, parents=[detach])
+    running.add_argument('--jobs', type=int, default=1, metavar='N', help='worker processes (default: 1)')
+    running.add_argument('--gpu', type=_gpus, metavar='IDS', help='GPUs to use, e.g. 0 or 0,1')
+    build = add('build', "build an Experimenter's nodes", parents=[running])
+    build.add_argument('experimenter')
+    build.add_argument('--node', action='append', metavar='NAME', help='only this node, repeatable')
+    build.add_argument('--rebuild', action='store_true', help='build again what is already built')
+    exp = add('exp', 'run Trials on an Experimenter', parents=[running])
+    exp.add_argument('experimenter')
+    exp.add_argument('trials', nargs='*', metavar='trial')
+    exp.add_argument('--pending', action='store_true', help='run every Trial that is not finished')
+    help = 'run a function on the open project and keep its code and results'
+    probe = commands.add_parser('probe', help=help, description=help).add_subparsers(
+        dest='action', required=True, metavar='action')
+    run = add('run', 'run def f(prj, ...), which returns {name: value}', probe, [detach])
+    run.add_argument('name')
+    run.add_argument('--code', metavar='PATH',
+                     help='file with the function, - for standard input (default: the code of the last run)')
+    run.add_argument('-p', '--param', action='append', type=_param, default=[], metavar='NAME=VALUE',
+                     help='an argument, read as JSON if it can be, repeatable')
+    add('wait', 'wait for a job and show its log').add_argument('number', type=int)
+    add('stop', 'stop a job').add_argument('number', type=int)
+    add('restart', 'start the job process afresh, to load changed code')
 
     written = argparse.ArgumentParser(add_help=False)
     written.add_argument('-m', '--message', metavar='TEXT',
@@ -344,8 +482,26 @@ def _run(args):
         found, show = server.get('/api/status'), _print_status
     elif args.command == 'ls':
         found, show = _ls(server, args), lambda found: _print_list(args.kind, found)
+    elif args.command == 'show' and args.ref.lstrip('@').startswith('job:'):
+        number = args.ref.partition(':')[2]
+        if not number.isdigit():
+            raise ClientError(f'No job {number!r}, expected a number')
+        found, show = _job_log(server, number), _print_job
     elif args.command == 'show':
         found, show = server.get('/api/show', ref=args.ref), _print_shown
+    elif args.command in ('build', 'exp', 'probe', 'wait'):
+        found = {'number': args.number} if args.command == 'wait' else _submit(server, args)
+        show = lambda found: print(f"job:{found['number']}")
+        if args.command == 'wait' or not args.detach:
+            if not args.json:
+                show(found)
+            found, show = _follow(server, found['number'], args.json), _print_end
+            args.failed = found['status'] != 'done'
+    elif args.command == 'stop':
+        found = server.order(f'/api/jobs/{args.number}/stop')
+        show = lambda found: print(f"job:{found['number']} is told to stop")
+    elif args.command == 'restart':
+        found, show = server.order('/api/restart'), lambda found: print('The next job starts a new process')
     elif args.command == 'leaderboard':
         found, show = server.get(
             '/api/leaderboard', experimenter=args.experimenter, collector=args.collector,
@@ -361,6 +517,8 @@ def _run(args):
         print(json.dumps(found, ensure_ascii=False, indent=1))
     else:
         show(found)
+    if getattr(args, 'failed', False):
+        sys.exit(1)
 
 
 def main(argv=None):

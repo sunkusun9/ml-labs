@@ -309,7 +309,7 @@ PipelineBuilder  — 가변. grps 계층, SQLite(pipeline.db), set_grp/set_node
 ### Probes (`_probes.py`)
 Trial이 아닌 빠른 실험의 코드·인자·결과를 프로젝트에 남긴다. 함수는 `def f(prj, **인자)`이고 `{이름: 값}`을 돌려준다.
 
-- `project.probes`: `run(name, func=None, **params)` → `Probe`(실패하면 기록하고 다시 던진다) / `run_many(name, func=None, params=[...])` → 리스트(차례로 실행, 실패해도 계속) / `get(name, number=None)` / `list(name=None)` / `names()`. `func`를 생략하면 최신 기록의 코드를 쓴다
+- `project.probes`: `run(name, func=None, **params)` → `Probe`(실패하면 기록하고 다시 던진다) / `run_many(name, func=None, params=[...])` → 리스트(차례로 실행, 실패해도 계속) / `get(name, number=None)` / `list(name=None)` / `names()`. `func`를 생략하면 최신 기록의 코드를 쓴다. 소스 문자열도 받는다(함수 하나만)
 - `probes/{name}/{n}/`: `code.py` + `record.json`(상태·인자·시각·에러·단순 값) + `files/`(pickle/PNG/복사한 파일). 실행마다 새 번호, 덮어쓰지 않는다. 삭제 메소드는 없다
 - **저장한 코드가 곧 실행한 코드다** — 넘겨받은 함수가 아니라 소스를 빈 네임스페이스에서 `exec`한 것을 부른다. 그래서 바깥 이름은 안 보이고, 돌리기 전에 `symtable`로 찾아 한 번에 거부한다. 직접 만든 `.py`의 import도 거부(코드가 안 남으므로) — 설치 위치(site-packages, editable 설치의 소스 폴더)로 구분
 - 같은 프로세스에서 돌므로 이미 import된 모듈은 다시 로딩되지 않고, 그 모듈의 전역 설정도 공유된다
@@ -1055,6 +1055,7 @@ Trial은 기록이다 — 버전이 바뀌어도 지우거나 다시 돌리지 �
   trials.db                         # trials + experiment_hist
   issues/{id}/issue.md              # Issues — 머리말 + 본문 + 노트 + 결론. 첨부는 {id}/files/
   probes/{name}/{n}/                # Probes — code.py + record.json + files/
+  jobs/{n}/                         # mllabd의 작업 기록 — job.json + log.txt
   data/                             # DataStore — 이름별 버전 데이터셋. 각자 디렉토리엔 이름+버전만
     data.db                         #   versions(name, version, ...) / columns(name, version, col, ...)
     {name}/v{n}.pkl                 #   버전마다 하나
@@ -1123,16 +1124,23 @@ Trial은 기록이다 — 버전이 바뀌어도 지우거나 다시 돌리지 �
 - 릴리즈: `v*` 태그 push → GitHub Actions (`publish.yml`) → 테스트(3.10/3.11/3.12) → mllabd 화면 빌드 → build → PyPI 자동 배포 (OIDC)
 
 ## mllabd (프로젝트 서버)
-`mllabd ./prj`(`python -m mllabd`). 이슈만 쓸 수 있고 나머지는 읽기만 한다. `mllabs`는 이 패키지를 모른다.
+`mllabd ./prj`(`python -m mllabd`). 조회와 이슈 쓰기는 서버가 직접 하고, 실행은 작업 프로세스에 맡긴다. `mllabs`는 이 패키지를 모른다. 한 프로젝트에 서버는 하나다(`jobs/__lock`).
+
+- **`jobs.py`**(서버 쪽)/**`process.py`**(작업 프로세스): 프로젝트를 연 채로 유지되는 프로세스 하나가 작업을 하나씩 차례로 실행한다. 종류는 `build`/`exp`/`probe` — 전용 명령이 없는 일은 전부 probe로 한다(함수가 열려 있는 `prj`를 받는다)
+  - 첫 작업 때 띄우고, 죽거나 `restart()`면 다음 작업이 새로 띄운다. 고친 코드는 재시작해야 반영된다
+  - 기록은 `jobs/{n}/job.json` + `log.txt`. 상태는 `queued`/`running`/`done`/`failed`/`stopped`(사용자가 멈춤)/`interrupted`(서버가 끝남). 서버가 시작할 때 남아 있는 앞의 둘은 `interrupted`로 바꾼다
+  - 중단은 SIGINT, `STOP_WAIT`초 안에 안 끝나면 프로세스 그룹째 kill(워커까지). 새 세션(`setsid`)이라 터미널의 Ctrl+C는 서버만 받는다. 파이프가 닫히면 스스로 끝나므로 서버가 죽어도 남지 않는다
+  - `JobLogger`를 `DefaultLogger`의 공유 인스턴스로 끼운다 — probe 안에서 부른 `prj.exp()`도 진행 상황이 보인다
+  - 실행은 토큰이 있어야 한다(Origin만으로는 안 된다 — 같은 컴퓨터의 다른 사용자가 꾸며낼 수 있어서)
 
 - `app.py`: FastAPI. `open_project`가 `project.db`를 확인한 뒤 `Project`를 연다(`Project(path)`는 없는 경로를 만들어 버리므로). Experimenter를 열면 데이터셋을 읽으므로 어느 화면도 열지 않는다
   - 핸들러는 전부 `async def` — `Project`를 한 스레드에서만 쓰기 위해서다
   - `127.0.0.1`에서만 듣고, 다른 Host와 다른 Origin의 쓰기를 거부한다. 본문의 HTML은 실행하지 않고, 래스터 이미지가 아닌 첨부는 내려받게만 한다
 - `records.py`: Trial·Experimenter·파이프라인·데이터셋·Trainer 조회. 각 store와 `ExperimenterRecords`만 읽는다(`project.experimenters`는 데이터를 읽으므로 쓰지 않는다). `leaderboard`(와 `project.status()`)만 Collector를 조립하고 나머지는 안 한다 — metric 함수의 모듈이 서버에 없어도 화면은 나와야 한다. `show()`는 참조 하나를 조회로 바꾼다(`Project.resolve`는 Experimenter를 열어서 안 쓴다)
 - `__main__.py`: 떠 있는 동안 `{prj}/__server.json`(주소·토큰·pid, 0600)을 둔다. 토큰이 틀리면 401 — 남은 파일이 다른 프로젝트의 서버를 가리켜도 그 답을 쓰지 않게. 읽기는 토큰 없이도 된다(브라우저). 쓰기는 맞는 토큰(명령)이나 같은 Origin(브라우저)이 있어야 한다
-- **`mllabs_client.py`**(명령 `mllabs`): 서버에 묻고 이슈를 쓰는 터미널 명령. 조회는 모든 종류가 `ls`/`show`를 쓰고, `issue` 아래에는 이슈에만 있는 동작만 둔다. 표준 라이브러리만 쓰고 `mllabs`를 import하지 않으며(시작이 느려지므로 패키지 밖의 모듈), 프로젝트를 직접 열지 않는다. `--json`은 서버의 답 그대로, 실패는 stderr와 종료 코드 1
+- **`mllabs_client.py`**(명령 `mllabs`): 서버에 묻고, 이슈를 쓰고, 작업을 맡기는 터미널 명령. 조회는 모든 종류가 `ls`/`show`를 쓰고, `issue` 아래에는 이슈에만 있는 동작만 둔다. 표준 라이브러리만 쓰고 `mllabs`를 import하지 않으며(시작이 느려지므로 패키지 밖의 모듈), 프로젝트를 직접 열지 않는다. `--json`은 서버의 답 그대로, 실패는 stderr와 종료 코드 1
 - `frontend/`: React + Vite + Mantine(JSX, 해시 라우팅), 화면 언어는 영어. `npm run build`가 `mllabd/static/`에 쓴다 — git에는 없고 패키지에는 들어가므로, 소스로 쓸 땐 한 번 빌드해야 한다
-- 테스트는 `tests/test_mllabd.py`(API와 `mllabs` 명령). 화면은 CI에서 빌드만 확인한다
+- 테스트는 `tests/test_mllabd.py`(API와 `mllabs` 명령), `tests/test_jobs.py`(작업 프로세스). 화면은 CI에서 빌드만 확인한다
 
 ## mllabs.nn 패키지
 - `NNClassifier`, `NNRegressor`: sklearn-compatible TF/Keras 기반 추정기

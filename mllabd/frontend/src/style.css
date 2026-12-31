@@ -11,6 +11,7 @@ body { word-break: keep-all; overflow-wrap: anywhere; }
 .page th, .nowrap { white-space: nowrap; }
 .wrap { white-space: pre-wrap; }
 .scroll { max-height: 480px; overflow: auto; overflow-wrap: normal; }
+.log { max-height: 60vh; overflow: auto; }
 
 .markdown { line-height: 1.75; }
 .markdown > :first-child { margin-top: 0; }

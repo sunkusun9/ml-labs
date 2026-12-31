@@ -12,6 +12,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `mllabs` command asks a running mllabd about its project: `status`, `ls`,
   `show`, `leaderboard` and `errors`, with `--json`. `mllabs issue` writes
   issues: `add`, `note`, `close`, `reopen` and `check` (#167)
+- mllabd runs jobs in one process that keeps the project open: `mllabs build`,
+  `exp` and `probe run`, with `wait`, `stop`, `restart` and a log of each job.
+  The Jobs screen shows the progress and log as a job runs.
+  Only one mllabd can serve a project at a time (#167)
+- `project.probes.run()` also takes the function as source code (#167)
 - Creating an Experimenter warns when its splitter gives different folds each
   time it runs, such as one that shuffles without a `random_state` (#167)
 
@@ -26,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Interrupting a run with several workers stops them at once. It used to wait
+  up to 10 seconds for each (#167)
 - An Experimenter keeps the folds it was created with. They were recomputed
   each time it was opened, so a splitter without a seed gave other folds and
   results from different folds could be mixed. An Experimenter written by an
