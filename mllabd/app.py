@@ -86,7 +86,7 @@ async def _received(files, write):
 
 
 def create_app(project):
-    app = FastAPI(title='mlboard', docs_url=None, redoc_url=None, openapi_url=None)
+    app = FastAPI(title='mllabd', docs_url=None, redoc_url=None, openapi_url=None)
 
     @app.middleware('http')
     async def guard(request: Request, call_next):

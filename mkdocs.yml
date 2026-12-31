@@ -35,7 +35,7 @@ nav:
     - guide/collectors.md
     - guide/analysis.md
     - guide/probes.md
-    - guide/mlboard.md
+    - guide/mllabd.md
     - guide/trainer-predictors.md
     - guide/adapters.md
     - guide/processors.md

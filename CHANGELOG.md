@@ -12,6 +12,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Creating an Experimenter warns when its splitter gives different folds each
   time it runs, such as one that shuffles without a `random_state` (#167)
 
+### Changed
+
+- `mlboard` is now `mllabd`, and the `board` extra is `server`: install with
+  `pip install ml-labs[server]` and run `mllabd ./prj`. The old names are gone
+  (#167)
+
 ### Fixed
 
 - An Experimenter keeps the folds it was created with. They were recomputed

@@ -12,8 +12,8 @@ pytest.importorskip('multipart')
 
 from fastapi.testclient import TestClient
 
-from mlboard.__main__ import main
-from mlboard.app import create_app, open_project
+from mllabd.__main__ import main
+from mllabd.app import create_app, open_project
 from mllabs import LockedError, Project, Trial, _issues
 from mllabs._lock import OperationLock
 

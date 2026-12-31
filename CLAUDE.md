@@ -1108,20 +1108,20 @@ Trial은 기록이다 — 버전이 바뀌어도 지우거나 다시 돌리지 �
 - **NodeStore는 project 전역이 아니라 Experimenter/Trainer 하나당 하나** — 프로젝트 전역 노드 이력 레지스트리는 없다. `Experimenter.node_store`/`Trainer.node_store`가 생성자에서 자기 base path로 만들어 모든 fold가 공유
 
 ## 패키지 정보
-- PyPI 패키지명: `ml-labs`, Python 패키지: `mllabs/`, `mlboard/`
+- PyPI 패키지명: `ml-labs`, Python 패키지: `mllabs/`, `mllabd/`
 - `pyproject.toml`: setuptools 기반, Python >=3.10
-- optional deps: `xgboost`, `lightgbm`, `catboost`, `shap`, `polars`, `tensorflow`, `board`, `all`, `dev`
-- 릴리즈: `v*` 태그 push → GitHub Actions (`publish.yml`) → 테스트(3.10/3.11/3.12) → mlboard 화면 빌드 → build → PyPI 자동 배포 (OIDC)
+- optional deps: `xgboost`, `lightgbm`, `catboost`, `shap`, `polars`, `tensorflow`, `server`, `all`, `dev`
+- 릴리즈: `v*` 태그 push → GitHub Actions (`publish.yml`) → 테스트(3.10/3.11/3.12) → mllabd 화면 빌드 → build → PyPI 자동 배포 (OIDC)
 
-## mlboard (프로젝트를 브라우저로 보는 앱)
-`mlboard ./prj`(`python -m mlboard`). 이슈만 쓸 수 있고 나머지는 읽기만 한다. `mllabs`는 이 패키지를 모른다.
+## mllabd (프로젝트 서버)
+`mllabd ./prj`(`python -m mllabd`). 이슈만 쓸 수 있고 나머지는 읽기만 한다. `mllabs`는 이 패키지를 모른다.
 
 - `app.py`: FastAPI. `open_project`가 `project.db`를 확인한 뒤 `Project`를 연다(`Project(path)`는 없는 경로를 만들어 버리므로). Experimenter를 열면 데이터셋을 읽으므로 어느 화면도 열지 않는다
   - 핸들러는 전부 `async def` — `Project`를 한 스레드에서만 쓰기 위해서다
   - `127.0.0.1`에서만 듣고, 다른 Host와 다른 Origin의 쓰기를 거부한다. 본문의 HTML은 실행하지 않고, 래스터 이미지가 아닌 첨부는 내려받게만 한다
 - `records.py`: Trial·Experimenter·파이프라인·데이터셋·Trainer 조회. 각 store만 읽는다(`project.experimenters`/`status()`/`analysis`는 Experimenter를 열므로 쓰지 않는다). fold 수는 저장된 `split_indices`로 센다. 없으면 splitter의 `get_n_splits()`, 그것도 안 되면 이력에 나온 fold 수로 대신한다
-- `frontend/`: React + Vite + Mantine(JSX, 해시 라우팅), 화면 언어는 영어. `npm run build`가 `mlboard/static/`에 쓴다 — git에는 없고 패키지에는 들어가므로, 소스로 쓸 땐 한 번 빌드해야 한다
-- 테스트는 `tests/test_mlboard.py`(API). 화면은 CI에서 빌드만 확인한다
+- `frontend/`: React + Vite + Mantine(JSX, 해시 라우팅), 화면 언어는 영어. `npm run build`가 `mllabd/static/`에 쓴다 — git에는 없고 패키지에는 들어가므로, 소스로 쓸 땐 한 번 빌드해야 한다
+- 테스트는 `tests/test_mllabd.py`(API). 화면은 CI에서 빌드만 확인한다
 
 ## mllabs.nn 패키지
 - `NNClassifier`, `NNRegressor`: sklearn-compatible TF/Keras 기반 추정기

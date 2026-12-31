@@ -5,7 +5,7 @@ async function request(url, options) {
   try {
     response = await fetch(url, options)
   } catch {
-    throw new Error('mlboard is not running')
+    throw new Error('mllabd is not running')
   }
   const data = await response.json().catch(() => null)
   if (!response.ok) {

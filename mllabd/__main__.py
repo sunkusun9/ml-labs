@@ -4,7 +4,7 @@ import sys
 
 def main(argv=None):
     parser = argparse.ArgumentParser(
-        prog='mlboard', description='Read an mllabs project in the browser and write its issues.')
+        prog='mllabd', description='Read an mllabs project in the browser and write its issues.')
     parser.add_argument('path', nargs='?', default='./prj', help='project folder (default: ./prj)')
     parser.add_argument('--port', type=int, default=8765)
     args = parser.parse_args(argv)
@@ -12,9 +12,9 @@ def main(argv=None):
         import uvicorn
         from .app import STATIC, create_app, open_project
     except ModuleNotFoundError as e:
-        sys.exit(f"mlboard needs {e.name}: pip install 'ml-labs[board]'")
+        sys.exit(f"mllabd needs {e.name}: pip install 'ml-labs[server]'")
     if not STATIC.is_dir():
-        sys.exit("The pages are not built: run 'npm ci && npm run build' in mlboard/frontend")
+        sys.exit("The pages are not built: run 'npm ci && npm run build' in mllabd/frontend")
     try:
         project = open_project(args.path)
     except FileNotFoundError as e:

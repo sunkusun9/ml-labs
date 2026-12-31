@@ -62,7 +62,7 @@ export default function App() {
   const route = useRoute(close)
   const { data: project } = useApi('/api/project')
   useEffect(() => {
-    if (project) document.title = `${project.name} · mlboard`
+    if (project) document.title = `${project.name} · mllabd`
   }, [project])
   return (
     <AppShell
@@ -73,11 +73,11 @@ export default function App() {
       <AppShell.Header hiddenFrom="sm">
         <Group h="100%" px="md">
           <Burger opened={opened} onClick={toggle} size="sm" aria-label="Menu" />
-          <Text fw={700}>mlboard</Text>
+          <Text fw={700}>mllabd</Text>
         </Group>
       </AppShell.Header>
       <AppShell.Navbar p="sm">
-        <Text fw={700} size="lg" px="sm" visibleFrom="sm">mlboard</Text>
+        <Text fw={700} size="lg" px="sm" visibleFrom="sm">mllabd</Text>
         <Text size="sm" c="dimmed" px="sm" mb="md" truncate title={project?.path}>{project?.name}</Text>
         {SECTIONS.map(([key, label]) => (
           <NavLink key={key} href={`#/${key}`} label={label} active={route.parts[0] === key} />
