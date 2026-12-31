@@ -5,7 +5,9 @@ from mllabs._common import error_payload
 from mllabs._edge_dsl import referenced_nodes
 from mllabs._experimenter_store import ExperimenterStore
 from mllabs._predictor_store import PredictorStore
+from mllabs._refs import format_ref, split_version
 from mllabs._serialize import serialize_value
+from mllabs._store import NodeStore
 from mllabs._trainer_store import TrainerStore
 from mllabs.analysis._folds import agg_folds
 from mllabs.collector import CollectHist, CollectorStore, MetricCollector
@@ -150,6 +152,89 @@ def _summary(project, name):
                    for state in ('done', 'partial', 'error', 'not run')},
         'nodes': _nodes(e),
     }
+
+
+def _chosen(kind, names, given):
+    if given is not None:
+        if given not in names:
+            raise KeyError(f"No {kind} {given!r}. There is: {', '.join(names) or 'none'}")
+        return given
+    if len(names) != 1:
+        raise ValueError(f"Name one {kind}: {', '.join(names) or 'there is none'}")
+    return names[0]
+
+
+def leaderboard(project, experimenter=None, collector=None, **options):
+    experimenter = _chosen('Experimenter', project.list_experimenters(), experimenter)
+    collector = _chosen('MetricCollector with scores', list(_metrics(project, experimenter)), collector)
+    board = project.analysis.metric(experimenter, collector).leaderboard(**options)
+    return {'experimenter': experimenter, 'collector': collector,
+            'trials': json.loads(board.reset_index().to_json(
+                orient='records', double_precision=15, default_handler=str))}
+
+
+def _failure(kind, owner, name, row, info):
+    return {'kind': kind, 'in': owner, 'name': name,
+            'outer_idx': row['outer_idx'], 'inner_idx': row['inner_idx'],
+            **{k: info.get(k) for k in ('type', 'message', 'traceback')}}
+
+
+def _node_failures(kind, owner, store, names):
+    return [_failure(kind, owner, r['node_name'], r, error_payload(r['info']))
+            for r in store.get_hist() if r['status'] == 'error' and r['node_name'] in names]
+
+
+def errors(project, experimenter=None):
+    names = project.list_experimenters()
+    if experimenter is not None:
+        names = [_chosen('Experimenter', names, experimenter)]
+    found = []
+    for name in names:
+        owner = format_ref('exp', name)
+        e = project._experimenter_records(name)
+        found += _node_failures('node', owner, e.node_store, e.pipeline.topo_order())
+        found += [_failure('trial', owner, r['trial_name'], r, r) for r in project.error_trials(name)]
+        path = e.path / 'collectors'
+        if (path / 'collect_hist.db').exists():
+            found += [{**_failure('collector', owner, r['node_name'], r, r['info'] or {}),
+                       'collector': r['collector_name']} for r in CollectHist(path).get_errors()]
+    if experimenter is None:
+        for name in project.list_trainers():
+            owner = format_ref('trainer', name)
+            t = project._trainer_records(name)
+            found += _node_failures('node', owner, t.node_store, t.pipeline.topo_order())
+            found += _node_failures('predictor', owner, NodeStore(t.path / '__predictors'),
+                                    t.predictor_names())
+    return found
+
+
+def show(project, kind, target):
+    name, version = split_version(target)
+    owner, _, item = target.partition('/')
+    if kind == 'trial':
+        return trial(project, target)
+    if kind == 'exp':
+        return experimenter(project, target)
+    if kind == 'data':
+        return dataset(project, name, version)
+    if kind == 'pipeline' and target[:1] == 'v' and target[1:].isdigit():
+        return pipeline(project, int(target[1:]))
+    if kind == 'node':
+        published = pipeline(project, version)
+        rows = [{'pipeline_version': published['version'], **n}
+                for n in published['nodes'] if n['name'] == name]
+    elif kind == 'trainer':
+        rows = [t for t in trainers(project) if t['name'] == target]
+    elif kind == 'predictor':
+        rows = [p for t in trainers(project) if t['name'] == owner
+                for p in t['predictors'] if p['name'] == item]
+    elif kind == 'collector' and owner in project.list_experimenters():
+        rows = [c for c in _collected(project, owner) if c['name'] == item]
+    else:
+        rows = []
+    if not rows:
+        raise KeyError(f"Nothing to show for {format_ref(kind, target)}")
+    return rows[0]
 
 
 def experimenters(project):

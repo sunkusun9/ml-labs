@@ -30,6 +30,24 @@ It can run while a notebook works on the same project. Reload the page to see wh
 
 Only your own computer can connect to it. For a project on another machine, run mllabd there and forward the port: `ssh -L 8765:localhost:8765 server`.
 
+## The mllabs command
+
+While mllabd runs, the `mllabs` command asks it about the project from a terminal:
+
+```
+mllabs status                          # what is built, run and outdated
+mllabs ls trials --exp cv              # also issues, probes, experimenters, datasets, pipelines, trainers
+mllabs show trial:b16                  # any reference: issue:3, node:std/v2, collector:cv/auc, ...
+mllabs leaderboard cv auc --params     # Trials ranked by a metric, with the params that differ
+mllabs errors --traceback              # failed nodes, Trials, Predictors and collections
+```
+
+- `--json` prints the full answer as JSON. A problem is written to stderr, and the exit code is not zero.
+- The project is `./prj`. Use `--project` or the `MLLABS_PROJECT` variable for another folder.
+- The command never opens the project itself. Without a server it says how to start one.
+- mllabd writes its address and a token to `__server.json` in the project folder, readable only by you, and removes it when it stops.
+- `status` and `leaderboard` import the metric functions of the project's Collectors. If those are in your own module, start mllabd in the folder that has it.
+
 ## Working on mllabd
 
 The pages are a React app in `mllabd/frontend`. A checkout of the repository has to build them once, which needs Node.js:

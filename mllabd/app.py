@@ -1,17 +1,18 @@
 import mimetypes
+import secrets
 import sqlite3
 import tempfile
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
-from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from markdown_it import MarkdownIt
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from mllabs import Project
-from mllabs._refs import format_ref, replace_links
+from mllabs._refs import format_ref, parse_ref, replace_links
 
 from . import records
 from .records import as_text
@@ -44,7 +45,8 @@ def _issue(issue):
     def link(name, raw):
         return f'/api/issues/{issue.id}/files/{quote(name)}' if name in files else raw
 
-    return {**issue._summary(), 'html': _markdown.render(replace_links(issue.text, link)),
+    return {**issue._summary(), 'text': issue.text,
+            'html': _markdown.render(replace_links(issue.text, link)),
             'refs': issue.refs, 'files': files}
 
 
@@ -67,11 +69,38 @@ def _probe_value(probe, key, stored):
             table = value.to_frame() if stored['kind'] == 'Series' else value
             head = table.head(TABLE_ROWS)
             shown['rows'] = len(table)
-            shown['html'] = (head.to_html(border=0) if hasattr(head, 'to_html')
-                             else head._repr_html_())
+            pandas = hasattr(head, 'to_html')
+            shown['html'] = head.to_html(border=0) if pandas else head._repr_html_()
+            shown['table'] = head.to_string() if pandas else str(head)
         except Exception as e:
             shown['error'] = f'{type(e).__name__}: {e}'
     return shown
+
+
+def _probe(project, name, number=None):
+    p = project.probes.get(name, number)
+    return {**_probe_summary(p._summary()), 'code': p.code, 'error': p.error,
+            'values': [_probe_value(p, k, v) for k, v in p._meta['values'].items()],
+            'mentioned_by': project.issues.list(ref=format_ref('probe', f'{name}/{p.number}'))}
+
+
+def _show(project, ref):
+    kind, target = parse_ref(ref if ref.startswith('@') else '@' + ref)
+    if kind == 'issue' and target.isdigit():
+        found = _issue(project.issues.get(int(target)))
+        found.pop('html')
+    elif kind == 'probe':
+        name, _, number = target.partition('/')
+        if number and not number.isdigit():
+            raise KeyError(f"No probe record {target!r}, expected 'name/number'")
+        found = _probe(project, name, int(number) if number else None)
+        for value in found['values']:
+            value.pop('html', None)
+    else:
+        found = records.show(project, kind, target)
+    mentions = project.issues.list(ref=format_ref(kind, target))
+    return {'ref': format_ref(kind, target), **found,
+            'mentioned_by': [i for i in mentions if kind != 'issue' or i['id'] != found['id']]}
 
 
 async def _received(files, write):
@@ -85,11 +114,15 @@ async def _received(files, write):
         return write(paths)
 
 
-def create_app(project):
+def create_app(project, token=None):
     app = FastAPI(title='mllabd', docs_url=None, redoc_url=None, openapi_url=None)
 
     @app.middleware('http')
     async def guard(request: Request, call_next):
+        given = request.headers.get('authorization')
+        if given is not None and not secrets.compare_digest(
+                given.encode(), f'Bearer {token}'.encode()):
+            return JSONResponse({'detail': 'Refused: the token is not for this server'}, 401)
         if request.method not in ('GET', 'HEAD'):
             origin = request.headers.get('origin')
             if origin is None or urlsplit(origin).netloc != request.headers.get('host'):
@@ -121,6 +154,30 @@ def create_app(project):
     async def unreadable(request, e):
         return JSONResponse({'detail': f"Cannot read the project's records: {e}. It may have been "
                                        f"written by another version of mllabs."}, 500)
+
+    @app.exception_handler(ImportError)
+    async def not_importable(request, e):
+        return JSONResponse({'detail': f"A Collector of this project needs a module that cannot be "
+                                       f"imported: {e}. Start mllabd in the folder that has it."}, 500)
+
+    @app.get('/api/status')
+    async def status():
+        return project.status()
+
+    @app.get('/api/leaderboard')
+    async def leaderboard(experimenter: str = None, collector: str = None, sort: str = 'test',
+                          ascending: bool = False, params: bool = False,
+                          trial: list[str] = Query(None)):
+        return records.leaderboard(project, experimenter, collector, trials=trial, sort=sort,
+                                   ascending=ascending, params=params)
+
+    @app.get('/api/errors')
+    async def errors(experimenter: str = None):
+        return records.errors(project, experimenter)
+
+    @app.get('/api/show')
+    async def show(ref: str):
+        return _show(project, ref)
 
     @app.get('/api/project')
     async def about():
@@ -166,10 +223,7 @@ def create_app(project):
 
     @app.get('/api/probes/{name}/{number}')
     async def probe(name: str, number: int):
-        p = project.probes.get(name, number)
-        return {**_probe_summary(p._summary()), 'code': p.code, 'error': p.error,
-                'values': [_probe_value(p, k, v) for k, v in p._meta['values'].items()],
-                'mentioned_by': project.issues.list(ref=format_ref('probe', f'{name}/{number}'))}
+        return _probe(project, name, number)
 
     @app.get('/api/probes/{name}/{number}/files/{file}')
     async def probe_file(name: str, number: int, file: str):

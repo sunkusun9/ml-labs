@@ -1,0 +1,306 @@
+import argparse
+import json
+import os
+import signal
+import sys
+import unicodedata
+from pathlib import Path
+from urllib import error, parse, request
+
+SERVER_FILE = '__server.json'
+TIMEOUT = 60
+LISTS = {
+    'trials': '/api/trials', 'issues': '/api/issues', 'probes': '/api/probes',
+    'experimenters': '/api/experimenters', 'datasets': '/api/datasets',
+    'pipelines': '/api/pipeline', 'trainers': '/api/trainers',
+}
+
+
+class ClientError(Exception):
+    pass
+
+
+class Server:
+
+    def __init__(self, project):
+        self.project = Path(project)
+        if not (self.project / 'project.db').is_file():
+            raise ClientError(f"No mllabs project at {self.project.absolute()}. "
+                              f"Name its folder with --project.")
+        try:
+            found = json.loads((self.project / SERVER_FILE).read_text(encoding='utf-8'))
+            self.url, self.token = found['url'], found['token']
+        except (OSError, ValueError, KeyError):
+            raise self._not_running() from None
+        self._opener = request.build_opener(request.ProxyHandler({}))
+
+    def _not_running(self):
+        return ClientError(f"No server is running for {self.project.absolute()}. "
+                           f"Start one with: mllabd {self.project}")
+
+    def get(self, path, **params):
+        query = parse.urlencode({k: v for k, v in params.items() if v is not None}, doseq=True)
+        asked = request.Request(f'{self.url}{path}' + (f'?{query}' if query else ''),
+                                headers={'Authorization': f'Bearer {self.token}'})
+        try:
+            with self._opener.open(asked, timeout=TIMEOUT) as answer:
+                return json.load(answer)
+        except error.HTTPError as e:
+            if e.code == 401:
+                raise self._not_running() from None
+            try:
+                detail = json.load(e)['detail']
+            except (ValueError, KeyError, TypeError):
+                detail = f'the server failed ({e.code}); its terminal says why'
+            raise ClientError(detail if isinstance(detail, str) else json.dumps(detail)) from None
+        except (OSError, ValueError) as e:
+            if isinstance(getattr(e, 'reason', e), TimeoutError):
+                raise ClientError(f'The server did not answer within {TIMEOUT} seconds') from None
+            raise self._not_running() from None
+
+
+def _cell(value):
+    if value is None:
+        return '-'
+    if isinstance(value, bool):
+        return 'yes' if value else 'no'
+    if isinstance(value, float):
+        return f'{value:.6g}'
+    if isinstance(value, dict):
+        if value.get('message') is not None:
+            return _cell(f"{value.get('type')}: {value['message']}")
+        return ', '.join(f'{k}={_cell(v)}' for k, v in value.items())
+    if isinstance(value, list):
+        return ', '.join(_cell(v) for v in value)
+    return ' '.join(str(value).split())
+
+
+def _short(value, limit=60):
+    text = _cell(value)
+    return text if len(text) <= limit else text[:limit - 3] + '...'
+
+
+def _width(text):
+    return sum(2 if unicodedata.east_asian_width(c) in 'WF' else 1 for c in text)
+
+
+def _table(rows, columns=None, indent=''):
+    columns = columns or list(dict.fromkeys(k for row in rows for k in row))
+    lines = [list(columns)] + [[_cell(row.get(c)) for c in columns] for row in rows]
+    widths = [max(_width(line[i]) for line in lines) for i in range(len(columns))]
+    for line in lines:
+        print((indent + '  '.join(c + ' ' * (w - _width(c)) for c, w in zip(line, widths))).rstrip())
+
+
+def _is_rows(value):
+    return isinstance(value, list) and bool(value) and all(isinstance(v, dict) for v in value)
+
+
+def _record(record, indent=''):
+    for key, value in record.items():
+        if value is None or value == '' or value == [] or value == {}:
+            continue
+        inner = indent + '  '
+        if isinstance(value, str) and '\n' in value.strip():
+            print(f'{indent}{key}:')
+            print('\n'.join(inner + line for line in value.strip('\n').split('\n')))
+        elif isinstance(value, dict):
+            print(f'{indent}{key}:')
+            _record(value, inner)
+        elif _is_rows(value):
+            print(f'{indent}{key}:')
+            if any(_is_rows(v) or isinstance(v, str) and '\n' in v
+                   for row in value for v in row.values()):
+                for i, row in enumerate(value):
+                    if i:
+                        print()
+                    _record(row, inner)
+            else:
+                _table(value, indent=inner)
+        else:
+            print(f'{indent}{key}: {_cell(value)}')
+
+
+def _binding(run):
+    parts = []
+    for kind in ('data', 'pipeline'):
+        name = f"{run['data']} " if kind == 'data' else 'pipeline '
+        version, latest = run[f'{kind}_version'], run[f'{kind}_latest']
+        parts.append(f'{name}v{version}' + (f' (latest v{latest})' if latest != version else ''))
+    return ', '.join(parts)
+
+
+def _counts(run, prefix):
+    return ', '.join(f"{n} {k[len(prefix):].replace('_', ' ')}"
+                     for k, n in run.items() if k.startswith(prefix) and n) or 'none'
+
+
+def _print_status(found):
+    pipeline = found['pipeline']
+    print(f"pipeline v{pipeline['latest']}" + (', with unpublished edits' * pipeline['unpublished']))
+    print('datasets ' + (', '.join(f'{n} v{v}' for n, v in found['datasets'].items()) or 'none'))
+    for name, run in found['experimenters'].items():
+        print(f'\nexperimenter {name}: {_binding(run)}')
+        print(f"  nodes: {_counts(run, 'nodes_')}")
+        print(f"  trials: {_counts(run, 'trials_')}")
+    for name, run in found['trainers'].items():
+        print(f'\ntrainer {name}: {_binding(run)}')
+        print(f"  nodes: {_counts(run, 'nodes_')}")
+        print(f"  predictors: {_counts(run, 'predictors_')}")
+
+
+def _print_list(kind, found):
+    if kind == 'trials':
+        experimenter = found['experimenter']
+        metrics = experimenter['metrics'] if experimenter else []
+        if experimenter:
+            print(f"experimenter {experimenter['name']}"
+                  + (f" (of {', '.join(found['experimenters'])})" if len(found['experimenters']) > 1 else ''))
+        rows = [{**t, 'folds': f"{t['folds']}/{found['folds']}",
+                 'processor': t['processor'].rpartition('.')[2],
+                 **{m: (t['scores'].get(m) or {}).get('test') for m in metrics}}
+                for t in found['trials']]
+        columns = ['name', 'state', 'folds', *metrics, 'processor', 'grp', 'pipeline_version', 'desc']
+    elif kind == 'experimenters':
+        rows = [{**e, 'data': f"{e['data_name']}/v{e['data_version']}",
+                 'trials': _cell({k: len(v) for k, v in e['trials'].items() if v})} for e in found]
+        columns = ['name', 'data', 'pipeline_version', 'folds', 'trials', 'metrics', 'title']
+    elif kind == 'trainers':
+        rows = [{**t, 'data': f"{t['data_name']}/v{t['data_version']}",
+                 'predictors': _cell({p['name']: p['status'] for p in t['predictors']})} for t in found]
+        columns = ['name', 'data', 'pipeline_version', 'predictors']
+    elif kind == 'pipelines':
+        rows, columns = [{'version': f'v{v}'} for v in found], ['version']
+    else:
+        rows = found
+        if kind == 'probes':
+            rows = [{**p, 'params': _short(p['params']), 'values': _short(p['values'])} for p in found]
+        columns = {'issues': ['id', 'status', 'title', 'created'],
+                   'probes': ['name', 'number', 'status', 'started_at', 'params', 'values'],
+                   'datasets': ['name', 'version', 'n_rows', 'columns', 'created_at', 'note']}[kind]
+    _table(rows, columns) if rows else print(f'No {kind}')
+
+
+def _print_shown(found):
+    if found['ref'].startswith('@issue:'):
+        print(f"#{found['id']} {found['title']}\n{found['status']}, created {found['created']}\n")
+        print(found['text'].strip())
+        found = {k: found[k] for k in ('files', 'mentioned_by')}
+        if any(found.values()):
+            print()
+    _record(found)
+
+
+def _print_board(found):
+    print(f"experimenter {found['experimenter']}, {found['collector']}")
+    rows = found['trials']
+    columns = [c for c in dict.fromkeys(k for row in rows for k in row)
+               if any(row.get(c) not in (None, []) for row in rows)]
+    _table(rows, columns) if rows else print('No scores')
+
+
+def _print_errors(found, traceback):
+    if not found:
+        print('No errors')
+    grouped = {}
+    for row in found:
+        key = (row['kind'], row['in'], row['name'], row.get('collector'), row['type'], row['message'])
+        grouped.setdefault(key, []).append(row)
+    for (kind, owner, name, collector, type_, message), rows in grouped.items():
+        folds = ', '.join(f"{r['outer_idx']}/{r['inner_idx']}" for r in rows)
+        label = f'{kind} {collector} on {name}' if collector else f'{kind} {name}'
+        print(f'{label} in {owner}, fold {folds}')
+        print(f'  {type_}: {_cell(message)}')
+        if traceback and rows[0]['traceback']:
+            print('\n'.join('  ' + line for line in rows[0]['traceback'].rstrip().split('\n')))
+
+
+def _ls(server, args):
+    params = {}
+    if args.exp is not None:
+        if args.kind != 'trials':
+            raise ClientError('--exp is for trials')
+        params['experimenter'] = args.exp
+    if args.ref is not None:
+        if args.kind != 'issues':
+            raise ClientError('--ref is for issues')
+        params['ref'] = args.ref if args.ref.startswith('@') else '@' + args.ref
+    found = server.get(LISTS[args.kind], **params)
+    if args.status is not None:
+        if args.kind == 'trials':
+            found['trials'] = [t for t in found['trials'] if t['state'] == args.status]
+        elif args.kind in ('issues', 'probes'):
+            found = [r for r in found if r['status'] == args.status]
+        else:
+            raise ClientError('--status is for trials, issues and probes')
+    return found
+
+
+def _parser():
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument('--project', default=os.environ.get('MLLABS_PROJECT') or './prj', metavar='DIR',
+                        help='project folder (default: $MLLABS_PROJECT or ./prj)')
+    common.add_argument('--json', action='store_true', help='print the full answer as JSON')
+
+    parser = argparse.ArgumentParser(
+        prog='mllabs', description='Ask the mllabd server about its project.')
+    commands = parser.add_subparsers(dest='command', required=True, metavar='command')
+
+    def add(name, help):
+        return commands.add_parser(name, help=help, description=help, parents=[common])
+
+    add('status', 'what is built, run and outdated')
+    ls = add('ls', 'list one kind of thing')
+    ls.add_argument('kind', choices=LISTS)
+    ls.add_argument('--exp', metavar='NAME', help='trials: in this Experimenter (default: the first)')
+    ls.add_argument('--status', help='trials, issues, probes: only those with this status')
+    ls.add_argument('--ref', help='issues: only those that mention this, e.g. trial:b16')
+    show = add('show', 'show one thing in full')
+    show.add_argument('ref', help='trial:b16, issue:3, probe:name, exp:cv, node:std, data:train, '
+                                  'pipeline:v2, trainer:final, collector:cv/auc, predictor:final/b16')
+    board = add('leaderboard', "rank an Experimenter's Trials by a metric")
+    board.add_argument('experimenter', nargs='?', help='may be left out if there is only one')
+    board.add_argument('collector', nargs='?', help='a MetricCollector, may be left out if there is only one')
+    board.add_argument('--trial', action='append', metavar='NAME', help='only this Trial, repeatable')
+    board.add_argument('--sort', default='test', metavar='SPLIT', help='split to sort by (default: test)')
+    board.add_argument('--ascending', action='store_true', help='a lower score is better')
+    board.add_argument('--params', action='store_true', help='show the params that differ')
+    errors = add('errors', 'what failed, and why')
+    errors.add_argument('experimenter', nargs='?', help='only in this Experimenter')
+    errors.add_argument('--traceback', action='store_true')
+    return parser
+
+
+def _run(args):
+    server = Server(args.project)
+    if args.command == 'status':
+        found, show = server.get('/api/status'), _print_status
+    elif args.command == 'ls':
+        found, show = _ls(server, args), lambda found: _print_list(args.kind, found)
+    elif args.command == 'show':
+        found, show = server.get('/api/show', ref=args.ref), _print_shown
+    elif args.command == 'leaderboard':
+        found, show = server.get(
+            '/api/leaderboard', experimenter=args.experimenter, collector=args.collector,
+            trial=args.trial, sort=args.sort, ascending=args.ascending, params=args.params), _print_board
+    else:
+        found = server.get('/api/errors', experimenter=args.experimenter)
+        show = lambda found: _print_errors(found, args.traceback)
+    if args.json:
+        print(json.dumps(found, ensure_ascii=False, indent=1))
+    else:
+        show(found)
+
+
+def main(argv=None):
+    if hasattr(signal, 'SIGPIPE'):
+        signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+    args = _parser().parse_args(argv)
+    try:
+        _run(args)
+    except ClientError as e:
+        sys.exit(f'mllabs: {e}')
+
+
+if __name__ == '__main__':
+    main()

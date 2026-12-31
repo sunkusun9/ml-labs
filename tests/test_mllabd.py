@@ -1,5 +1,10 @@
+import json
+import os
 import sqlite3
+import subprocess
+import sys
 import threading
+from pathlib import Path
 
 import pandas as pd
 import pytest
@@ -9,13 +14,15 @@ pytest.importorskip('fastapi')
 pytest.importorskip('httpx')
 pytest.importorskip('markdown_it')
 pytest.importorskip('multipart')
+uvicorn = pytest.importorskip('uvicorn')
 
 from fastapi.testclient import TestClient
 
-from mllabd.__main__ import main
+from mllabd.__main__ import announced, main
 from mllabd.app import create_app, open_project
 from mllabs import LockedError, Project, Trial, _issues
 from mllabs._lock import OperationLock
+from mllabs_client import LISTS as client_lists, main as client_main
 
 URL = 'http://127.0.0.1:8765'
 PNG = b'\x89PNG fake'
@@ -294,3 +301,152 @@ class TestIssueLock:
                 Project(project.path).issues.note(1, 'x')
             assert client.post('/api/issues/1/note', data={'text': 'x'}).status_code == 409
         assert project.issues.get(1).text == ''
+
+
+@pytest.fixture(scope='class')
+def serve():
+    running = []
+
+    def start(project, token='secret'):
+        config = uvicorn.Config(create_app(project, token), host='127.0.0.1', port=0,
+                                log_level='warning', lifespan='off')
+        sock = config.bind_socket()
+        sock.listen()
+        server = uvicorn.Server(config)
+        thread = threading.Thread(target=server.run, kwargs={'sockets': [sock]})
+        thread.start()
+        running.append((server, thread))
+        return f'http://127.0.0.1:{sock.getsockname()[1]}'
+    yield start
+    for server, thread in running:
+        server.should_exit = True
+        thread.join(10)
+
+
+class TestClientCommand:
+    @pytest.fixture(scope='class')
+    def path(self, worked, serve):
+        worked.issues.add('Depth', '@trial:good 얕은 트리')
+        worked.issues.add('Other', '')
+        worked.probes.run('p', probe)
+        e = worked.experimenters['cv']
+        e.collectors.hist.record('acc', 'good', 0, 0, status='error', info={
+            'phase': 'collect', 'type': 'E', 'message': 'm', 'traceback': 'T'})
+        reopened = Project(worked.path)
+
+        def no_data(*args):
+            raise AssertionError('read a dataset')
+        reopened.datasets.get = no_data
+        with announced(worked.path, serve(reopened), 'secret'):
+            yield str(worked.path)
+
+    @pytest.fixture
+    def run(self, path, capsys):
+        def run(*args):
+            client_main([*args, '--project', path])
+            return capsys.readouterr().out
+        return run
+
+    @pytest.fixture
+    def answer(self, run):
+        return lambda *args: json.loads(run(*args, '--json'))
+
+    def test_status(self, run, answer, worked):
+        assert answer('status') == worked.status()
+        shown = run('status')
+        assert 'experimenter idle: train v1 (latest v2), pipeline v1' in shown
+        assert 'trials: 1 done, 1 error, 1 not started' in shown
+
+    @pytest.mark.parametrize('kind', client_lists)
+    def test_ls(self, run, answer, kind):
+        assert answer('ls', kind)
+        assert len(run('ls', kind).splitlines()) >= 2
+
+    def test_ls_filters(self, run, answer):
+        assert [t['name'] for t in answer('ls', 'trials', '--status', 'error')['trials']] == ['bad']
+        assert answer('ls', 'trials', '--exp', 'idle')['folds'] == 6
+        assert [i['id'] for i in answer('ls', 'issues', '--ref', 'trial:good')] == [1]
+        assert run('ls', 'issues', '--status', 'supported') == 'No issues\n'
+        with pytest.raises(SystemExit, match='--ref is for issues'):
+            run('ls', 'trials', '--ref', 'trial:good')
+
+    @pytest.mark.parametrize('ref, expected', [
+        ('trial:good', 'max_depth: 2'), ('@trial:good', 'Depth'), ('trial:{한글 a/b}', '한글 a/b'),
+        ('issue:1', '@trial:good 얕은 트리'), ('probe:p', 'def probe'), ('probe:p/1', '<b>'),
+        ('exp:cv', 'KFold(n_splits=4'), ('node:std2', 'std:(*)'), ('node:std2/v1', 'std:(*)'),
+        ('data:train', 'flat f2'), ('data:train/v1', 'version: 1'), ('pipeline:v1', 'std2'),
+        ('trainer:full', 'good'), ('collector:cv/acc', 'accuracy_score'),
+        ('predictor:full/good', 'src_trial: good')])
+    def test_show(self, run, ref, expected):
+        assert expected in run('show', ref)
+
+    @pytest.mark.parametrize('ref', ['trial:no', 'issue:9', 'issue:x', 'probe:no', 'probe:p/x', 'exp:no',
+                                     'node:no', 'node:std/v9', 'data:no', 'pipeline:v9', 'pipeline:1',
+                                     'trainer:no', 'collector:cv/no', 'collector:no/a',
+                                     'predictor:full/no', 'file:1/x', 'nokind:x', 'plain'])
+    def test_show_what_is_not_there(self, run, ref, capsys):
+        with pytest.raises(SystemExit) as e:
+            run('show', ref)
+        assert str(e.value.code).startswith('mllabs: ') and 'server failed' not in e.value.code
+
+    def test_leaderboard(self, run, answer, worked):
+        found = answer('leaderboard', 'cv', 'acc', '--params')
+        board = worked.analysis.metric('cv', 'acc').leaderboard(params=True)
+        assert [(t['trial'], t['test']) for t in found['trials']] == list(board['test'].items())
+        assert 'DecisionTreeClassifier' in run('leaderboard', 'cv')
+        for args, why in [((), 'cv, idle'), (('no',), "No Experimenter 'no'"), (('idle',), 'there is none'),
+                          (('cv', '--trial', 'no'), 'No such Trial'), (('cv', '--sort', 'x'), 'collected splits')]:
+            with pytest.raises(SystemExit, match=why):
+                run('leaderboard', *args)
+
+    def test_errors(self, run, answer):
+        found = answer('errors')
+        assert {(r['kind'], r['name']) for r in found} == {('trial', 'bad'), ('collector', 'good')}
+        assert answer('errors', 'idle') == []
+        shown = run('errors')
+        assert 'trial bad in @exp:cv, fold 0/0, 1/0, 2/0, 3/0' in shown
+        assert 'collector acc on good in @exp:cv, fold 0/0' in shown and 'Traceback' not in shown
+        assert 'Traceback' in run('errors', '--traceback')
+
+    def test_a_server_of_another_project_is_not_used(self, path, tmp_path, serve):
+        other = Project(tmp_path / 'prj')
+        url = json.loads((Path(path) / '__server.json').read_text())['url']
+        with announced(other.path, url, 'stale'):
+            with pytest.raises(SystemExit, match='No server is running'):
+                client_main(['status', '--project', str(other.path)])
+
+    def test_without_a_server(self, project, tmp_path):
+        with pytest.raises(SystemExit, match='Start one with: mllabd'):
+            client_main(['status', '--project', str(project.path)])
+        with announced(project.path, 'http://127.0.0.1:9', 'x'):
+            with pytest.raises(SystemExit, match='No server is running'):
+                client_main(['status', '--project', str(project.path)])
+        with pytest.raises(SystemExit, match='No mllabs project'):
+            client_main(['status', '--project', str(tmp_path / 'no')])
+        assert not (tmp_path / 'no').exists()
+
+    def test_a_missing_module_is_named(self, project, serve):
+        project.datasets.set('train', pd.DataFrame({'f1': range(8), 't': [0, 1] * 4}))
+        e = project.set_experimenter('cv', 'train', sp=KFold(2))
+        e.collectors.set_collector('m', 'mllabs.collector.MetricCollector', 'mllabs.Connector', params={
+            'output_var': None, 'metric_func': {'__callable__': 'sklearn.metrics.accuracy_score'}})
+        with sqlite3.connect(e.collectors.path / 'collectors.db') as conn:
+            conn.execute("UPDATE collectors SET params = replace(params, 'sklearn.metrics', 'no_such_module')")
+        with announced(project.path, serve(Project(project.path)), 'secret'):
+            with pytest.raises(SystemExit, match='no_such_module.*Start mllabd in the folder'):
+                client_main(['status', '--project', str(project.path)])
+            client_main(['errors', '--project', str(project.path)])
+
+    def test_the_server_file(self, project):
+        path = project.path / '__server.json'
+        with announced(project.path, 'u', 't'):
+            if os.name == 'posix':
+                assert path.stat().st_mode & 0o777 == 0o600
+            with announced(project.path, 'u2', 't2'):
+                assert json.loads(path.read_text())['url'] == 'u2'
+        assert not path.exists()
+
+    def test_the_client_does_not_import_the_library(self):
+        code = ("import sys, mllabs_client; "
+                "sys.exit(bool({'mllabs', 'pandas', 'numpy'} & set(sys.modules)))")
+        assert subprocess.run([sys.executable, '-c', code]).returncode == 0
