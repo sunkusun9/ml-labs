@@ -105,6 +105,21 @@ def resolve_common_status(statuses):
     return statuses.pop() if len(statuses) == 1 else 'inconsistent'
 
 
+def blend_weights(name, parts):
+    if isinstance(parts, str):
+        parts = [parts]
+    if not isinstance(parts, dict):
+        parts = list(parts)
+        if len(set(parts)) != len(parts):
+            raise ValueError(f"blend '{name}' names a prediction twice: {parts}")
+        parts = dict.fromkeys(parts, 1.0)
+    if not parts:
+        raise ValueError(f"blend '{name}' is empty")
+    if sum(parts.values()) <= 0:
+        raise ValueError(f"blend '{name}': weights must add up to more than 0, got {parts}")
+    return parts
+
+
 def error_payload(info):
     """A history row's failure, flattened to ``type``/``message``/``traceback``.
 

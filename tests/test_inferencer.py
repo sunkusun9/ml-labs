@@ -194,6 +194,80 @@ class TestProcess:
             pd.testing.assert_frame_equal(a, b)
 
 
+class TestBlends:
+    @pytest.fixture
+    def trainer(self, tmp_path, pipeline, sample_data):
+        trainer = _make_trainer(pipeline, 't_blend', sample_data, tmp_path / 'trainer_blend',
+                                splitter=KFold(n_splits=2, shuffle=True, random_state=0))
+        trainer.set_pipeline(pipeline.build())
+        trainer.train([
+            Predictor(f'p{d}', DT, DT_EDGES, method='predict_proba',
+                      params={'max_depth': d, 'random_state': 0}) for d in (1, 2, 3)
+        ] + [
+            _dt('labels'),
+            Predictor('reg', 'sklearn.tree.DecisionTreeRegressor', DT_EDGES, method='predict',
+                      params={'max_depth': 2, 'random_state': 0}),
+        ])
+        return trainer
+
+    def test_weighted_means_of_predictors(self, trainer, sample_data):
+        inf = trainer.to_inferencer()
+        p1, p2, p3 = (inf.process(sample_data, nodes=n).to_numpy() for n in ('p1', 'p2', 'p3'))
+        result = inf.process(sample_data, blends={'even': ['p3', 'p1'], 'own': {'p1': 1, 'p2': 3},
+                                                  'one': 'p3'})
+        assert list(result.columns) == ['even__target_0', 'even__target_1', 'own__target_0',
+                                        'own__target_1', 'one__target_0', 'one__target_1']
+        np.testing.assert_allclose(
+            result, np.hstack([(p1 + p3) / 2, (p1 + 3 * p2) / 4, p3]))
+        assert result.index.equals(sample_data.index)
+
+    def test_each_split_is_blended_before_agg(self, trainer, sample_data):
+        inf = trainer.to_inferencer(v='-1:')
+        parts = [inf.process(sample_data, agg=None, nodes=n) for n in ('p1', 'p2')]
+        result = inf.process(sample_data, agg=None, blends={'b': ['p1', 'p2']})
+        assert len(result) == 2 and list(result[0].columns) == ['b__target_1']
+        for r, a, b in zip(result, *parts):
+            np.testing.assert_allclose(r, (a.to_numpy() + b.to_numpy()) / 2)
+
+    def test_regression_predictions_have_a_mean(self, trainer, sample_data):
+        inf = trainer.to_inferencer()
+        assert list(inf.process(sample_data, blends={'b': 'reg'}).columns) == ['b__target']
+
+    @pytest.mark.parametrize('blends, match', [
+        ({}, 'blends is empty'),
+        ({'b': []}, "blend 'b' is empty"),
+        ({'b': ['p1', 'p1']}, 'twice'),
+        ({'b': {'p1': 0}}, 'more than 0'),
+        ({'b': ['p1', 'nope']}, r"Unknown Predictor\(s\): \['nope'\]"),
+        ({'b': ['p1', 'reg']}, 'differ in their output columns'),
+        ({'b': ['labels', 'p1']}, r"\['labels'\] give class labels"),
+    ])
+    def test_refused(self, trainer, sample_data, blends, match):
+        with pytest.raises(ValueError, match=match):
+            trainer.to_inferencer().process(sample_data, blends=blends)
+
+    def test_nodes_and_blends_are_exclusive(self, trainer, sample_data):
+        with pytest.raises(ValueError, match='either nodes or blends'):
+            trainer.to_inferencer().process(sample_data, nodes='p1', blends={'b': 'p1'})
+
+    @pytest.mark.parametrize('kind', ['polars', 'numpy'])
+    def test_other_data_libraries(self, tmp_path, sample_data, kind):
+        if kind == 'polars':
+            data = pytest.importorskip('polars').from_pandas(sample_data)
+            edges = {'X': '{f1, f2, f3}', 'y': '{target}'}
+        else:
+            data = sample_data.to_numpy()
+            edges = {'X': ':3', 'y': '3:'}
+        trainer = _make_trainer(None, 't', data, tmp_path / 'trainer_other')
+        trainer.train([Predictor(f'p{d}', DT, edges, method='predict_proba',
+                                 params={'max_depth': d, 'random_state': 0}) for d in (1, 2)])
+        inf = trainer.to_inferencer()
+        p1, p2 = (np.asarray(inf.process(data, nodes=n)) for n in ('p1', 'p2'))
+        result = inf.process(data, blends={'b': ['p1', 'p2']})
+        assert type(result) is type(data)
+        np.testing.assert_allclose(np.asarray(result), (p1 + p2) / 2)
+
+
 class TestSaveLoad:
     def test_save_load_roundtrip(self, trained_trainer, tmp_path):
         inf = trained_trainer.to_inferencer()

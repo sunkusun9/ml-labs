@@ -72,6 +72,13 @@ One row per blend: the score of each outer fold and their `mean`. `base` is a bl
 - `extra` needs a splitter that tests each row at most once, such as `KFold`.
 - `method` chooses how inner folds are combined, as in `get_dataset`.
 
+To predict with the blend you chose, promote its Trials and pass the same weights to [`Inferencer.process(blends=)`](../serving/inferencer.md#blending-predictors). For a Trial group, get the names from the project:
+
+```python
+names = [t.name for t in project.trials.list_trials(grp='nn')]
+project.promote('final', names, experimenter='cv')
+```
+
 When you test an idea outside the project, refit its baseline there too and pass both in `extra`. If the baseline does not match its Trial, the setup differs and so does any gain you measure:
 
 ```python

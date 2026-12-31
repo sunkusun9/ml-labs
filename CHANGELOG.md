@@ -51,6 +51,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   **params)` runs a function that takes the project and stores its code,
   arguments and results as a numbered record, and `run_many()` does so for a
   list of arguments. Issues refer to a record with `@probe:name` (#183)
+- `Inferencer.process(data, blends={name: parts})` returns weighted means of
+  Predictors, such as one model over several seeds. `parts` is written as in
+  `score()` (#180)
 
 ### Changed
 

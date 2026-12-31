@@ -1,6 +1,9 @@
 import pickle as pkl
 from pathlib import Path
 
+import numpy as np
+
+from ._common import blend_weights
 from ._data_wrapper import wrap, unwrap
 from ._edge_dsl import parse, eval_expr
 from ._flow import InferenceDataFlow
@@ -54,7 +57,41 @@ class Inferencer:
             raise ValueError(f"Unknown Predictor(s): {unknown}; this Inferencer has {self.selected_predictors}")
         return [n for n in self.selected_predictors if n in set(nodes)]
 
-    def process(self, data, agg='mean', nodes=None):
+    def _resolve_blends(self, blends):
+        if not blends:
+            raise ValueError("blends is empty")
+        blends = {name: blend_weights(name, parts) for name, parts in blends.items()}
+        heads = self._resolve_heads(list(dict.fromkeys(p for parts in blends.values() for p in parts)))
+        labels = [n for n in heads if self._gives_labels(n)]
+        if labels:
+            raise ValueError(
+                f"Predictor(s) {labels} give class labels, which have no average. "
+                f"Blend Predictors with method='predict_proba'."
+            )
+        return blends, heads
+
+    def _gives_labels(self, name):
+        if self.node_specs[name].method not in ('predict', 'fit_predict'):
+            return False
+        classes = getattr(self.node_objs[name][0].obj, 'classes_', None)
+        return classes is not None and len(classes) > 0
+
+    def _blend(self, blends, outputs):
+        columns = {n: [str(c).removeprefix(f'{n}__') for c in o._column_list()]
+                   for n, o in outputs.items()}
+        blended = []
+        for name, parts in blends.items():
+            if len({tuple(columns[p]) for p in parts}) > 1:
+                raise ValueError(f"blend '{name}': Predictors differ in their output columns: "
+                                 f"{ {p: columns[p] for p in parts} }")
+            first = outputs[next(iter(parts))]
+            values = np.average([outputs[p].to_array().astype(float) for p in parts],
+                                axis=0, weights=list(parts.values()))
+            blended.append(type(first).from_output(
+                values, [f'{name}__{c}' for c in columns[next(iter(parts))]], first.get_index()))
+        return blended
+
+    def process(self, data, agg='mean', nodes=None, blends=None):
         """Run inference on new data and aggregate across splits.
 
         Args:
@@ -65,17 +102,26 @@ class Inferencer:
                 Ignored when ``n_splits == 1``.
             nodes (str | list[str] | None): Predictor node(s) to include.
                 ``None`` (default) uses all selected heads.
+            blends (dict | None): ``{name: parts}`` of weighted means to return
+                instead of the Predictors' own outputs, where *parts* is a
+                Predictor name, a list of them or ``{name: weight}``. Cannot be
+                combined with *nodes*.
 
         Returns:
             DataFrame | list: Aggregated predictions, or a list of per-split
             predictions when ``agg=None``.
         """
-        target_heads = self._resolve_heads(nodes)
+        if blends is None:
+            target_heads = self._resolve_heads(nodes)
+        elif nodes is not None:
+            raise ValueError("Give either nodes or blends: blends already names its Predictors")
+        else:
+            blends, target_heads = self._resolve_blends(blends)
         data = wrap(data)
         results = []
         for split_idx in range(self.n_splits):
             flow = self._make_flow(split_idx)
-            head_outputs = []
+            outputs = {}
             memo = {}
             for name in target_heads:
                 output = flow._resolve(data, name, memo)
@@ -85,7 +131,8 @@ class Inferencer:
                     obj = self.node_objs[name][split_idx]
                     cols = eval_expr(parse(self.v), output, processor=obj)
                     output = output.select_columns(cols)
-                head_outputs.append(output)
+                outputs[name] = output
+            head_outputs = list(outputs.values()) if blends is None else self._blend(blends, outputs)
             if head_outputs:
                 result = (head_outputs[0] if len(head_outputs) == 1
                           else type(head_outputs[0]).concat(head_outputs, axis=1))
