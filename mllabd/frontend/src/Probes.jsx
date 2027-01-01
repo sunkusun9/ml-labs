@@ -1,6 +1,6 @@
 import { lazy, Suspense, useState } from 'react'
 import {
-  Anchor, Code, Group, Image, Loader, Paper, SegmentedControl, Stack, Table, Text, Title,
+  Anchor, Code, Group, Image, Loader, Modal, Paper, SegmentedControl, Stack, Table, Text, Title,
 } from '@mantine/core'
 import { useApi } from './api.js'
 import { Loaded, Mentions, PageTitle, Problem, seconds, Status, When } from './common.jsx'
@@ -18,10 +18,49 @@ export function Pairs({ of }) {
   ))
 }
 
+function Results({ probe: p, onOpen }) {
+  return Object.entries(p.values).map(([key, text]) => {
+    const opens = p.opens[key]
+    if (!opens) return <Pairs key={key} of={{ [key]: text }} />
+    return (
+      <Text key={key} size="sm" className="number">
+        <Text span inherit c="dimmed">{key}</Text>{' '}
+        <Anchor component="button" type="button" inherit onClick={() => onOpen({ probe: p, name: key })} aria-haspopup="dialog">
+          {opens.kind}{opens.chart && ` · ${VISUALS[opens.chart]?.label ?? opens.chart}`}
+        </Anchor>
+      </Text>
+    )
+  })
+}
+
+function Opened({ probe: p, name }) {
+  const base = probeApi(p.name, p.number)
+  const value = useApi(`${base}/value?key=${encodeURIComponent(name)}`)
+  return <Loaded from={value}>{(v) => <Stack gap="xs"><RowCount of={v} /><ValueBody base={base} value={v} /></Stack>}</Loaded>
+}
+
+function ResultWindow({ of, onClose }) {
+  return (
+    <Modal
+      opened={of != null} onClose={onClose} size={1000} transitionProps={{ duration: 0 }}
+      title={of && (
+        <Group gap="sm">
+          <Text fw={600}>{of.name}</Text>
+          <Anchor size="sm" href={`#/probes/${pathOf(of.probe)}`}>{of.probe.name}/{of.probe.number}</Anchor>
+        </Group>
+      )}
+    >
+      {of && <Opened probe={of.probe} name={of.name} />}
+    </Modal>
+  )
+}
+
 export function ProbeList({ name }) {
   const probes = useApi('/api/probes')
+  const [opened, setOpened] = useState(null)
   return (
     <>
+      <ResultWindow of={opened} onClose={() => setOpened(null)} />
       <PageTitle right={name && <Anchor href="#/probes">All probes</Anchor>}>{name ?? 'Probes'}</PageTitle>
       <Loaded from={probes}>
         {(all) => {
@@ -42,7 +81,7 @@ export function ProbeList({ name }) {
                       <Table.Td w={1}><Status value={p.status} /></Table.Td>
                       <Table.Td><Anchor href={`#/probes/${pathOf(p)}`}>{p.name}/{p.number}</Anchor></Table.Td>
                       <Table.Td><Pairs of={p.params} /></Table.Td>
-                      <Table.Td><Pairs of={p.values} /></Table.Td>
+                      <Table.Td><Results probe={p} onOpen={setOpened} /></Table.Td>
                       <Table.Td ta="right"><Text size="sm" className="number">{seconds(p.elapsed)}</Text></Table.Td>
                       <Table.Td w={150} ta="right"><When at={p.started_at} /></Table.Td>
                     </Table.Tr>

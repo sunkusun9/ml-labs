@@ -77,6 +77,16 @@ class TestRun:
         assert rows[1]['values']['total'] == 30.0 and rows[1]['values']['table'] == '<DataFrame>'
         assert [r['name'] for r in project.probes.list('sum')] == ['sum']
         assert 'sum' in project.probes and 'nope' not in project.probes
+        assert project.probes.list('nope') == []
+
+    def test_listing_looks_through_each_folder_once(self, project, monkeypatch):
+        for _ in range(3):
+            project.probes.run('a', failing)
+        project.probes.run('b', failing)
+        looked, numbers = [], project.probes._numbers
+        monkeypatch.setattr(project.probes, '_numbers', lambda name: looked.append(name) or numbers(name))
+        assert [(r['name'], r['number']) for r in project.probes.list()] == [('a', 1), ('a', 2), ('a', 3), ('b', 1)]
+        assert looked == ['a', 'b']
 
     def test_a_failure_is_raised_and_recorded(self, project):
         with pytest.raises(RuntimeError, match='broke'):

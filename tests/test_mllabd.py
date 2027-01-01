@@ -142,6 +142,11 @@ class TestProbes:
         assert values['a b']['view'] == {'kind': 'bar', 'x': 'n', 'y': 'name'}
         assert (values['wide']['rows'], values['wide']['columns']) == (2, 40) and '<th>30</th>' not in values['wide']['html']
         assert 'html' not in values['cube'] and '(2, 2, 2)' in values['cube']['text']
+        listed = client.get('/api/probes').json()[0]
+        assert listed['opens'] == {'a b': {'kind': 'DataFrame', 'chart': 'bar'}, 'wide': {'kind': 'ndarray', 'chart': None},
+                                   'cube': {'kind': 'ndarray', 'chart': None}}
+        assert client.get('/api/probes/c/1/value', params={'key': 'a b'}).json() == values['a b']
+        assert client.get('/api/probes/c/1/value?key=no').status_code == 404
         data = client.get('/api/probes/c/1/data', params={'key': 'a b'}).json()
         assert [c['name'] for c in data['columns']] == ['index', 'name', 'n']
         assert data['columns'][2]['values'] == [1, None]

@@ -29,6 +29,7 @@ Then open `http://127.0.0.1:8765`. The folder defaults to `./prj`, and `--port` 
 - The screens read the project's records only. No dataset or model is loaded.
 - A reference you write is checked as in `project.issues`: a name the project does not have is refused, and the text stays in the box.
 - Paste an image into the text box to attach it.
+- In the list of probes, a table, array or figure among the results opens in a window over the list.
 - A table or array of a probe has a **Table / Chart** switch. It opens as the chart that the probe [asked for](probes.md#how-a-result-is-shown), otherwise as a table. The chart and its columns can be changed on the page, which changes nothing in the record. Above 5,000 rows a chart is drawn from a random sample, and the page says so.
 - Tables show their first 100 rows. Opening a record reads its stored results with pickle, so open only projects you trust.
 

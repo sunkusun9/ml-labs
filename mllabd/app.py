@@ -74,6 +74,12 @@ def _probe_summary(summary):
             'values': {k: as_text(v) for k, v in summary['values'].items()}}
 
 
+def _opens(probe):
+    return {key: {'kind': stored['kind'], 'chart': stored.get('view', {}).get('kind')}
+            for key, stored in probe._meta['values'].items()
+            if stored['kind'] in (*DRAWN, 'figure') and 'file' in stored}
+
+
 def _probe_value(probe, key, stored):
     shown = {'key': key, 'kind': stored['kind']}
     if stored['kind'] == 'plain':
@@ -509,12 +515,19 @@ def create_app(project, token=None):
 
     @app.get('/api/probes')
     async def probes():
-        records = sorted(project.probes.list(), key=lambda p: p['started_at'])
-        return [_probe_summary(p) for p in reversed(records)]
+        found = sorted(project.probes._records(), key=lambda p: p.started_at)
+        return [{**_probe_summary(p._summary()), 'opens': _opens(p)} for p in reversed(found)]
 
     @app.get('/api/probes/{name}/{number}')
     async def probe(name: str, number: int):
         return _probe(project, name, number)
+
+    @app.get('/api/probes/{name}/{number}/value')
+    async def probe_value(name: str, number: int, key: str):
+        p = project.probes.get(name, number)
+        if key not in p:
+            raise KeyError(f"No result {key!r} in {name}/{number}")
+        return _probe_value(p, key, p._meta['values'][key])
 
     @app.get('/api/probes/{name}/{number}/data')
     async def probe_data(name: str, number: int, key: str):

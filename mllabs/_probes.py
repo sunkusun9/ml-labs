@@ -312,8 +312,14 @@ class Probes:
         return Probe(self.path / name / str(numbers[-1] if number is None else number))
 
     def list(self, name=None):
-        names = self.names() if name is None else [name]
-        return [self.get(n, i)._summary() for n in names for i in self._numbers(n)]
+        return [p._summary() for p in self._records(name)]
+
+    def _records(self, name=None):
+        if name is None:
+            names = sorted(p.name for p in self.path.iterdir()) if self.path.is_dir() else []
+        else:
+            names = [name]
+        return [Probe(self.path / n / str(i)) for n in names for i in self._numbers(n)]
 
     def names(self):
         if not self.path.is_dir():
