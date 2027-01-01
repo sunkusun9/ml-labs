@@ -1,7 +1,7 @@
 import { Fragment } from 'react'
 import { Anchor, Group, Stack, Table, Text, Title } from '@mantine/core'
 import { useApi } from './api.js'
-import { Fields, Loaded, PageTitle } from './common.jsx'
+import { Fields, Loaded, MentionsOf, PageTitle } from './common.jsx'
 import { pathTo, refHref, refOf } from './refs.js'
 import { Source } from './Source.jsx'
 
@@ -104,6 +104,7 @@ export function CodePage({ name, version }) {
             <Title order={2} size="h4">Code</Title>
             <Source text={c.code} />
           </Stack>
+          <MentionsOf target={refOf('code', c.name)} />
         </Stack>
       )}
     </Loaded>

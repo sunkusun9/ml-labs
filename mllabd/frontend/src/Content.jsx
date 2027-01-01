@@ -84,10 +84,16 @@ function TrialCard({ text, name }) {
   )
 }
 
+function CodeCard({ text, name, version }) {
+  const code = useApi(`/api/code/${encodeURIComponent(name)}?version=${version}`)
+  return <Card text={text}><Loaded from={code}>{(c) => <Source text={c.code} className="scroll" />}</Loaded></Card>
+}
+
 function Reference({ text }) {
   const { kind, target, owner, item } = readRef(text)
   if (kind === 'probe' && item) return <ProbeCard text={text} name={owner} number={item} />
   if (kind === 'trial') return <TrialCard text={text} name={target} />
+  if (kind === 'code' && item) return <CodeCard text={text} name={owner} version={item.slice(1)} />
   return <Card text={text} />
 }
 

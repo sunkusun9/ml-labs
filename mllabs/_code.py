@@ -330,6 +330,8 @@ class CodeStore(_Source):
         return bool(self.versions(name))
 
     def _read(self, name, version):
+        if not _NAME_RE.fullmatch(name):
+            return None
         try:
             return self._file(name, version).read_bytes().decode()
         except FileNotFoundError:
@@ -346,7 +348,7 @@ class CodeStore(_Source):
 
     def versions(self, name):
         path = self.path / name
-        if not path.is_dir():
+        if not _NAME_RE.fullmatch(name) or not path.is_dir():
             return []
         found = (_VERSION_RE.fullmatch(p.stem) for p in path.iterdir() if p.suffix == '.py')
         return sorted(int(m[1]) for m in found if m)

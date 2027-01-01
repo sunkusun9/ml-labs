@@ -58,7 +58,17 @@ project.publish_pipeline()
 project.remove_code_version('residual', 1)
 ```
 
-The Code screen of [mllabd](mllabd.md) shows the same in the browser.
+The Code screen of [mllabd](mllabd.md) shows the same in the browser, and the `mllabs` command does it from a terminal:
+
+```
+mllabs code set residual residual.py      # prints @code:residual/v2; - reads standard input
+mllabs ls code
+mllabs show code:residual/v1              # the code, and what uses it
+mllabs code update --dry-run              # all modules, or name some
+mllabs code remove residual 1
+```
+
+In an issue, a finding or the content, `@code:residual` refers to the latest version and is written with its number, `@code:residual/v2`. `project.resolve('@code:residual/v1')` gives the code as text.
 
 A version that something uses cannot be removed, and neither can the latest one. A published Pipeline version counts as a use.
 

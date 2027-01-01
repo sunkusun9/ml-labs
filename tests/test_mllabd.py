@@ -548,6 +548,7 @@ class TestClientCommand:
         worked.probes.run('p', probe)
         worked.findings.add('Shallow wins', '@trial:good', tags=['model'])
         worked.artifacts.publish({'a': 1}, title='t')
+        worked.code.set('util', 'def scaled(x):\n    return x\n')
         e = worked.experimenters['cv']
         e.collectors.hist.record('acc', 'good', 0, 0, status='error', info={
             'phase': 'collect', 'type': 'E', 'message': 'm', 'traceback': 'T'})
@@ -595,14 +596,15 @@ class TestClientCommand:
         ('exp:cv', 'KFold(n_splits=4'), ('node:std2', 'std:(*)'), ('node:std2/v1', 'std:(*)'),
         ('data:train', 'flat f2'), ('data:train/v1', 'version: 1'), ('pipeline:v1', 'std2'),
         ('trainer:full', 'good'), ('collector:cv/acc', 'accuracy_score'),
-        ('predictor:full/good', 'src_trial: good')])
+        ('predictor:full/good', 'src_trial: good'),
+        ('code:util', 'def scaled(x)'), ('code:util/v1', 'version: 1')])
     def test_show(self, run, ref, expected):
         assert expected in run('show', ref)
 
     @pytest.mark.parametrize('ref', ['trial:no', 'issue:9', 'issue:x', 'probe:no', 'probe:p/x', 'exp:no',
                                      'node:no', 'node:std/v9', 'data:no', 'pipeline:v9', 'pipeline:1',
                                      'trainer:no', 'collector:cv/no', 'collector:no/a',
-                                     'predictor:full/no', 'file:1/x', 'nokind:x', 'plain'])
+                                     'predictor:full/no', 'code:no', 'code:util/v9', 'code:util/x', 'file:1/x', 'nokind:x', 'plain'])
     def test_show_what_is_not_there(self, run, ref, capsys):
         with pytest.raises(SystemExit) as e:
             run('show', ref)
@@ -652,6 +654,50 @@ class TestClientCommand:
                 client_main([command, *args, '--project', str(project.path)])
                 return capsys.readouterr().out
             yield write
+
+    def test_code_from_start_to_end(self, project, write, tmp_path):
+        def run(*args, **kw):
+            return write(*args, command='code', **kw)
+
+        file = tmp_path / 'tree.py'
+        file.write_text('\ufeffclass Tree:\n    pass\n', encoding='utf-8')
+        assert run('set', 'tree', str(file)) == '@code:tree/v1\n'
+        assert run('set', 'tree', str(file)) == '@code:tree/v1  has this code already\n'
+        assert run('set', 'one', '-', stdin='x = 1') == '@code:one/v1\n'
+        assert run('update') == 'Nothing uses an older version\n'
+
+        project.pipeline.set_grp('g', processor='project.tree.Tree', method='transform')
+        project.pipeline.set_node('n', 'g', edges={'X': '{f1}'})
+        project.set_trial_grp('tg', processor='project.tree.Tree')
+        assert run('set', 'tree', '-', stdin='class Tree:\n    depth = 2\n') == '@code:tree/v2\n'
+        with pytest.raises(SystemExit, match="is used by grp 'g'"):
+            run('remove', 'tree', '1')
+        moved = '  groups: g\n  Trial groups: tg\n'
+        assert run('update', '--dry-run') == 'Would move to the latest version:\n' + moved
+        assert project.pipeline.grps['g'].processor == 'project.tree.v1.Tree'
+        assert run('update', 'one') == 'Nothing uses an older version\n'
+        assert run('update', 'tree') == 'Moved to the latest version:\n' + moved
+        assert project.pipeline.grps['g'].processor == 'project.tree.v2.Tree'
+        assert run('remove', 'tree', '1') == '@code:tree/v1  removed\n'
+        assert project.code.versions('tree') == [2]
+        assert write('code', command='ls').splitlines()[1:] == ['one   v1       0     0', 'tree  v2       2     0']
+
+        for args, why in ((('remove', 'one', '1'), 'the latest one'), (('update', 'no'), "no code named 'no'"),
+                          (('set', 'Bad', str(file)), 'Invalid code name'), (('set', 'x', 'no.py'), 'Cannot read'),
+                          (('remove', '../code/tree', '2'), 'no version')):
+            with pytest.raises(SystemExit, match=why):
+                run(*args)
+        with pytest.raises(SystemExit, match='not valid Python'):
+            run('set', 'tree', '-', stdin='/etc/passwd.py')
+
+    def test_writing_code_needs_the_token(self, client, project):
+        r = client.post('/api/code/set', json={'name': 'a', 'code': 'x = 1\n'})
+        assert r.status_code == 403 and project.code.names() == []
+        client = TestClient(create_app(project, 't'), base_url=URL, headers={'authorization': 'Bearer t'})
+        for action, body in (('set', {'name': 1, 'code': 'x'}), ('set', {'name': 'a'}), ('update', {'names': 'a'}),
+                             ('update', {'names': [1]}), ('remove', {'name': 'a', 'version': '../v1'})):
+            assert client.post(f'/api/code/{action}', json=body).status_code == 400
+        assert client.post('/api/code/no', json={}).status_code == 404
 
     def test_a_finding_from_start_to_end(self, project, write, capsys):
         def run(*args, **kw):

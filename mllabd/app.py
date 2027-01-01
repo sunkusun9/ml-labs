@@ -598,6 +598,31 @@ def create_app(project, token=None):
     async def code(name: str, version: int = None):
         return records.code(project, name, version)
 
+    @app.post('/api/code/{action}')
+    async def code_write(request: Request, action: str, body: dict = Body(...)):
+        allowed(request)
+
+        def given(known, *required):
+            fields = _fields(body, known, *required)
+            for key, value in fields.items():
+                if type(value) is not known[key] or key == 'names' and not all(isinstance(n, str) for n in value):
+                    raise ValueError(f"{key!r} has to be a {known[key].__name__}")
+            return fields
+
+        if action == 'set':
+            fields = given({'name': str, 'code': str}, 'name', 'code')
+            name, text = fields['name'], fields['code']
+            before = project.code.versions(name)
+            version = project.code.set(name, text if '\n' in text else text + '\n')
+            return {'ref': format_ref('code', f'{name}/v{version}'), 'new': version not in before}
+        if action == 'update':
+            return project.update_code(**given({'names': list, 'dry_run': bool}))
+        if action == 'remove':
+            fields = given({'name': str, 'version': int}, 'name', 'version')
+            project.remove_code_version(**fields)
+            return {'ref': format_ref('code', f"{fields['name']}/v{fields['version']}")}
+        raise KeyError(f"No action {action!r}")
+
     @app.get('/api/trainers')
     async def trainers():
         return records.trainers(project)

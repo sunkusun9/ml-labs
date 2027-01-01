@@ -105,6 +105,15 @@ class TestRuns:
         project.remove_trial('bad')
         assert 'No Trial is pending' in run('exp', 'cv', '--pending')
 
+    def test_new_code_needs_no_restart(self, run):
+        code = 'def f(prj):\n    import os\n    from project.num import n\n    return {"n": n, "pid": os.getpid()}\n'
+        found = []
+        for n in (1, 2):
+            run('code', 'set', 'num', '-', stdin=f'n = {n}\n')
+            run('probe', 'run', 'num', '--code', '-', stdin=code)
+            found.append({v['key']: v['text'] for v in json.loads(run('show', 'probe:num', '--json'))['values']})
+        assert [f['n'] for f in found] == ['1', '2'] and found[0]['pid'] == found[1]['pid']
+
     def test_probe(self, run, project):
         code = 'def f(prj, n, who="x"):\n    print("한글", who)\n    return {"n": n * 2, "t": prj.status()["datasets"]}\n'
         shown = run('probe', 'run', 'double', '--code', '-', '-p', 'n=3', '-p', 'who=me', stdin=code)
