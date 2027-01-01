@@ -3,7 +3,7 @@ import re
 from .collector import CollectorStore
 
 KINDS = ('trial', 'issue', 'data', 'pipeline', 'node', 'exp', 'trainer',
-         'collector', 'predictor', 'file', 'probe')
+         'collector', 'predictor', 'file', 'probe', 'finding')
 
 _CODE = (r'(?P<code>^[ ]{0,3}(?P<fence>`{3,}|~{3,})[^\n]*\n.*?(?:^[ ]{0,3}(?P=fence)[`~]*[ \t]*$|\Z)'
          r'|(?<!`)(?P<tick>`+)(?!`)(?:(?!\n[ \t]*\n).)+?(?<!`)(?P=tick)(?!`))')
@@ -148,6 +148,8 @@ class ProjectRefs:
             return project.trials.get_by_name(target)
         if kind == 'issue':
             return project.issues.get(int(target))
+        if kind == 'finding':
+            return project.findings.get(int(target))
         if kind == 'data':
             return project.datasets.get(name, version)
         if kind == 'pipeline':
@@ -182,6 +184,8 @@ class ProjectRefs:
             found = project.trials.get_by_name(target) is not None
         elif kind == 'issue':
             found = target.isdigit() and int(target) in project.issues
+        elif kind == 'finding':
+            found = target.isdigit() and int(target) in project.findings
         elif kind == 'pipeline':
             found = re.fullmatch(r'v\d+', target) and int(target[1:]) in self._versions()
         elif kind == 'exp':

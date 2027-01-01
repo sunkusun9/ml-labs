@@ -62,6 +62,19 @@ The text comes from `-m` or from standard input. `add` prints the new issue as `
 
 Results need no copying by hand. `{{probe:gap/scores}}` on a line of its own is replaced by the table `scores` that the probe `gap` returned, and inside a sentence by a single number or text. The value is written into the issue together with a reference to the record, `@probe:gap/2`, so a later run does not change it. `{{probe:gap/1/scores}}` takes an earlier record. A table can have up to 50 rows. This works in `project.issues` and in the browser too.
 
+[Findings](findings.md) are written the same way:
+
+```
+mllabs finding add "Shallow trees are enough" --tag model -m "@probe:depth, on all five folds"
+mllabs finding update 3 --status confirmed     # only what is given changes
+mllabs finding edit 3 --old "five" --new "four"
+mllabs ls findings --tag model
+mllabs finding search shallow trees            # findings with all these words
+mllabs finding check                           # references that are gone
+```
+
+`update` keeps the text unless `-m` gives a new one, and `-m -` reads it from standard input. `mllabs show` lists the findings that mention what it shows.
+
 And it runs things:
 
 ```

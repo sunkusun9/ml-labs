@@ -92,6 +92,9 @@ def _show(project, ref):
         issue = project.issues.get(int(target))
         found = {**_issue(issue), 'folder': str((issue.path / 'files').resolve()) if issue.files else None}
         found.pop('html')
+    elif kind == 'finding' and target.isdigit():
+        finding = project.findings.get(int(target))
+        found = {**finding._summary(), 'created': finding.meta.get('created'), 'text': finding.text}
     elif kind == 'probe':
         name, _, number = target.partition('/')
         if number and not number.isdigit():
@@ -101,9 +104,12 @@ def _show(project, ref):
             value.pop('html', None)
     else:
         found = records.show(project, kind, target)
-    mentions = project.issues.list(ref=format_ref(kind, target))
-    return {'ref': format_ref(kind, target), **found,
-            'mentioned_by': [i for i in mentions if kind != 'issue' or i['id'] != found['id']]}
+    ref = format_ref(kind, target)
+    return {'ref': ref, **found,
+            'mentioned_by': [i for i in project.issues.list(ref=ref)
+                             if kind != 'issue' or i['id'] != found['id']],
+            'findings': [f for f in project.findings.list(ref=ref)
+                         if kind != 'finding' or f['id'] != found['id']]}
 
 
 def _job(project, kind, body):
@@ -149,6 +155,18 @@ def _job(project, kind, body):
         raise KeyError(f"No Trial {', '.join(unknown)}")
     args['trials'] = trials
     return f"exp {experimenter}: {', '.join(trials) if trials else 'pending'}", args
+
+
+def _fields(body, known, *required):
+    found = {k: v for k, v in body.items() if v is not None}
+    unknown, missing = set(found) - set(known), set(required) - set(found)
+    if unknown or missing:
+        raise ValueError(f"Expected {', '.join(known)}: "
+                         + (f"unknown {', '.join(sorted(unknown))}" if unknown
+                            else f"no {', '.join(sorted(missing))}"))
+    if not isinstance(found.get('tags', []), list):
+        raise ValueError("'tags' has to be a list of words")
+    return found
 
 
 async def _received(files, write):
@@ -305,6 +323,32 @@ def create_app(project, token=None):
         if action not in writes:
             raise HTTPException(404, f"No action {action!r}")
         await _received(files, writes[action])
+        return {'id': id}
+
+    @app.get('/api/findings')
+    async def findings(status: str = None, tag: str = None, ref: str = None):
+        return project.findings.list(status=status, tag=tag, ref=ref)
+
+    @app.get('/api/findings/search')
+    async def search_findings(words: str):
+        return project.findings.search(words)
+
+    @app.get('/api/findings/check')
+    async def check_findings():
+        return project.findings.check()
+
+    @app.post('/api/findings')
+    async def add_finding(body: dict = Body(...)):
+        return {'id': project.findings.add(**_fields(body, ('conclusion', 'text', 'tags', 'status'), 'conclusion'))}
+
+    @app.post('/api/findings/{id}')
+    async def update_finding(id: int, body: dict = Body(...)):
+        project.findings.update(id, **_fields(body, ('conclusion', 'text', 'tags', 'status')))
+        return {'id': id}
+
+    @app.post('/api/findings/{id}/edit')
+    async def edit_finding(id: int, body: dict = Body(...)):
+        project.findings.edit(id, **_fields(body, ('old', 'new'), 'old', 'new'))
         return {'id': id}
 
     @app.get('/api/probes')

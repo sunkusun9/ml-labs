@@ -22,6 +22,7 @@ from ._trial import Trial, TrialGroup, resolve_trial_grp
 from ._trial_store import TrialStore
 from ._project_store import ProjectStore
 from ._common import error_payload
+from ._findings import Findings
 from ._issues import Issues
 from ._lock import OperationLock, removing
 from ._probes import Probes
@@ -76,6 +77,7 @@ class Project:
         self.datasets = DataStore(self.path / 'data')
         self.analysis = ProjectAnalysis(self)
         self.issues = Issues(self)
+        self.findings = Findings(self)
         self.probes = Probes(self)
         self._pipeline = None
         self._experimenters = {}

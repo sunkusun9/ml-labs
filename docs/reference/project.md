@@ -8,6 +8,14 @@
 
 ::: mllabs.TrialStore
 
+::: mllabs.Findings
+    options:
+      show_if_no_docstring: true
+
+::: mllabs.Finding
+    options:
+      show_if_no_docstring: true
+
 ::: mllabs.Probes
     options:
       show_if_no_docstring: true

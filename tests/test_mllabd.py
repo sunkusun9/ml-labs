@@ -359,6 +359,7 @@ class TestClientCommand:
         worked.issues.add('Depth', '@trial:good 얕은 트리')
         worked.issues.add('Other', '')
         worked.probes.run('p', probe)
+        worked.findings.add('Shallow wins', '@trial:good', tags=['model'])
         e = worked.experimenters['cv']
         e.collectors.hist.record('acc', 'good', 0, 0, status='error', info={
             'phase': 'collect', 'type': 'E', 'message': 'm', 'traceback': 'T'})
@@ -458,11 +459,37 @@ class TestClientCommand:
     @pytest.fixture
     def write(self, project, serve, capsys, monkeypatch):
         with announced(project.path, serve(Project(project.path)), 'secret'):
-            def write(*args, stdin=''):
+            def write(*args, stdin='', command='issue'):
                 monkeypatch.setattr(sys, 'stdin', io.TextIOWrapper(io.BytesIO(stdin.encode())))
-                client_main(['issue', *args, '--project', str(project.path)])
+                client_main([command, *args, '--project', str(project.path)])
                 return capsys.readouterr().out
             yield write
+
+    def test_a_finding_from_start_to_end(self, project, write, capsys):
+        def run(*args, **kw):
+            return write(*args, command='finding', **kw)
+
+        assert run('add', '얕은 트리가 낫다', '--tag', 'model', stdin='@trial:b16\n열린 질문: 깊이 1\n') == '@finding:1\n'
+        assert run('update', '1', '--status', 'confirmed', stdin='not read') == '@finding:1\n'
+        finding = project.findings.get(1)
+        assert (finding.status, finding.tags) == ('confirmed', ['model'])
+        assert finding.text == '@trial:b16\n열린 질문: 깊이 1'
+        run('edit', '1', '--old', '깊이 1', '--new', '깊이 2')
+        assert run('search', '깊이', '질문') == '1  confirmed  얕은 트리가 낫다\n  열린 질문: 깊이 2\n'
+        assert run('search', 'nothing') == 'Nothing found\n'
+        run('update', '1', '-m', '-', '--status', 'overturned', stdin='@trial:b16 was worse')
+        assert project.findings.get(1).text == '@trial:b16 was worse'
+        assert run('check') == 'No problems\n'
+        for args, why in ((('update', '1'), 'Nothing to update'), (('update', '9', '-m', 'x'), 'No finding 9'),
+                          (('add', 'x', '--status', 'confirmed'), 'name its evidence')):
+            with pytest.raises(SystemExit, match=why):
+                run(*args)
+        client_main(['show', 'finding:1', '--project', str(project.path)])
+        assert '1. 얕은 트리가 낫다\noverturned, updated' in capsys.readouterr().out
+        client_main(['show', 'trial:b16', '--project', str(project.path)])
+        assert 'findings:' in capsys.readouterr().out
+        client_main(['ls', 'findings', '--tag', 'other', '--project', str(project.path)])
+        assert capsys.readouterr().out == 'No findings\n'
 
     def test_an_issue_from_start_to_end(self, project, write, tmp_path, capsys):
         image, table = tmp_path / '그림.png', tmp_path / 'a.csv'

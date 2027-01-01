@@ -4,6 +4,7 @@ import mimetypes
 import re
 import shutil
 import warnings
+from functools import partial
 from pathlib import Path
 
 from ._common import utc_now
@@ -101,6 +102,45 @@ def _markdown_table(value):
     return '\n'.join('| ' + ' | '.join(map(_cell, line)) + ' |' for line in lines)
 
 
+def probe_value(refs, raw, name, key, alone):
+    probe = refs.resolve(format_ref('probe', name))
+    source = format_ref('probe', f'{probe.name}/{probe.number}')
+    value = probe[key]
+    if _is_table(value):
+        if not alone:
+            raise ValueError(f"{raw} is a table, so it needs a line of its own")
+        if len(value) > TABLE_ROWS:
+            raise ValueError(f"{raw} has {len(value)} rows, more than the {TABLE_ROWS} a text "
+                             f"takes. Return a shorter table from the probe.")
+        return f'\n{_markdown_table(value)}\n\nFrom {source}, `{key}`\n'
+    if value is None or not isinstance(value, (str, int, float)):
+        kind = probe._meta['values'][key]['kind']
+        raise ValueError(f"{raw} is not a table or a single value"
+                         + ('' if kind == 'plain' else f", it is a {kind}"))
+    return f'{_cell(value)} ({source})'
+
+
+def replace_once(text, old, new, where):
+    if not isinstance(old, str) or not old or not isinstance(new, str):
+        raise ValueError("Editing needs the text to replace and the text to put there")
+    found = text.count(old)
+    if found != 1:
+        raise ValueError(f"The text to replace is found {found} times in {where}. "
+                         + ("Give more of the text around it." if found else "Nothing was changed."))
+    return text.replace(old, new)
+
+
+def broken_refs(refs, found):
+    problems = []
+    for kind, target in found:
+        ref = format_ref(kind, target)
+        try:
+            refs.pin(*parse_ref(ref))
+        except (KeyError, ValueError) as e:
+            problems.append({'target': ref, 'problem': str(e.args[0])})
+    return problems
+
+
 class Issue:
 
     def __init__(self, id, path):
@@ -183,16 +223,9 @@ class Issues:
             self._append(id, 'Note', text, files, {})
 
     def edit(self, id, old, new):
-        if not isinstance(old, str) or not old or not isinstance(new, str):
-            raise ValueError("Editing needs the text to replace and the text to put there")
         with self._writing(id):
             issue = self.get(id)
-            found = issue.text.count(old)
-            if found != 1:
-                raise ValueError(
-                    f"The text to replace is found {found} times in issue {id}. "
-                    + ("Give more of the text around it." if found else "Nothing was changed."))
-            text = self._text(issue.text.replace(old, new), {}, issue.files, id,
+            text = self._text(replace_once(issue.text, old, new, f'issue {id}'), {}, issue.files, id,
                               written=issue._refs())
             self._save(issue.path, issue.meta, text)
 
@@ -241,12 +274,7 @@ class Issues:
             if issue.status not in STATUSES:
                 problems.append({'id': issue.id, 'target': 'status',
                                  'problem': f'unknown status {issue.status!r}'})
-            for kind, target in issue._refs():
-                ref = format_ref(kind, target)
-                try:
-                    self._refs.pin(*parse_ref(ref))
-                except (KeyError, ValueError) as e:
-                    problems.append({'id': issue.id, 'target': ref, 'problem': str(e.args[0])})
+            problems += [{'id': issue.id, **p} for p in broken_refs(self._refs, issue._refs())]
             files = issue.files
 
             def missing(name, raw):
@@ -285,23 +313,6 @@ class Issues:
             writers[name] = _attachment_writer(name, value)
         return writers
 
-    def _value(self, raw, name, key, alone):
-        probe = self._refs.resolve(format_ref('probe', name))
-        source = format_ref('probe', f'{probe.name}/{probe.number}')
-        value = probe[key]
-        if _is_table(value):
-            if not alone:
-                raise ValueError(f"{raw} is a table, so it needs a line of its own")
-            if len(value) > TABLE_ROWS:
-                raise ValueError(f"{raw} has {len(value)} rows, more than the {TABLE_ROWS} an issue "
-                                 f"takes. Return a shorter table from the probe, or attach a file.")
-            return f'\n{_markdown_table(value)}\n\nFrom {source}, `{key}`\n'
-        if value is None or not isinstance(value, (str, int, float)):
-            kind = probe._meta['values'][key]['kind']
-            raise ValueError(f"{raw} is not a table or a single value"
-                             + ('' if kind == 'plain' else f", it is a {kind}"))
-        return f'{_cell(value)} ({source})'
-
     def _text(self, text, writers, existing, id=None, written=()):
         taken = sorted(set(writers) & set(existing))
         if taken:
@@ -323,7 +334,7 @@ class Issues:
             return f'files/{name}'
 
         text = replace_links(replace_refs(text.strip(), pin), link)
-        text = replace_values(text, self._value).strip()
+        text = replace_values(text, partial(probe_value, self._refs)).strip()
         rest = [f"{'!' if _is_image(n) else ''}[{n}](files/{n})" for n in writers if n not in used]
         return '\n\n'.join(([text] if text else []) + rest)
 

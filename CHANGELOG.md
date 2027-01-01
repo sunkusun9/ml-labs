@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `project.findings` keeps what was learned: a conclusion in one line, its
+  evidence, how sure it is and topic tags. Findings can be listed, searched and
+  rewritten, also with `mllabs finding`, and are referred to as `@finding:3`
+  (#191)
 - The `mllabs` command asks a running mllabd about its project: `status`, `ls`,
   `show`, `leaderboard` and `errors`, with `--json`. `mllabs issue` writes
   issues: `add`, `note`, `close`, `reopen` and `check` (#167)

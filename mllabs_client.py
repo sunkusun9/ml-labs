@@ -12,7 +12,7 @@ from urllib import error, parse, request
 SERVER_FILE = '__server.json'
 TIMEOUT = 60
 LISTS = {
-    'trials': '/api/trials', 'issues': '/api/issues', 'probes': '/api/probes',
+    'trials': '/api/trials', 'issues': '/api/issues', 'findings': '/api/findings', 'probes': '/api/probes',
     'experimenters': '/api/experimenters', 'datasets': '/api/datasets',
     'pipelines': '/api/pipeline', 'trainers': '/api/trainers', 'jobs': '/api/jobs',
 }
@@ -226,6 +226,7 @@ def _print_list(kind, found):
         if kind == 'probes':
             rows = [{**p, 'params': _short(p['params']), 'values': _short(p['values'])} for p in found]
         columns = {'issues': ['id', 'status', 'title', 'created'],
+                   'findings': ['id', 'status', 'conclusion', 'tags'],
                    'probes': ['name', 'number', 'status', 'started_at', 'params', 'values'],
                    'jobs': ['number', 'status', 'title', 'started_at', 'finished_at'],
                    'datasets': ['name', 'version', 'n_rows', 'columns', 'created_at', 'note']}[kind]
@@ -236,7 +237,15 @@ def _print_shown(found):
     if found['ref'].startswith('@issue:'):
         print(f"#{found['id']} {found['title']}\n{found['status']}, created {found['created']}\n")
         print(found['text'].strip())
-        found = {k: found[k] for k in ('files', 'folder', 'mentioned_by')}
+        found = {k: found[k] for k in ('files', 'folder', 'mentioned_by', 'findings')}
+        if any(found.values()):
+            print()
+    elif found['ref'].startswith('@finding:'):
+        print(f"{found['id']}. {found['conclusion']}\n{found['status']}, updated {found['updated']}"
+              + (f", tags: {_cell(found['tags'])}" if found['tags'] else ''))
+        if found['text']:
+            print('\n' + found['text'])
+        found = {k: found[k] for k in ('mentioned_by', 'findings')}
         if any(found.values()):
             print()
     _record(found)
@@ -273,22 +282,26 @@ def _ls(server, args):
             raise ClientError('--exp is for trials')
         params['experimenter'] = args.exp
     if args.ref is not None:
-        if args.kind != 'issues':
-            raise ClientError('--ref is for issues')
+        if args.kind not in ('issues', 'findings'):
+            raise ClientError('--ref is for issues and findings')
         params['ref'] = args.ref if args.ref.startswith('@') else '@' + args.ref
+    if args.tag is not None:
+        if args.kind != 'findings':
+            raise ClientError('--tag is for findings')
+        params['tag'] = args.tag
     found = server.get(LISTS[args.kind], **params)
     if args.status is not None:
         if args.kind == 'trials':
             found['trials'] = [t for t in found['trials'] if t['state'] == args.status]
-        elif args.kind in ('issues', 'probes', 'jobs'):
+        elif args.kind in ('issues', 'findings', 'probes', 'jobs'):
             found = [r for r in found if r['status'] == args.status]
         else:
-            raise ClientError('--status is for trials, issues, probes and jobs')
+            raise ClientError('--status is for trials, issues, findings, probes and jobs')
     return found
 
 
 def _text(args):
-    if args.message is not None:
+    if args.message not in (None, '-'):
         return args.message
     if sys.stdin is None or sys.stdin.isatty():
         return ''
@@ -309,9 +322,27 @@ def _write_issue(server, args):
     return server.post(f'/api/issues/{args.id}/{args.action}', fields, args.file)
 
 
-def _print_problems(found):
+def _write_finding(server, args):
+    if args.action == 'edit':
+        return server.order(f'/api/findings/{args.id}/edit', {'old': args.old, 'new': args.new})
+    body = {'conclusion': args.conclusion, 'tags': args.tag, 'status': args.status}
+    if args.action == 'add':
+        return server.order('/api/findings', {**body, 'text': _text(args)})
+    text = None if args.message is None else _text(args)
+    return server.order(f'/api/findings/{args.id}', {**body, 'text': text})
+
+
+def _print_search(found):
     for row in found:
-        print(f"@issue:{row['id']}  {row['target']}: {row['problem']}")
+        print(f"{row['id']}  {row['status']}  {row['conclusion']}")
+        print('\n'.join('  ' + _short(line, 120) for line in row['lines']), end='\n' * bool(row['lines']))
+    if not found:
+        print('Nothing found')
+
+
+def _print_problems(kind, found):
+    for row in found:
+        print(f"@{kind}:{row['id']}  {row['target']}: {row['problem']}")
     if not found:
         print('No problems')
 
@@ -452,10 +483,11 @@ def _parser():
     ls = add('ls', 'list one kind of thing')
     ls.add_argument('kind', choices=LISTS)
     ls.add_argument('--exp', metavar='NAME', help='trials: in this Experimenter (default: the first)')
-    ls.add_argument('--status', help='trials, issues, probes, jobs: only those with this status')
-    ls.add_argument('--ref', help='issues: only those that mention this, e.g. trial:b16')
+    ls.add_argument('--status', help='trials, issues, findings, probes, jobs: only those with this status')
+    ls.add_argument('--ref', help='issues, findings: only those that mention this, e.g. trial:b16')
+    ls.add_argument('--tag', help='findings: only those with this tag')
     show = add('show', 'show one thing in full')
-    show.add_argument('ref', help='trial:b16, issue:3, probe:name, exp:cv, node:std, data:train, '
+    show.add_argument('ref', help='trial:b16, issue:3, finding:3, probe:name, exp:cv, node:std, data:train, '
                                   'pipeline:v2, trainer:final, collector:cv/auc, predictor:final/b16, job:3')
     board = add('leaderboard', "rank an Experimenter's Trials by a metric")
     board.add_argument('experimenter', nargs='?', help='may be left out if there is only one')
@@ -509,10 +541,30 @@ def _parser():
     add('close', 'close with a conclusion', issue, [numbered, written]).add_argument(
         'status', choices=('supported', 'rejected', 'inconclusive'))
     add('reopen', 'open again, saying why', issue, [numbered, written])
-    edit = add('edit', 'replace a piece of the text, which has to occur once', issue, [numbered])
-    edit.add_argument('--old', required=True, metavar='TEXT', help='the text to replace')
-    edit.add_argument('--new', required=True, metavar='TEXT', help="the text to put there, '' to delete")
+    replacing = argparse.ArgumentParser(add_help=False)
+    replacing.add_argument('--old', required=True, metavar='TEXT', help='the text to replace')
+    replacing.add_argument('--new', required=True, metavar='TEXT', help="the text to put there, '' to delete")
+    add('edit', 'replace a piece of the text, which has to occur once', issue, [numbered, replacing])
     add('check', 'find references and files that are gone', issue)
+
+    described = argparse.ArgumentParser(add_help=False)
+    described.add_argument('-m', '--message', metavar='TEXT',
+                           help='evidence and open questions, - for standard input '
+                                '(add reads standard input without it, update keeps the text)')
+    described.add_argument('--tag', action='append', metavar='WORD', help='a topic, repeatable')
+    described.add_argument('--status', choices=('tentative', 'confirmed', 'overturned'),
+                           help='how sure it is (default for a new one: tentative)')
+    which = argparse.ArgumentParser(add_help=False)
+    which.add_argument('id', type=int, help='finding number')
+    help = 'write what was learned; read it with: ls findings, show finding:3'
+    finding = commands.add_parser('finding', help=help, description=help).add_subparsers(
+        dest='action', required=True, metavar='action')
+    add('add', 'add a finding', finding, [described]).add_argument('conclusion', help='in one line')
+    update = add('update', 'rewrite what is given and keep the rest', finding, [which, described])
+    update.add_argument('--conclusion', metavar='TEXT')
+    add('edit', 'replace a piece of the text, which has to occur once', finding, [which, replacing])
+    add('search', 'find findings that have all these words', finding).add_argument('words', nargs='+')
+    add('check', 'find references that are gone', finding)
     return parser
 
 
@@ -553,7 +605,12 @@ def _run(args):
         found = server.get('/api/errors', experimenter=args.experimenter)
         show = lambda found: _print_errors(found, args.traceback)
     elif args.action == 'check':
-        found, show = server.get('/api/issues/check'), _print_problems
+        found = server.get(f'/api/{args.command}s/check')
+        show = lambda found: _print_problems(args.command, found)
+    elif args.action == 'search':
+        found, show = server.get('/api/findings/search', words=' '.join(args.words)), _print_search
+    elif args.command == 'finding':
+        found, show = _write_finding(server, args), lambda found: print(f"@finding:{found['id']}")
     else:
         found, show = _write_issue(server, args), lambda found: print(f"@issue:{found['id']}")
     if args.json:
