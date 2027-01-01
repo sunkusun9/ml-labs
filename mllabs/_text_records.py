@@ -1,7 +1,7 @@
 import json
 import re
 
-from ._refs import format_ref, parse_ref
+from ._refs import format_ref, has_open_code, parse_ref
 
 TABLE_ROWS = 50
 
@@ -13,7 +13,7 @@ def parse_head(text):
     if match is None:
         return {}, text
     meta = {}
-    for line in match[1].splitlines():
+    for line in match[1].split('\n'):
         key, sep, value = line.partition(':')
         if not sep:
             continue
@@ -31,19 +31,34 @@ def with_head(meta, body):
 
 
 def one_line(value, what):
-    if not isinstance(value, str) or not value.strip() or len(value.strip().splitlines()) > 1:
+    if not isinstance(value, str) or not value.strip() or re.search(r'[\r\n]', value.strip()):
         raise ValueError(f"{what} has to be one line of text")
     return value.strip()
+
+
+def closed_code(text, before=''):
+    if has_open_code(text) and not has_open_code(before):
+        raise ValueError("A code block in the text is not closed, so it would take in what is "
+                         "written after it")
+    return text
 
 
 def replace_once(text, old, new, where):
     if not isinstance(old, str) or not old or not isinstance(new, str):
         raise ValueError("Editing needs the text to replace and the text to put there")
+    old, new = old.replace('\r\n', '\n'), new.replace('\r\n', '\n')
     found = text.count(old)
     if found != 1:
         raise ValueError(f"The text to replace is found {found} times in {where}. "
                          + ("Give more of the text around it." if found else "Nothing was changed."))
     return text.replace(old, new)
+
+
+def text_problems(refs, record):
+    problems = broken_refs(refs, record._refs())
+    if has_open_code(record.text):
+        problems.append({'target': 'text', 'problem': 'a code block is not closed'})
+    return problems
 
 
 def broken_refs(refs, found):
@@ -62,7 +77,7 @@ def _cell(value):
         return ' / '.join(_cell(v) for v in value)
     if value is None:
         return ''
-    if hasattr(value, 'item'):
+    if getattr(value, 'shape', None) == ():
         value = value.item()
     if isinstance(value, float) and abs(value) < 1e6:
         value = f'{value:.6g}'
@@ -90,7 +105,7 @@ def _markdown_table(value):
 
 
 def probe_value(refs, raw, name, key, alone):
-    probe = refs.resolve(format_ref('probe', name))
+    probe = refs.probe_done(name)
     source = format_ref('probe', f'{probe.name}/{probe.number}')
     value = probe[key]
     if _is_table(value):

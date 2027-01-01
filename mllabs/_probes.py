@@ -11,6 +11,7 @@ import time
 import traceback
 import types
 import warnings
+from functools import partial
 from pathlib import Path
 
 from ._code import local_imports, pin_imports, unversioned_loads
@@ -97,18 +98,28 @@ def _load(code, filename):
     return space[ast.parse(code).body[0].name]
 
 
-def _store(value, stem, path):
-    if isinstance(value, Path):
-        name = stem + value.suffix
-        shutil.copyfile(value, path / name)
-        return {'kind': 'file', 'file': name}
-    figure = value if hasattr(value, 'savefig') else getattr(value, 'figure', None)
-    if hasattr(figure, 'savefig'):
-        figure.savefig(path / f'{stem}.png', bbox_inches='tight')
-        return {'kind': 'figure', 'file': f'{stem}.png'}
-    with open(path / f'{stem}.pkl', 'wb') as f:
+def _pickle(value, path):
+    with open(path, 'wb') as f:
         pickle.dump(value, f)
-    return {'kind': type(value).__name__, 'file': f'{stem}.pkl'}
+
+
+def _store(value, stem, folder):
+    figure = value if hasattr(value, 'savefig') else getattr(value, 'figure', None)
+    if isinstance(value, Path):
+        kind, suffix, write = 'file', value.suffix, partial(shutil.copyfile, value)
+    elif hasattr(figure, 'savefig'):
+        kind, suffix, write = 'figure', '.png', partial(figure.savefig, bbox_inches='tight')
+    else:
+        kind, suffix, write = type(value).__name__, '.pkl', partial(_pickle, value)
+    path, n = folder / f'{stem}{suffix}', 2
+    while path.exists():
+        path, n = folder / f'{stem}-{n}{suffix}', n + 1
+    try:
+        write(path)
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
+    return {'kind': kind, 'file': path.name}
 
 
 def _store_all(result, path, where):
@@ -117,8 +128,13 @@ def _store_all(result, path, where):
     if not isinstance(result, dict):
         result = {'result': result}
     stored = {}
-    for i, (key, value) in enumerate(result.items(), 1):
-        shown = None
+    for i, (given, value) in enumerate(result.items(), 1):
+        key, n, shown = str(given), 2, None
+        while key in stored:
+            key, n = f'{given}-{n}', n + 1
+        if key != str(given):
+            warnings.warn(f"{where}: two values are named {str(given)!r}, so one is stored as {key!r}",
+                          stacklevel=4)
         if isinstance(value, View):
             try:
                 shown = view_settings(value)
@@ -127,17 +143,17 @@ def _store_all(result, path, where):
             value = value.value
         plain, data = as_plain(value)
         if plain:
-            stored[str(key)] = {'kind': 'plain', 'value': data}
+            stored[key] = {'kind': 'plain', 'value': data}
             continue
-        stem = str(key) if FILE_NAME_RE.match(str(key)) else f'value{i}'
+        stem = key if FILE_NAME_RE.match(key) else f'value{i}'
         (path / 'files').mkdir(exist_ok=True)
         try:
-            stored[str(key)] = _store(value, stem, path / 'files')
+            stored[key] = _store(value, stem, path / 'files')
             if shown:
-                stored[str(key)]['view'] = shown
+                stored[key]['view'] = shown
         except Exception as e:
             warnings.warn(f"{where}: could not store {key!r}: {type(e).__name__}: {e}", stacklevel=4)
-            stored[str(key)] = {'kind': 'not stored', 'error': f'{type(e).__name__}: {e}'}
+            stored[key] = {'kind': 'not stored', 'error': f'{type(e).__name__}: {e}'}
     return stored
 
 
@@ -257,6 +273,14 @@ class Probes:
         if number is not None and number not in numbers:
             raise KeyError(f"Probe '{name}' has no record {number}")
         return Probe(self.path / name / str(numbers[-1] if number is None else number))
+
+    def _last_done(self, name):
+        self.get(name)
+        for number in reversed(self._numbers(name)):
+            probe = self.get(name, number)
+            if probe.status == DONE:
+                return probe
+        raise KeyError(f"No run of probe {name!r} succeeded")
 
     def list(self, name=None):
         return [p._summary() for p in self._records(name)]

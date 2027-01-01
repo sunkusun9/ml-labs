@@ -1,4 +1,5 @@
 import json
+import math
 import re
 import shutil
 import tempfile
@@ -25,6 +26,14 @@ def _is_polars(value):
     return type(value).__module__.partition('.')[0] == 'polars' and hasattr(value, 'write_parquet')
 
 
+def _as_json(data):
+    if isinstance(data, dict):
+        return {k: _as_json(v) for k, v in data.items()}
+    if isinstance(data, list):
+        return [_as_json(v) for v in data]
+    return None if isinstance(data, float) and not math.isfinite(data) else data
+
+
 def _writer(name, value):
     if isinstance(value, (str, Path)):
         source = Path(value)
@@ -48,7 +57,7 @@ def _writer(name, value):
         return FIGURE, '.png', lambda path: figure.savefig(path, bbox_inches='tight')
     plain, data = as_plain(value)
     if plain and data is not None:
-        return DATA, '.json', lambda path: write_json(path, data)
+        return DATA, '.json', lambda path: write_json(path, _as_json(data))
     raise TypeError(f"Cannot publish {name!r}, a {type(value).__name__}: give a file path, a DataFrame, "
                     f"an array, a figure or plain data. Save anything else to a file first.")
 

@@ -67,7 +67,7 @@ mllabs issue check                     # references and files that are gone
 
 The text comes from `-m` or from standard input. `add` prints the new issue as `@issue:3`, and `show issue:3` says which folder holds its files. `edit` replaces a piece of the text, which has to occur exactly once.
 
-Results need no copying by hand. `{{probe:gap/scores}}` on a line of its own is replaced by the table `scores` that the probe `gap` returned, and inside a sentence by a single number or text. The value is written into the issue together with a reference to the record, `@probe:gap/2`, so a later run does not change it. `{{probe:gap/1/scores}}` takes an earlier record. A table can have up to 50 rows. This works in `project.issues` and in the browser too.
+Results need no copying by hand. `{{probe:gap/scores}}` on a line of its own is replaced by the table `scores` that the probe `gap` returned, and inside a sentence by a single number or text. It takes the last run that succeeded, or the one you name as in `{{probe:gap/2/scores}}`. The value is written into the issue together with a reference to the record, `@probe:gap/2`, so a later run does not change it. `{{probe:gap/1/scores}}` takes an earlier record. A table can have up to 50 rows. This works in `project.issues` and in the browser too.
 
 [Findings](findings.md) are written the same way:
 

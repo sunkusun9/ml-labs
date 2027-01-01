@@ -10,7 +10,8 @@ from ._files import FILE_NAME_RE, numbered, write_text
 from ._lock import LOCK_WAIT, OperationLock
 from ._refs import (ProjectRefs, find_refs, format_ref, parse_ref, ref_matches,
                     replace_links, replace_refs, replace_values)
-from ._text_records import broken_refs, parse_head, probe_value, replace_once, with_head
+from ._text_records import (closed_code, one_line, parse_head, probe_value, replace_once,
+                            text_problems, with_head)
 
 OPEN = 'open'
 CLOSED_STATUSES = ('supported', 'rejected', 'inconclusive')
@@ -48,7 +49,7 @@ class Issue:
     def __init__(self, id, path):
         self.id = id
         self.path = Path(path)
-        self.meta, self.text = parse_head((self.path / 'issue.md').read_text(encoding='utf-8'))
+        self.meta, self.text = parse_head((self.path / 'issue.md').read_text(encoding='utf-8-sig'))
 
     @property
     def title(self):
@@ -103,13 +104,12 @@ class Issues:
         return self._lock.hold('write', 'project.issues', wait=LOCK_WAIT)
 
     def add(self, title, body='', files=None):
-        if not isinstance(title, str) or not title.strip() or '\n' in title:
-            raise ValueError("An issue needs a one-line title")
+        title = one_line(title, "The title of an issue")
         writers = self._writers(files)
-        title = replace_refs(title.strip(), self._refs.pin)
+        title = replace_refs(title, self._refs.pin)
         body = self._text(body, writers, [])
         with self._writing():
-            id = max(self._ids(), default=0) + 1
+            id = max(numbered(self.path), default=0) + 1
             path = self.path / str(id)
             path.mkdir()
             try:
@@ -128,7 +128,7 @@ class Issues:
         with self._writing(id):
             issue = self.get(id)
             text = self._text(replace_once(issue.text, old, new, f'issue {id}'), {}, issue.files, id,
-                              written=issue._refs())
+                              before=issue)
             self._save(issue.path, issue.meta, text)
 
     def close(self, id, status, conclusion, files=None):
@@ -176,7 +176,7 @@ class Issues:
             if issue.status not in STATUSES:
                 problems.append({'id': issue.id, 'target': 'status',
                                  'problem': f'unknown status {issue.status!r}'})
-            problems += [{'id': issue.id, **p} for p in broken_refs(self._refs, issue._refs())]
+            problems += [{'id': issue.id, **p} for p in text_problems(self._refs, issue)]
             files = issue.files
 
             def missing(name, raw):
@@ -215,14 +215,13 @@ class Issues:
             writers[name] = _attachment_writer(name, value)
         return writers
 
-    def _text(self, text, writers, existing, id=None, written=()):
+    def _text(self, text, writers, existing, id=None, before=None):
         taken = sorted(set(writers) & set(existing))
         if taken:
             raise ValueError(f"Issue {id} already has a file named {', '.join(taken)}")
+        closed_code(text, before.text if before else '')
 
         def pin(kind, target):
-            if (kind, target) in written:
-                return kind, target
             if kind == 'file' and id is not None and target in {f'{id}/{n}' for n in writers}:
                 return kind, target
             return self._refs.pin(kind, target)
@@ -235,7 +234,8 @@ class Issues:
             used.add(name)
             return f'files/{name}'
 
-        text = replace_links(replace_refs(text.strip(), pin), link)
+        text = replace_refs(text.strip(), pin, known=before._refs() if before else ())
+        text = replace_links(text, link)
         text = replace_values(text, partial(probe_value, self._refs)).strip()
         rest = [f"{'!' if _is_image(n) else ''}[{n}](files/{n})" for n in writers if n not in used]
         return '\n\n'.join(([text] if text else []) + rest)

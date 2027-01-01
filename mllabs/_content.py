@@ -4,7 +4,7 @@ import re
 
 from ._files import write_text
 from ._lock import LOCK_WAIT, OperationLock
-from ._refs import ProjectRefs, find_refs, is_ref, replace_refs
+from ._refs import FENCE, ProjectRefs, find_refs, is_ref, replace_refs
 from ._text_records import broken_refs, one_line, replace_once
 
 TEXT = 'text'
@@ -13,7 +13,7 @@ REF = 'ref'
 
 _NAME_RE = re.compile(r'[a-z][a-z0-9_]*')
 _HEADING_RE = re.compile(r'(#+)[ \t]+\[([^\[\]]*)\][ \t]+(.*\S)[ \t]*')
-_FENCE_RE =re.compile(r'( {0,3})(`{3,}(?=[^`]*$)|~{3,})(.*)')
+_FENCE_RE = re.compile(r'( {0,3})(' + FENCE + ')(.*)')
 
 
 class Block:
@@ -388,8 +388,7 @@ class Content:
         known = [r for b in before if b.kind != CODE for r in find_refs(b.text, strict=False)]
         for i, block in enumerate(blocks, 1):
             if block.kind != CODE:
-                block.text = replace_refs(block.text, lambda kind, target: (
-                    (kind, target) if (kind, target) in known else self._refs.pin(kind, target)))
+                block.text = replace_refs(block.text, self._refs.pin, known)
             elif block not in before:
                 problem = _syntax_problem(block)
                 if problem:
@@ -407,7 +406,7 @@ class Content:
         if not path.is_file():
             raise ValueError(f"The file of section {name!r} is gone: {path}")
         try:
-            return parse_blocks(path.read_text(encoding='utf-8'))
+            return parse_blocks(path.read_text(encoding='utf-8-sig'))
         except ValueError as e:
             raise ValueError(f"{path.name}: {e}") from None
 
@@ -465,7 +464,7 @@ class Content:
         if not path.is_file():
             return {'title': '', 'sections': []}
         try:
-            content = json.loads(path.read_text(encoding='utf-8'))
+            content = json.loads(path.read_text(encoding='utf-8-sig'))
             content = {'title': '', 'sections': [], **content}
             nodes = [n for n, _, _ in self._walk(content['sections'])]
             names = [n['name'] for n in nodes]

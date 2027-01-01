@@ -306,13 +306,13 @@ PipelineBuilder  — 가변. grps 계층, SQLite(pipeline.db), set_grp/set_node
 ### Issues (`_issues.py`) / 참조 (`_refs.py`)
 가설 → Trial → 결론을 잇는 기록. **`issue.md`가 원본이고 db는 없다** — 판단은 다시 계산할 수 없으므로 db 스키마와 무관한 파일로 두고, 손으로 고쳐도 된다. `prj/`는 전부 `.gitignore` 대상이다.
 
-- `project.issues`: `add(title, body, files)` → 번호 / `note` / `close(id, status, conclusion)` / `reopen(id, reason)` / `edit(id, old, new)`(정확히 한 번 나오는 부분만 치환, 이미 본문에 있던 참조는 다시 검사하지 않는다) / `get` → `Issue` / `list(status=, ref=)` → dict 리스트 / `file(id, name)` → 경로 / `check()` → 깨진 참조·파일·상태
+- `project.issues`: `add(title, body, files)` → 번호 / `note` / `close(id, status, conclusion)` / `reopen(id, reason)` / `edit(id, old, new)`(정확히 한 번 나오는 부분만 치환, 이미 본문에 있던 참조는 모르는 종류(`@bob:x`)라도 다시 검사하지 않는다 — `replace_refs(known=)`) / `get` → `Issue` / `list(status=, ref=)` → dict 리스트 / `file(id, name)` → 경로 / `check()` → 깨진 참조·파일·상태
 - 상태는 `open`/`supported`/`rejected`/`inconclusive`. 노트·결론은 본문 끝에 시각 제목을 달아 이어 붙이고, 앞의 내용은 `edit`로만 바뀐다. 머리말 값은 JSON이고 모르는 키는 보존한다
 - **본문의 `@kind:name`이 곧 연결이다** — 별도 링크 테이블이 없고 `list(ref=)`가 파일을 훑는다. 종류: `trial`/`issue`/`data`/`pipeline`/`node`/`exp`/`trainer`/`collector`/`predictor`/`file`/`probe`/`finding`/`section`/`artifact`/`code`. 코드 블록·인라인 코드 안은 무시. ASCII 이름이 아니면 `@trial:{이름}`
 - **쓸 때 검사하고 버전을 박는다**(`ProjectRefs.pin`): `@data:train` → `@data:train/v1`, `@node:std` → `@node:std/v3`(최신 published). 안 박으면 옛 결론이 새 데이터·새 정의에 대한 말이 된다. 나중에 지워진 대상은 본문에 남고 `check()`가 보고한다
 - `Project.resolve('@trial:b16')`: 참조 → 객체. 모든 store를 보는 건 Project뿐이라 여기 있다
 - **종류 하나의 뜻은 `_refs.py`의 클래스 하나다**(`KINDS`) — 있는지 확인하고 버전을 박는 `pin`, 객체를 꺼내는 `get`, 버전 없는 이름을 주는 `any_version`(버전이 없는 종류는 `None`). 종류를 추가하면 mllabd의 `SHOWN`(`app.py`), `refs.js`의 `refHref`, `notebooks.py`의 `REF`도 고쳐야 하고, 빠뜨리면 테스트가 실패한다
-- **`{{probe:이름/키}}`, `{{probe:이름/번호/키}}`는 쓸 때 값으로 바뀐다**(`_value`): 표는 한 줄을 혼자 차지해야 하고 50행까지, 숫자·문자열은 문장 안에. 출처 `@probe:이름/번호`가 같이 적힌다. 볼 때가 아니라 쓸 때 바꾸므로 `issue.md`만으로 읽힌다
+- **`{{probe:이름/키}}`, `{{probe:이름/번호/키}}`는 쓸 때 값으로 바뀐다**(`probe_value`): 번호가 없으면 성공한 것 중 최신 실행이다(`@probe:이름`은 성공 여부와 무관하게 최신). 제목과 결론에선 바뀌지 않는다. 표는 한 줄을 혼자 차지해야 하고 50행까지, 숫자·문자열은 문장 안에. 출처 `@probe:이름/번호`가 같이 적힌다. 볼 때가 아니라 쓸 때 바꾸므로 `issue.md`만으로 읽힌다
 - 첨부(`files={이름: 값}`): 경로·Figure(`savefig`)·DataFrame(CSV). 본문엔 이름만 쓰면 `files/이름` 링크가 되고, 안 쓴 파일은 끝에 붙는다. 이슈 안에서 이름 재사용은 거부
 - 쓰기는 `issues/__lock`을 잡는다 — 노트 하나도 파일 전체를 다시 쓰므로, 안 그러면 동시에 쓴 쪽이 사라진다. 금방 끝나는 일이라 `LOCK_WAIT`(10초)까지 기다린다
 
@@ -322,6 +322,7 @@ PipelineBuilder  — 가변. grps 계층, SQLite(pipeline.db), set_grp/set_node
 - `project.findings`: `add(conclusion, text, tags, status)` → 번호 / `update(id, ...)`(준 것만 바꾼다) / `edit(id, old, new)` / `get` → `Finding` / `list(status=, tag=, ref=)`(본문 없이 결론만) / `search(words)`(단어가 다 있는 것과 해당 줄) / `check()`. 삭제 메소드는 없다
 - 상태는 `tentative`/`confirmed`/`overturned`. 뒤의 둘은 결론이나 본문에 참조가 하나는 있어야 하고, 뒤집을 땐 본문을 새로 줘야 한다
 - 저장 형식, 참조 고정, `{{probe:}}`는 이슈와 같은 함수를 쓴다. 첨부는 없다
+- 이슈와 finding은 닫지 않은 코드 블록을 거부한다(`closed_code`) — 이슈는 뒤에 노트가 이어 붙어서, 열린 블록이 그 참조까지 코드로 삼킨다. 코드 블록이 시작하는 규칙은 `_refs.FENCE` 하나를 콘텐츠와 같이 쓴다
 - **글로 남기는 기록이 함께 쓰는 함수**: `_text_records.py`(머리말, `{{probe:}}` 값, 한 번만 나오는 글 바꾸기, 깨진 참조)와 `_files.py`(번호 목록 `numbered`, 임시 파일을 거쳐 쓰는 `write_text`/`write_json`, 파일 이름 규칙). `_files.py`는 아무것도 import하지 않아서 `CodeStore`도 쓴다
 
 ### Content (`_content.py`)
@@ -339,7 +340,7 @@ PipelineBuilder  — 가변. grps 계층, SQLite(pipeline.db), set_grp/set_node
 
 - `project.artifacts`: `publish(items, title=, to=, note=, sources=)` → `Artifact` / `get(id, version=None)` / `versions(id)` / `list()`(최신 버전만). `to=`는 그 id의 다음 버전이고 이전 버전은 그대로 남는다. 제목만 버전이 아니라 Artifact에 속한다(`artifact.json`). 삭제 메소드는 없다
 - `artifacts/{id}/v{n}/`: `record.json` + `files/`. 임시 폴더에 다 쓴 뒤 lock을 잡고 이름을 바꾸므로 일부만 올라가는 일이 없다
-- 형식은 `_writer`가 정한다: DataFrame은 Parquet, 배열은 `.npy`, 그림은 PNG, 단순 값은 JSON, 경로(문자열도)는 복사. **pickle은 쓰지 않는다** — mllabs 없이도 열려야 해서. 그 밖의 값은 거부
+- 형식은 `_writer`가 정한다: DataFrame은 Parquet, 배열은 `.npy`, 그림은 PNG, 단순 값은 JSON(NaN과 무한대는 `null`), 경로(문자열도)는 복사. **pickle은 쓰지 않는다** — mllabs 없이도 열려야 해서. 그 밖의 값은 거부
 - `sources`는 참조고 다른 글처럼 버전을 박는다. `@section:`은 버전이 없어서 그 절과 아래 절들의 내용을 `record.json`에 같이 남기고, `outdated`가 지금 내용과 비교한다
 - 라이브러리는 콘텐츠를 파일로 바꾸는 규칙을 갖지 않는다 — 만드는 건 에이전트의 몫이다
 

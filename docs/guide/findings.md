@@ -12,7 +12,7 @@ id = project.findings.add(
 ```
 
 - The conclusion is one line. The text holds the evidence and the open questions.
-- References such as `@probe:name` and `@trial:name` are checked and written with their number or version, as in an issue. `{{probe:name/key}}` is replaced by the result of the probe.
+- References such as `@probe:name` and `@trial:name` are checked and written with their number or version, as in an issue. `{{probe:name/key}}` in the text is replaced by the result of the last run of the probe that succeeded.
 - Elsewhere, `@finding:3` refers to a finding.
 
 ## Status

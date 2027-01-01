@@ -1,7 +1,7 @@
 import json
 import re
 
-FILE_NAME_RE = re.compile(r'^[^\s./\\()<>\[\]{}][^\s/\\()<>\[\]{}]*$')
+FILE_NAME_RE = re.compile(r'^[^\s./\\()<>\[\]{}][^\s/\\()<>\[\]{}]*\Z')
 
 
 def write_text(path, text):

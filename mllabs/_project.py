@@ -96,7 +96,7 @@ class Project:
 
     def _about(self):
         path = self.path / 'project.md'
-        meta, text = parse_head(path.read_text(encoding='utf-8')) if path.is_file() else ({}, '')
+        meta, text = parse_head(path.read_text(encoding='utf-8-sig')) if path.is_file() else ({}, '')
         return str(meta.get('title') or ''), text
 
     @property

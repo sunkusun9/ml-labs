@@ -2,7 +2,8 @@ import re
 
 from .collector import CollectorStore
 
-_CODE = (r'(?P<code>^[ ]{0,3}(?P<fence>`{3,}|~{3,})[^\n]*\n.*?(?:^[ ]{0,3}(?P=fence)[`~]*[ \t]*$|\Z)'
+FENCE = r'`{3,}(?=[^`\n]*$)|~{3,}'
+_CODE = (r'(?P<code>^[ ]{0,3}(?P<fence>' + FENCE + r')[^\n]*\n.*?(?:(?P<closed>^[ ]{0,3}(?P=fence)[`~]*[ \t]*$)|\Z)'
          r'|(?<!`)(?P<tick>`+)(?!`)(?:(?!\n[ \t]*\n).)+?(?<!`)(?P=tick)(?!`))')
 _NAME = r'[A-Za-z0-9_](?:[A-Za-z0-9_./\-]*[A-Za-z0-9_])?'
 _REF = (r'(?<![A-Za-z0-9_@])@(?P<kind>[a-z]+):'
@@ -13,6 +14,8 @@ _TEXT_RE = re.compile(_CODE + '|' + _REF, re.M | re.S)
 _LINK_RE = re.compile(_CODE + r'|(?P<open>\]\()(?:files/)?(?P<link>[^\s()/]+)(?=[\s)])', re.M | re.S)
 _VALUE_RE = re.compile(_CODE + r'|\{\{probe:(?P<value>[^{}\n]*)\}\}', re.M | re.S)
 _VALUE_PATH_RE = re.compile(r'(?P<name>[^\s/]+)(?:/(?P<number>[1-9][0-9]*))?/(?P<key>.+)')
+_NAME_REST_RE = re.compile(r'[A-Za-z0-9_./\-]*')
+_NUMBER_RE = re.compile(r'[1-9][0-9]*')
 _VERSION_RE = re.compile(r'^(?P<name>.+)/v(?P<version>\d+)$', re.S)
 
 
@@ -60,27 +63,34 @@ def split_version(target):
     return match['name'], int(match['version'])
 
 
+def has_open_code(text):
+    return any(m['fence'] and m['closed'] is None for m in _TEXT_RE.finditer(text + '\n'))
+
+
+def _as_written(match):
+    return match['kind'], match['braced'] or match['plain'] or ''
+
+
 def find_refs(text, strict=True):
     refs = []
     for match in _TEXT_RE.finditer(text):
         if match['code'] is not None:
             continue
-        try:
-            ref = _parts(match)
-        except ValueError:
-            if strict:
-                raise
-            ref = (match['kind'], match['braced'] or match['plain'] or '')
+        ref = _parts(match) if strict else _as_written(match)
         if ref not in refs:
             refs.append(ref)
     return refs
 
 
-def replace_refs(text, fn):
+def replace_refs(text, fn, known=()):
     def sub(match):
-        if match['code'] is not None:
+        if match['code'] is not None or _as_written(match) in known:
             return match[0]
-        return format_ref(*fn(*_parts(match)))
+        kind, target = fn(*_parts(match))
+        ref = format_ref(kind, target)
+        if match['braced'] and _REF_RE.match(ref + _NAME_REST_RE.match(text, match.end())[0])[0] != ref:
+            return f'@{kind}:{{{target}}}'
+        return ref
     return _TEXT_RE.sub(sub, text)
 
 
@@ -148,7 +158,7 @@ class _Trial(_Named):
 class _Issue(_Named):
 
     def has(self, project, target):
-        return target.isdigit() and int(target) in project.issues
+        return _NUMBER_RE.fullmatch(target) and int(target) in project.issues
 
     def get(self, project, target):
         return project.issues.get(int(target))
@@ -157,7 +167,7 @@ class _Issue(_Named):
 class _Finding(_Named):
 
     def has(self, project, target):
-        return target.isdigit() and int(target) in project.findings
+        return _NUMBER_RE.fullmatch(target) and int(target) in project.findings
 
     def get(self, project, target):
         return project.findings.get(int(target))
@@ -176,7 +186,8 @@ class _File(_Named):
 
     def has(self, project, target):
         id, _, name = target.partition('/')
-        return id.isdigit() and int(id) in project.issues and name in project.issues.get(int(id)).files
+        return (_NUMBER_RE.fullmatch(id) and int(id) in project.issues
+                and name in project.issues.get(int(id)).files)
 
     def get(self, project, target):
         id, _, name = target.partition('/')
@@ -186,7 +197,7 @@ class _File(_Named):
 class _Pipeline(_Named):
 
     def has(self, project, target):
-        return re.fullmatch(r'v\d+', target) and int(target[1:]) in _pipeline_versions(project)
+        return re.fullmatch(r'v(0|[1-9][0-9]*)', target) and int(target[1:]) in _pipeline_versions(project)
 
     def get(self, project, target):
         return project.load_pipeline(int(target[1:]))
@@ -274,7 +285,7 @@ class _Node(_Versioned):
 class _Artifact(_Versioned):
 
     def version(self, project, name, version):
-        if not re.fullmatch(r'[1-9][0-9]*', name):
+        if not _NUMBER_RE.fullmatch(name):
             raise KeyError(f"No artifact {name!r}, expected 'id' or 'id/v1'")
         return project.artifacts.get(int(name), version).version
 
@@ -286,7 +297,7 @@ class _Probe:
 
     def pin(self, project, target):
         name, sep, number = target.partition('/')
-        if sep and not re.fullmatch(r'[1-9][0-9]*', number):
+        if sep and not _NUMBER_RE.fullmatch(number):
             raise KeyError(f"No probe record {target!r}, expected 'name/number'")
         return f'{name}/{project.probes.get(name, int(number) if sep else None).number}'
 
@@ -320,6 +331,11 @@ class ProjectRefs:
         if pinned is None:
             raise KeyError(f"Nothing in this project matches {format_ref(kind, target)}")
         return kind, pinned
+
+    def probe_done(self, name):
+        name, _, number = name.partition('/')
+        probes = self._project.probes
+        return probes.get(name, int(number)) if number else probes._last_done(name)
 
     def resolve(self, ref):
         kind, target = self.pin(*parse_ref(ref))

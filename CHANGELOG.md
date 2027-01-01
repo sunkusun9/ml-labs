@@ -119,8 +119,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   data could be moved first (#204)
 - `Experimenter.get_status()` gives `'inconsistent'` for a node built in some folds,
   as a Trainer does. It said `'built'` (#204)
+- `{{probe:name/key}}` takes the last run of the probe that succeeded. It failed when
+  the last run had an error (#204)
+- Issues and findings refuse a text with a code block that is not closed, as the
+  content does. In an issue it took in the notes after it, and their references were
+  not found. `check()` reports one written by hand (#204)
+- An artifact stores NaN and infinity in plain data as `null`. What was written was
+  not valid JSON (#204)
 
 ### Fixed
+
+- `@trial:{b16}s` keeps its braces. It became `@trial:b16s`, which names another
+  Trial or none (#204)
+- Values of a probe never share a file. With the names `value2` and `a b` one
+  replaced the other, and of `1` and `'1'` only one was kept (#204)
+- `edit` and `update` check only the references that are new. Text such as
+  `@bob:x`, by hand or from a table of a probe, made every change fail (#204)
+- `issues.add()` works after one was killed half way (#204)
+- A title or conclusion is no longer cut off at a line separator such as U+2028, a
+  line that starts with inline code in three backticks does not start a code block,
+  and `edit` finds text with Windows line ends (#204)
+- Issues, findings and content that were saved with a byte order mark are read, and
+  so is `tags: eda, age` written by hand (#204)
+- Names of probes and files that end with a line break are refused, and so is
+  `@issue:01`, which could not be found as `@issue:1` (#204)
+- A probe value that cannot be stored leaves no half-written file (#204)
 
 - A Collector stores the results of every outer fold when the outer folds have
   different numbers of inner folds. Some were lost, or stored before they were
