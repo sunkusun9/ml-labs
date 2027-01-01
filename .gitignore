@@ -82,3 +82,6 @@ mllabd/static/
 
 # mllabs projects
 prj/
+
+# kept on this computer only
+/examples/
