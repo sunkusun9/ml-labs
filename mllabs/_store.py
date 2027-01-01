@@ -1,11 +1,10 @@
 import os
 import json
 import shutil
-import sqlite3
 import pickle as pkl
 from pathlib import Path
 
-from ._common import open_db, utc_now
+from ._common import delete_hist, open_db, select_hist, utc_now
 
 _SCHEMA_SQL = """
     CREATE TABLE IF NOT EXISTS node_hist (
@@ -243,28 +242,10 @@ class NodeStore(ArtifactStore):
         Each row's ``info`` is decoded back into a dict (``None`` if it was
         never recorded).
         """
-        where, params = [], []
-        for column, value in (('node_name', node_name),
-                              ('outer_idx', outer_idx),
-                              ('inner_idx', inner_idx),
-                              ('pipeline_version', pipeline_version),
-                              ('data_version', data_version)):
-            if value is not None:
-                where.append(f"{column} = ?")
-                params.append(value)
-        sql = "SELECT * FROM node_hist"
-        if where:
-            sql += " WHERE " + " AND ".join(where)
-        sql += " ORDER BY node_name, outer_idx, inner_idx"
-        with open_db(self.db_path) as conn:
-            conn.row_factory = sqlite3.Row
-            rows = conn.execute(sql, params).fetchall()
-        result = []
-        for r in rows:
-            row = dict(r)
-            row['info'] = json.loads(row['info']) if row['info'] else None
-            result.append(row)
-        return result
+        return select_hist(
+            self.db_path, 'node_hist', ('node_name', 'outer_idx', 'inner_idx'),
+            node_name=node_name, outer_idx=outer_idx, inner_idx=inner_idx,
+            pipeline_version=pipeline_version, data_version=data_version)
 
     def get_status(self, node_name):
         """``{(outer_idx, inner_idx): status}`` for one node, from history."""
@@ -281,15 +262,7 @@ class NodeStore(ArtifactStore):
         }
 
     def remove_hist(self, node_name=None):
-        where, params = [], []
-        if node_name is not None:
-            where.append("node_name = ?")
-            params.append(node_name)
-        sql = "DELETE FROM node_hist"
-        if where:
-            sql += " WHERE " + " AND ".join(where)
-        with open_db(self.db_path) as conn:
-            conn.execute(sql, params)
+        delete_hist(self.db_path, 'node_hist', node_name=node_name)
 
     def __repr__(self):
         return f"<NodeStore {self.path}>"

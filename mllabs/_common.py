@@ -1,4 +1,5 @@
 """Shared helpers between Experimenter and Trainer."""
+import json
 import os
 import pickle as pkl
 import sqlite3
@@ -13,6 +14,27 @@ PIPELINE_FILE = 'pipeline.pkl'
 def open_db(path):
     with closing(sqlite3.connect(str(path))) as conn, conn:
         yield conn
+
+
+def _where(filters):
+    given = {column: value for column, value in filters.items() if value is not None}
+    sql = ' WHERE ' + ' AND '.join(f'{column} = ?' for column in given) if given else ''
+    return sql, list(given.values())
+
+
+def select_hist(db_path, table, order, **filters):
+    where, params = _where(filters)
+    with open_db(db_path) as conn:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute(
+            f"SELECT * FROM {table}{where} ORDER BY {', '.join(order)}", params).fetchall()
+    return [{**dict(r), 'info': json.loads(r['info']) if r['info'] else None} for r in rows]
+
+
+def delete_hist(db_path, table, **filters):
+    where, params = _where(filters)
+    with open_db(db_path) as conn:
+        conn.execute(f"DELETE FROM {table}{where}", params)
 
 
 def utc_now():

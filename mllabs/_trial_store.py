@@ -46,7 +46,7 @@ import re
 import sqlite3
 from pathlib import Path
 
-from ._common import open_db, utc_now
+from ._common import delete_hist, open_db, select_hist, utc_now
 from ._store import ArtifactStore
 from ._trial import Trial, TrialGroup
 
@@ -385,28 +385,10 @@ class TrialStore(ArtifactStore):
         Each row's ``info`` is decoded back into a dict (``None`` if it was
         never recorded).
         """
-        where, params = [], []
-        for column, value in (('trial_name', trial_name),
-                              ('experimenter', experimenter),
-                              ('pipeline_version', pipeline_version),
-                              ('data_version', data_version),
-                              ('status', status)):
-            if value is not None:
-                where.append(f"{column} = ?")
-                params.append(value)
-        sql = "SELECT * FROM experiment_hist"
-        if where:
-            sql += " WHERE " + " AND ".join(where)
-        sql += " ORDER BY trial_name, experimenter, outer_idx, inner_idx"
-        with open_db(self.db_path) as conn:
-            conn.row_factory = sqlite3.Row
-            rows = conn.execute(sql, params).fetchall()
-        result = []
-        for r in rows:
-            row = dict(r)
-            row['info'] = json.loads(row['info']) if row['info'] else None
-            result.append(row)
-        return result
+        return select_hist(
+            self.db_path, 'experiment_hist', ('trial_name', 'experimenter', 'outer_idx', 'inner_idx'),
+            trial_name=trial_name, experimenter=experimenter, pipeline_version=pipeline_version,
+            data_version=data_version, status=status)
 
     def get_status(self, trial_name, experimenter):
         """``{(outer_idx, inner_idx): status}`` for one trial in one experimenter."""
@@ -423,17 +405,8 @@ class TrialStore(ArtifactStore):
         }
 
     def remove_hist(self, trial_name=None, experimenter=None, outer_idx=None, status=None):
-        where, params = [], []
-        for column, value in (('trial_name', trial_name), ('experimenter', experimenter),
-                              ('outer_idx', outer_idx), ('status', status)):
-            if value is not None:
-                where.append(f"{column} = ?")
-                params.append(value)
-        sql = "DELETE FROM experiment_hist"
-        if where:
-            sql += " WHERE " + " AND ".join(where)
-        with open_db(self.db_path) as conn:
-            conn.execute(sql, params)
+        delete_hist(self.db_path, 'experiment_hist', trial_name=trial_name,
+                    experimenter=experimenter, outer_idx=outer_idx, status=status)
 
     def __repr__(self):
         return f"<TrialStore {self.db_path}>"
