@@ -28,10 +28,13 @@ class Inferencer:
         trainer_spec (dict | None): Where this came from — strings and
             primitives only, so a deployed pickle can say which Trainer and
             which pipeline version produced it without carrying either.
+        code (CodeBundle | None): The project's own code its processors use,
+            saved with it, so it loads where there is no project.
     """
 
     def __init__(self, node_specs, selected_nodes, selected_predictors, n_splits, node_objs, v=None,
-                 trainer_spec=None):
+                 trainer_spec=None, code=None):
+        self.code = code
         self.node_specs = node_specs
         self.selected_nodes = selected_nodes
         self.selected_predictors = selected_predictors
@@ -167,6 +170,7 @@ class Inferencer:
         path = Path(path)
         path.mkdir(parents=True, exist_ok=True)
         save_data = {
+            'code': self.code,
             'node_specs': self.node_specs,
             'selected_nodes': self.selected_nodes,
             'selected_predictors': self.selected_predictors,
@@ -199,4 +203,5 @@ class Inferencer:
             save_data['node_objs'],
             save_data.get('v'),
             save_data.get('trainer_spec'),
+            save_data.get('code'),
         )

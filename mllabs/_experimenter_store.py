@@ -130,6 +130,10 @@ class ExperimenterStore:
 
     def load_splitters(self, name=None):
         """The stored splitters dict, or ``None`` if there are none."""
+        blob = self.splitters_blob(name)
+        return None if blob is None else pkl.loads(blob)
+
+    def splitters_blob(self, name=None):
         query = "SELECT splitters FROM experimenter"
         params = ()
         if name is not None:
@@ -137,7 +141,7 @@ class ExperimenterStore:
             params = (name,)
         with open_db(self.db_path) as conn:
             row = conn.execute(query, params).fetchone()
-        return None if row is None or row[0] is None else pkl.loads(row[0])
+        return None if row is None else row[0]
 
     def save_pipeline(self, pipeline):
         """Write the Pipeline this Experimenter adopted, beside the db."""

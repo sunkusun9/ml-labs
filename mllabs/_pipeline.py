@@ -1,6 +1,7 @@
 import re
 import uuid
 from collections.abc import Mapping
+from ._code import pin_params, pin_spec
 from ._describer import desc_pipeline, desc_node
 from ._pipeline_store import PipelineStore, DRAFT, PUBLISHED
 from ._edge_dsl import referenced_nodes, validate_edges, iter_segments, eval_expr
@@ -962,7 +963,8 @@ class PipelineBuilder:
             ``None`` is the DataSource.
     """
 
-    def __init__(self, path=None, name='pipeline'):
+    def __init__(self, path=None, name='pipeline', code=None):
+        self.code = code
         self._store = PipelineStore(path, name)
         if self._store.exists():
             with self._store.session() as db:
@@ -1128,7 +1130,7 @@ class PipelineBuilder:
         Returns:
             PipelineBuilder: New pipeline with all groups and nodes copied.
         """
-        ret = PipelineBuilder()
+        ret = PipelineBuilder(code=self.code)
         self._store.copy_to(ret._store)
         return ret
 
@@ -1142,7 +1144,7 @@ class PipelineBuilder:
         Returns:
             PipelineBuilder: Minimal pipeline needed to run *node_names*.
         """
-        ret = PipelineBuilder()
+        ret = PipelineBuilder(code=self.code)
         self._store.copy_to(ret._store, node_names)
         return ret
 
@@ -1157,6 +1159,24 @@ class PipelineBuilder:
         for char in invalid_chars:
             if char in name:
                 raise ValueError(f"Name '{name}' cannot contain '{char}'")
+
+    def _pin(self, processor, adapter, params, move=()):
+        return (pin_spec(processor, self.code, move), pin_spec(adapter, self.code, move),
+                pin_params(params, self.code, move))
+
+    def _move_code(self, names, dry_run):
+        moved = {'grps': [], 'nodes': []}
+        with self._store.session(write=True) as db:
+            for kind, rows, save in (('grps', db.grps(), self.set_grp),
+                                     ('nodes', db.nodes(), self.set_node)):
+                for row in rows:
+                    old = row['processor'], row['adapter'], row['params']
+                    new = self._pin(*old, move=names)
+                    if new != old:
+                        moved[kind].append(row['name'])
+                        if not dry_run:
+                            save(**{**row, 'processor': new[0], 'adapter': new[1], 'params': new[2]})
+        return moved
 
     def _find_descendants(self, node_name):
         with self._store.session() as db:
@@ -1233,6 +1253,7 @@ class PipelineBuilder:
         _validate_processor(processor, f"set_grp({name!r})")
         _validate_adapter(adapter, f"set_grp({name!r})")
         _validate_params(params, f"set_grp({name!r})")
+        processor, adapter, params = self._pin(processor, adapter, params)
         if edges is None:
             edges = {}
         if params is None:
@@ -1371,6 +1392,7 @@ class PipelineBuilder:
         _validate_processor(processor, f"set_node({name!r})")
         _validate_adapter(adapter, f"set_node({name!r})")
         _validate_params(params, f"set_node({name!r})")
+        processor, adapter, params = self._pin(processor, adapter, params)
         self._validate_name(name)
 
         # processor and adapter are stored as-is (str / {'__ref__':...} dict /

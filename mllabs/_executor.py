@@ -16,6 +16,7 @@ from ._common import utc_now
 from ._edge_dsl import referenced_nodes
 from ._node_processor import ProgressMonitor
 from ._pipeline import _definition_of
+from ._code import mounted_stores
 from ._serialize import resolve_processor, resolve_instance, resolve_ref_values
 
 
@@ -400,6 +401,7 @@ class ProcessWorker(_mp_ctx.Process):
     def __init__(self, conn, collectors, store, gpu_id=None, log_path=None, n_threads=None):
         super().__init__(daemon=True)
         self.conn = conn
+        self.code = mounted_stores()
         self.collectors = collectors
         self.store = store
         self.gpu_id = gpu_id

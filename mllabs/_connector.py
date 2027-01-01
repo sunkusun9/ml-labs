@@ -1,5 +1,7 @@
 import re
 
+from ._code import same_ref
+
 
 class Connector:
     """Selects nodes by matching against name, processor, and/or edges.
@@ -16,7 +18,9 @@ class Connector:
             a class. Compared directly (string equality) against the node's
             stored ``processor`` value, which Pipeline also keeps unresolved
             (whatever form ``set_grp``/``set_node`` was given). Use the same
-            string form there for the match to line up.
+            string form there for the match to line up. Code of the project
+            named without a version (``"project.residual.Residual"``) matches
+            every version of it.
     """
 
     def __init__(self, node_query=None, edges=None, processor=None):
@@ -43,7 +47,7 @@ class Connector:
                     return False
 
         if self.processor is not None:
-            if spec.processor != self.processor:
+            if not same_ref(self.processor, spec.processor):
                 return False
 
         if self.edges is not None:

@@ -14,6 +14,8 @@ from contextlib import ExitStack, contextmanager, nullcontext
 from pathlib import Path
 
 from ._cache import DataCache
+from ._code import (CodeStore, pin_definition, pin_params, pin_spec, project_imports,
+                    used_code)
 from ._data_store import DataStore
 from ._data_wrapper import wrap
 from ._predictor import Predictor
@@ -77,6 +79,7 @@ class Project:
         self.trials = TrialStore(self.path)
         self.store = ProjectStore(self.path)
         self.datasets = DataStore(self.path / 'data')
+        self.code = CodeStore(self.path / 'code')
         self.analysis = ProjectAnalysis(self)
         self.issues = Issues(self)
         self.findings = Findings(self)
@@ -168,6 +171,83 @@ class Project:
         self.datasets.remove_version(name, version)
 
     # ------------------------------------------------------------------
+    # code
+    # ------------------------------------------------------------------
+
+    def code_uses(self, name=None, version=None):
+        if name is not None:
+            self.code.get(name, version)
+        latest = {c['name']: c['version'] for c in self.code.list()}
+        return [{'code': n, 'version': v, 'latest': v == latest[n], 'kind': kind, 'name': user}
+                for kind, user, used in self._code_users() for n, v in sorted(used)
+                if n in latest and name in (None, n) and version in (None, v)]
+
+    def _code_users(self):
+        from ._experimenter_store import ExperimenterStore
+        from ._predictor_store import PredictorStore
+        from ._trainer_store import TrainerStore
+        from .collector import CollectorStore
+
+        def of(d):
+            return used_code((d.processor, d.adapter, d.params))
+
+        for kind, held in (('grp', self.pipeline.grps), ('node', self.pipeline.nodes)):
+            for name, d in held.items():
+                if name is not None:
+                    yield kind, name, of(d)
+        for row in self.list_pipeline_versions():
+            yield 'pipeline', row['version'], used_code(Path(row['path']).read_bytes())
+        for grp in self.trials.list_grps():
+            yield 'trial_grp', grp.name, of(grp)
+        for trial in self.trials.list_trials():
+            yield 'trial', trial.name, of(trial)
+        for kind, names, sub, store_cls in (
+                ('experimenter', self.list_experimenters(), 'exp', ExperimenterStore),
+                ('trainer', self.list_trainers(), 'trainers', TrainerStore)):
+            for name in names:
+                path = self.path / sub / name
+                pipeline = path / 'pipeline.pkl'
+                yield kind, name, used_code(
+                    store_cls(path).splitters_blob(),
+                    pipeline.read_bytes() if pipeline.is_file() else None)
+        for name in self.list_experimenters():
+            store = CollectorStore(self.path / 'exp' / name / 'collectors')
+            for e in store.list_entities():
+                yield 'collector', (name, e.name), used_code(
+                    e.collector, e.connector, store.get_params(e.name))
+        for name in self.list_trainers():
+            for p in PredictorStore(self.path / 'trainers' / name / '__predictors').list_predictors():
+                yield 'predictor', (name, p.name), of(p)
+        for probe in self.probes._records():
+            yield 'probe', (probe.name, probe.number), project_imports(probe.code)
+        for c in self.code.list():
+            for v in c['versions']:
+                yield 'code', (c['name'], v), project_imports(self.code.get(c['name'], v))
+
+    def update_code(self, names=None, dry_run=False):
+        names = self.code.names() if names is None else [names] if isinstance(names, str) else list(names)
+        for name in names:
+            self.code.latest(name)
+        moved = self.pipeline._move_code(names, dry_run)
+        moved['trial_grps'] = []
+        for g in self.trials.list_grps():
+            new = {'processor': pin_spec(g.processor, self.code, names),
+                   'adapter': pin_spec(g.adapter, self.code, names),
+                   'params': pin_params(g.params, self.code, names)}
+            if any(getattr(g, k) != v for k, v in new.items()):
+                moved['trial_grps'].append(g.name)
+                if not dry_run:
+                    self.set_trial_grp(g.name, edges=g.edges, method=g.method, parent=g.parent,
+                                       desc=g.desc, **new)
+        return moved
+
+    def remove_code_version(self, name, version):
+        users = [f"{u['kind']} {u['name']!r}" for u in self.code_uses(name, version)]
+        if users:
+            raise ValueError(f"Version {version} of code {name!r} is used by {', '.join(users)}")
+        self.code.remove_version(name, version)
+
+    # ------------------------------------------------------------------
     # paths
     # ------------------------------------------------------------------
 
@@ -203,7 +283,8 @@ class Project:
         """
         if self._pipeline is None:
             from ._pipeline import PipelineBuilder
-            self._pipeline = PipelineBuilder(path=self.pipeline_path, name='pipeline')
+            self._pipeline = PipelineBuilder(path=self.pipeline_path, name='pipeline',
+                                             code=self.code)
         return self._pipeline
 
     @property
@@ -339,7 +420,7 @@ class Project:
                 raise ValueError(f'Unknown exist mode: {exist!r}')
         exp = Experimenter(
             self.exp_path(name), name, self.datasets, data, data_version=data_version,
-            cache=self.cache, trial_store=self.trials, **kwargs,
+            cache=self.cache, trial_store=self.trials, code=self.code, **kwargs,
         )
         exp.set_pipeline(self.load_pipeline(pipeline_version))
         self.store.register_experimenter(name)
@@ -381,7 +462,7 @@ class Project:
                 raise ValueError(f'Unknown exist mode: {exist!r}')
         trainer = Trainer(
             self.trainer_path(name), name, self.datasets, data, data_version=data_version,
-            cache=self.cache, **kwargs,
+            cache=self.cache, code=self.code, **kwargs,
         )
         trainer.set_pipeline(self.load_pipeline(pipeline_version))
         self.store.register_trainer(name)
@@ -485,14 +566,14 @@ class Project:
         from ._experimenter import Experimenter
         return Experimenter.load_experimenter(
             self.exp_path(name), self.datasets,
-            cache=self.cache, trial_store=self.trials,
+            cache=self.cache, trial_store=self.trials, code=self.code,
         )
 
     def _open_trainer(self, name):
         from ._trainer import Trainer
         return Trainer.load_trainer(
             self.trainer_path(name), self.datasets,
-            cache=self.cache,
+            cache=self.cache, code=self.code,
         )
 
     def set_trial(self, trial):
@@ -551,6 +632,7 @@ class Project:
         trials = list(trials)
         for trial in trials:
             self._stamp_version(trial)
+            pin_definition(trial, self.code)
         grps = {g.name: g for g in self.trials.list_grps()}
         for trial in trials:
             if trial.name in grps:
@@ -601,6 +683,7 @@ class Project:
                       params=None, parent=None, desc=None):
         grp = TrialGroup(name, processor=processor, edges=edges, method=method,
                          adapter=adapter, params=params, parent=parent, desc=desc)
+        pin_definition(grp, self.code)
         if self.trials.get_by_name(name) is not None:
             raise ValueError(f"'{name}' is already the name of a Trial")
         grps = {g.name: g for g in self.trials.list_grps()}

@@ -141,10 +141,10 @@ class Experimenter(ExperimenterQueries, OperationMixin, OsLogMixin):
             self, path, name, datastore, data, data_version=None,
             sp = ShuffleSplit(n_splits=1, random_state=1), sp_v=None,
             splitter_params=None, title=None,
-            cache=None, trial_store=None
+            cache=None, trial_store=None, code=None
         ):
         self._set_up(path, name, datastore, data, data_version, sp, sp_v,
-                     splitter_params, title, cache, trial_store)
+                     splitter_params, title, cache, trial_store, code)
         raw_splits = self._compute_splits()
         if not _same_splits(raw_splits, self._compute_splits()):
             warnings.warn(
@@ -159,8 +159,9 @@ class Experimenter(ExperimenterQueries, OperationMixin, OsLogMixin):
             self._mark_changed()
 
     def _set_up(self, path, name, datastore, data, data_version, sp, sp_v,
-                splitter_params, title, cache, trial_store):
+                splitter_params, title, cache, trial_store, code):
         self.name = name
+        self.code = code
         self.trial_store = trial_store
         self.datastore = datastore
         self.data_name = data
@@ -178,10 +179,11 @@ class Experimenter(ExperimenterQueries, OperationMixin, OsLogMixin):
         self.cache = cache
         self.node_store = NodeStore(self.path / '__folds')
         self.collectors = Collectors(self.path / 'collectors', datastore=datastore,
-                                     operation=self._operation)
+                                     operation=self._operation, code=code)
 
     def _reopen(self):
-        fresh = vars(self._open(self.path, self.datastore, self.cache, self.trial_store))
+        fresh = vars(self._open(self.path, self.datastore, self.cache, self.trial_store,
+                                self.code))
         self.collectors.collectors = fresh.pop('collectors').collectors
         del fresh['_lock']
         self.__dict__.update(fresh)
@@ -233,7 +235,7 @@ class Experimenter(ExperimenterQueries, OperationMixin, OsLogMixin):
         return [len(fold.train_data_flows) for fold in self.outer_folds]
 
     @staticmethod
-    def load_experimenter(path, datastore, cache=None, trial_store=None):
+    def load_experimenter(path, datastore, cache=None, trial_store=None, code=None):
         """Reopen the Experimenter rooted at *path*.
 
         Everything comes out of that directory — meta and splits from its
@@ -250,6 +252,8 @@ class Experimenter(ExperimenterQueries, OperationMixin, OsLogMixin):
             cache (DataCache, optional): Shared LRU cache.
             trial_store (TrialStore, optional): Not saved on disk, so a
                 reopened Experimenter has one only if it is given one here.
+            code (CodeStore, optional): Needed if it uses code kept in its
+                project (``project.<name>``).
 
         Returns:
             Experimenter: The reopened Experimenter.
@@ -258,10 +262,10 @@ class Experimenter(ExperimenterQueries, OperationMixin, OsLogMixin):
             KeyError: If *path* holds no saved Experimenter, or *datastore*
                 no longer holds its pinned dataset version.
         """
-        return Experimenter._open(path, datastore, cache, trial_store)
+        return Experimenter._open(path, datastore, cache, trial_store, code)
 
     @staticmethod
-    def _open(path, datastore, cache, trial_store):
+    def _open(path, datastore, cache, trial_store, code):
         path = Path(path)
         store = ExperimenterStore(path) if ExperimenterStore.stored_at(path) else None
         meta = store.fetch() if store is not None else None
@@ -273,7 +277,7 @@ class Experimenter(ExperimenterQueries, OperationMixin, OsLogMixin):
         exp = object.__new__(Experimenter)
         exp._change_id = meta['change_id']
         exp._set_up(path, meta['name'], datastore, meta['data_name'], meta['data_version'],
-                    title=meta['title'], cache=cache, trial_store=trial_store,
+                    title=meta['title'], cache=cache, trial_store=trial_store, code=code,
                     **splitters)
         exp.outer_folds = exp._make_outer_folds(
             exp._compute_splits() if split_indices is None

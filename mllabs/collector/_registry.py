@@ -5,6 +5,7 @@ from pathlib import Path
 
 from ._collect_hist import CollectHist
 from ._store import CollectorEntity, CollectorStore, _validate_collector, _validate_connector
+from .._code import pin_params, pin_spec
 from .._lock import operation
 from .._serialize import resolve_processor, resolve_instance, resolve_ref_values
 from .._pipeline import _validate_params
@@ -47,10 +48,13 @@ class Collectors:
             read from. Needed only by Collectors that declare one.
         operation (callable, optional): The owning Experimenter's lock, taken
             by every method that changes the registry.
+        code (CodeStore, optional): Where code of the project that a
+            definition names is pinned to a version.
     """
 
-    def __init__(self, path=None, datastore=None, operation=None):
+    def __init__(self, path=None, datastore=None, operation=None, code=None):
         self.path = Path(path) if path is not None else None
+        self.code = code
         self._store = CollectorStore(self.path) if self.path is not None else None
         self._operation = operation or (lambda name, logger=None: nullcontext())
         self.datastore = datastore
@@ -158,6 +162,9 @@ class Collectors:
                 raise RuntimeError(f"Collector '{name}' already registered")
             if exist != 'replace':
                 raise ValueError(f"Unknown exist mode: {exist!r}")
+        collector = pin_spec(collector, self.code)
+        connector = pin_spec(connector, self.code)
+        params = pin_params(params, self.code)
         data_version = self._pin_data(collector, params, data_version)
         if name in self.collectors:
             self.remove_collector(name)
