@@ -42,7 +42,7 @@ A live object in `params` — a raw DataFrame for `ProcessCollector`'s `ext_data
 `remove_collector(name)` — and so `exist='replace'` — drops the definition, its `CollectHist` rows and its storage directory, so a changed definition never sits on top of results it did not produce.
 
 !!! warning "Collector classes must be importable at module level"
-    A class defined inside a function cannot be resolved from its reference, and multi-worker runs pickle collectors out to workers.
+    A class defined inside a function cannot be resolved from its reference, and multi-worker runs pickle collectors out to workers. Your own class can be [kept in the project](code.md).
 
 ## Connector — what a Collector attaches to
 
@@ -58,7 +58,7 @@ Connector(processor='lightgbm.LGBMClassifier')     # processor, as a string
 Connector(edges={'y': '{target}'})                 # exact per-key edge match
 ```
 
-`processor` is compared as a **plain string**, with no normalisation — pass the same form you gave `set_node`/`Trial`. `edges` matches each named key exactly, not by containment.
+`processor` is compared as a **plain string**, with no normalisation — pass the same form you gave `set_node`/`Trial`. [Code of the project](code.md) named without a version, such as `'project.model.Tree'`, matches every version of it. `edges` matches each named key exactly, not by containment.
 
 ## Running with Collectors
 

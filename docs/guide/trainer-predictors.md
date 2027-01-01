@@ -255,7 +255,7 @@ class MySampler(Sampler):
         return {**fit_params, 'X': X_resampled, 'y': y_resampled}
 ```
 
-It must be importable by its dotted path, since that is how the ref spec names it.
+It must be importable by its dotted path, since that is how the ref spec names it. The simplest way is to [keep it in the project](code.md).
 
 ## Related
 

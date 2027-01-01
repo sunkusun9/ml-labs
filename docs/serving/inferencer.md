@@ -117,6 +117,7 @@ At serve time, only the following are needed:
 
 - `ml-labs` (core package)
 - The framework libraries used by the trained processors (e.g., `lightgbm`, `xgboost`)
+- Nothing for [code kept in the project](../guide/code.md): the file carries what its processors use, and the modules that code imports have to be installed
 - **Not** needed: `scikit-learn` splitters, Collectors, Trainer, or any training-only dependencies
 
 This means a serving environment can install a minimal subset:
