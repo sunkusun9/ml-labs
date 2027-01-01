@@ -317,13 +317,13 @@ PipelineBuilder  — 가변. grps 계층, SQLite(pipeline.db), set_grp/set_node
 - 저장 형식, 참조 고정, `{{probe:}}`는 이슈와 같은 함수를 쓴다(`_issues.py`의 `probe_value`/`replace_once`/`broken_refs`). 첨부는 없다
 
 ### Content (`_content.py`)
-프로젝트당 하나인, 순서 있는 글과 코드. 코드를 처음부터 실행하면 프로젝트가 단계별로 만들어지는 문서다. 전체를 읽지 않고 필요한 곳만 읽고 고치는 것이 목적이라 모든 메소드가 절이나 블록 단위다.
+프로젝트당 하나인, 순서 있는 문서. 정의·코드·결과는 프로젝트에 두고 콘텐츠는 참조로 가리킨다 — 한 줄에 혼자 있는 참조는 "여기에 이걸 펼친다", 문장 안의 참조는 언급이다. 목적에 맞는 코드와 표로 완성하는 건 publish의 몫이라 기록을 코드로 바꾸는 규칙을 라이브러리에 두지 않는다. 기록으로 가리킬 수 없는 코드는 직접 쓸 수 있다. 전체를 읽지 않고 필요한 곳만 읽고 고치는 것이 목적이라 모든 메소드가 절이나 블록 단위다.
 
 - `project.content`: `toc(name=, depth=)`/`read(name, block=)` → `Section`·`Block`/`search(words)`(단어가 다 든 블록과 해당 줄)/`check()`, `set_title`/`add`/`update`/`move`/`remove`(목차), `write`/`edit`/`replace`/`insert`/`drop`(내용 — **바뀐 블록 번호를 돌려준다**)
 - 저장은 프로젝트 폴더 **옆**의 `{폴더 이름}_content/`: `content.json`(제목 + 목차 트리)과 절마다 `{name}.md`. git에 남기려고 `prj/` 밖에 두고, 이름에 폴더 이름을 넣어 나란한 두 프로젝트가 같은 콘텐츠를 가리키지 않게 한다. lock은 `{prj}/__lock`이라 콘텐츠 폴더에는 안 생긴다
 - 절은 변하지 않는 이름으로, 블록은 절 안의 번호로 가리킨다. 목차 번호는 위치에서 계산한다
-- 왼쪽 끝에서 시작하는 ` ```python ` 블록만 코드다(`parse_blocks`). 읽은 형태 그대로 쓴다 — 코드 블록을 코드 없는 글로 `replace`하면 거부한다
-- 쓸 때 새로 들어온 참조가 있는지와 코드의 문법을 검사한다. 참조에 버전을 박지 않고 `{{probe:}}`도 바꾸지 않는다
+- 블록은 세 종류다(`parse_blocks`): 왼쪽 끝에서 시작하는 ` ```python `이 `code`, 왼쪽 끝에서 시작해 한 줄에 혼자 있는 참조가 `ref`, 그 사이가 `text`. 읽은 형태 그대로 쓴다 — 코드 블록을 코드 없는 글로 `replace`하면 거부한다
+- 쓸 때 이슈처럼 참조를 검사하고 버전을 박으며, 코드는 문법만 검사한다. `{{probe:}}`는 바꾸지 않는다
 
 `Project.describe(title=, description=)`는 `project.md`에 프로젝트 소개를 쓴다(준 것만 바꾼다). `title`/`description` property로 읽는다. `status()`에는 제목만 나온다.
 

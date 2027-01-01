@@ -5,10 +5,11 @@ from pathlib import Path
 
 from ._issues import broken_refs, replace_once
 from ._lock import OperationLock
-from ._refs import ProjectRefs, find_refs
+from ._refs import ProjectRefs, find_refs, is_ref, replace_refs
 
 TEXT = 'text'
 CODE = 'code'
+REF = 'ref'
 LOCK_WAIT = 10
 
 _NAME_RE = re.compile(r'[a-z][a-z0-9_]*')
@@ -23,7 +24,7 @@ class Block:
 
     @property
     def source(self):
-        if self.kind == TEXT:
+        if self.kind != CODE:
             return self.text
         longest = max(map(len, re.findall('`{3,}', self.text)), default=2)
         fence = '`' * (longest + 1)
@@ -59,6 +60,10 @@ def parse_blocks(source):
                     flush()
                     kind = CODE
                     continue
+            elif is_ref(line.rstrip()):
+                flush()
+                blocks.append(Block(REF, line.rstrip()))
+                continue
         elif re.fullmatch(rf' {{0,3}}{fence[0]}{{{len(fence)},}}[ \t]*', line):
             fence = None
             if kind == CODE:
@@ -132,7 +137,8 @@ class Toc(list):
     def __repr__(self):
         return '\n'.join(
             f"{'  ' * (row['depth'] - 1)}{row['number']} {row['name']}: {row['title']} | {row['summary']} | "
-            + (row['problem'] or f"{row['text']} text, {row['code']} code, {row['lines']} lines")
+            + (row['problem'] or ', '.join([f'{row[k]} {k}' for k in (TEXT, REF, CODE) if row[k]]
+                                           + [f"{row['lines']} lines"]))
             for row in self) or 'No sections'
 
 
@@ -320,13 +326,11 @@ class Content:
         if not isinstance(text, str):
             raise ValueError("The text of a section has to be a string")
         blocks = parse_blocks(text)
-        known = [r for b in before if b.kind == TEXT for r in find_refs(b.text, strict=False)]
+        known = [r for b in before if b.kind != CODE for r in find_refs(b.text, strict=False)]
         for i, block in enumerate(blocks, 1):
-            if block.kind == TEXT:
-                for ref in find_refs(block.text, strict=False):
-                    if ref not in known:
-                        find_refs(block.text)
-                        self._refs.pin(*ref)
+            if block.kind != CODE:
+                block.text = replace_refs(block.text, lambda kind, target: (
+                    (kind, target) if (kind, target) in known else self._refs.pin(kind, target)))
             elif block not in before:
                 problem = _syntax_problem(block)
                 if problem:
@@ -350,13 +354,14 @@ class Content:
 
     def _row(self, node, number, depth):
         row = {'name': node['name'], 'number': number, 'depth': depth, 'title': node['title'],
-               'summary': node['summary'], 'text': None, 'code': None, 'lines': None, 'problem': None}
+               'summary': node['summary'], 'text': None, 'ref': None, 'code': None, 'lines': None,
+               'problem': None}
         try:
             blocks = self._blocks(node['name'])
         except ValueError as e:
             return {**row, 'problem': str(e)}
-        code = sum(b.kind == CODE for b in blocks)
-        return {**row, 'text': len(blocks) - code, 'code': code, 'lines': len(_join(blocks).splitlines())}
+        sizes = {kind: sum(b.kind == kind for b in blocks) for kind in (TEXT, REF, CODE)}
+        return {**row, **sizes, 'lines': len(_join(blocks).splitlines())}
 
     def _walk(self, sections, prefix='', depth=1):
         for i, node in enumerate(sections, 1):

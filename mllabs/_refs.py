@@ -48,6 +48,14 @@ def parse_ref(ref):
     return _parts(match)
 
 
+def is_ref(text):
+    try:
+        parse_ref(text)
+    except ValueError:
+        return False
+    return True
+
+
 def split_version(target):
     match = _VERSION_RE.match(target)
     if match is None:

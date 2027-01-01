@@ -526,6 +526,7 @@ class TestClientCommand:
         run('add', 'intro', '소개', '--summary', 's', '--before', 'eda')
         shown = run('toc')
         assert shown.startswith('S6E11\n\n1 intro') and '\n  2.1 age' in shown and '1 text, 1 code, 5 lines' in shown
+        assert ' 1 ref, 1 lines' in shown and '[1] ref\n@trial:b16' in run('read', 'age')
         assert 'age' not in run('toc', '--depth', '1') and run('toc', 'age').splitlines()[-1].startswith('2.1 age')
         assert '[2] code\n```python\nx = 1\n```' in run('read', 'eda')
         assert run('read', 'eda', '2') == '```python\nx = 1\n```\n'

@@ -56,7 +56,16 @@ class TestBlocks:
         assert parse_blocks(f'```python\n{code}\n```\n'.replace('\n', '\r\n'))[0].text == code
         assert parse_blocks('    literal\n\n\nb')[0].text == '    literal\n\n\nb'
 
-    @pytest.mark.parametrize('text', ['```python\nx', 'a\n```\nb', '```python\nx\n``'])
+    def test_a_reference_alone_on_a_line_is_a_block(self):
+        text = ('글 @trial:a\n@trial:b  \n@probe:{한 글/2}\n- @trial:c\n\n  @trial:d\n\n@nokind:x\n\n@trial:e.\n\n'
+                '```text\n@trial:f\n```\n\n```python\n@trial:g\n```')
+        blocks = parse_blocks(text)
+        assert [(b.kind, b.text) for b in blocks[:3]] == [
+            ('text', '글 @trial:a'), ('ref', '@trial:b'), ('ref', '@probe:{한 글/2}')]
+        assert [b.kind for b in blocks[3:]] == ['text', 'code']
+        assert parse_blocks('\n\n'.join(b.source for b in blocks)) == blocks
+
+    @pytest.mark.parametrize('text', ['```python\nx','a\n```\nb', '```python\nx\n``'])
     def test_an_open_fence_is_refused(self, text):
         with pytest.raises(ValueError, match='not closed'):
             parse_blocks(text)
@@ -160,6 +169,28 @@ class TestBlocksOfASection:
             with pytest.raises(error, match=why):
                 write()
             assert content.read('eda').source == before
+
+    def test_references_keep_the_number_they_had_when_written(self, project, content):
+        def gap(prj, n=1):
+            return {'n': n}
+
+        project.probes.run('gap', gap)
+        content.write('models', '@probe:gap\n\n`@probe:gap`\n\n```python\n"@probe:gap"\n```')
+        project.probes.run('gap', gap, n=2)
+        assert content.insert('models', '다시 @probe:gap') == [4]
+        assert [(b.kind, b.text) for b in content.read('models').blocks] == [
+            ('ref', '@probe:gap/1'), ('text', '`@probe:gap`'), ('code', '"@probe:gap"'), ('text', '다시 @probe:gap/2')]
+        content.edit('models', '다시', '또')
+        assert '또 @probe:gap/2' in content.read('models').source
+        row = content.toc('models')[0]
+        assert (row['text'], row['ref'], row['code']) == (2, 1, 1)
+        assert content.replace('models', 1, '@probe:gap') == [1]
+        assert content.read('models', 1).text == '@probe:gap/2'
+        project.probes.run('gap', gap, n=3)
+        assert content.replace('models', 1, '@probe:gap/1\n\n@trial:b16') == [1, 2]
+        project.remove_trial('b16')
+        assert ('models', 2) in [(p['name'], p['block']) for p in content.check()]
+        assert content.drop('models', 2) == []
 
     def test_a_reference_already_there_may_be_gone(self, project, content):
         project.remove_trial('b16')

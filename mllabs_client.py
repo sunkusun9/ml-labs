@@ -375,7 +375,8 @@ def _print_toc(found):
         print(found['title'] + '\n')
     top = min((s['depth'] for s in found['sections']), default=1)
     rows = [('  ' * (s['depth'] - top) + f"{s['number']} {s['name']}", s['title'], s['summary'],
-             s['problem'] or f"{s['text']} text, {s['code']} code, {s['lines']} lines") for s in found['sections']]
+             s['problem'] or ', '.join([f'{s[k]} {k}' for k in ('text', 'ref', 'code') if s[k]]
+                                       + [f"{s['lines']} lines"])) for s in found['sections']]
     widths = [max(map(_width, column)) for column in zip(*rows)]
     for row in rows:
         print('  '.join(c + ' ' * (w - _width(c)) for c, w in zip(row, widths)).rstrip())
