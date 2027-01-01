@@ -20,12 +20,10 @@ from . import records
 from .environment import environment
 from .jobs import Jobs
 from .records import as_text
+from .viewer import SHOWN_IMAGES, TABLE_COLUMNS, TABLE_ROWS, view_file
 
 STATIC = Path(__file__).parent / 'static'
 HOSTS = ['127.0.0.1', 'localhost']
-SHOWN_IMAGES = {'image/png', 'image/jpeg', 'image/gif', 'image/webp'}
-TABLE_ROWS = 100
-TABLE_COLUMNS = 30
 TEXT_BYTES = 100_000
 DRAWN = ('DataFrame', 'Series', 'ndarray')
 CONTENT_WRITES = {
@@ -75,9 +73,20 @@ def _probe_summary(summary):
 
 
 def _opens(probe):
-    return {key: {'kind': stored['kind'], 'chart': stored.get('view', {}).get('kind')}
-            for key, stored in probe._meta['values'].items()
-            if stored['kind'] in (*DRAWN, 'figure') and 'file' in stored}
+    opens = {}
+    for key, stored in probe._meta['values'].items():
+        if stored['kind'] == 'file':
+            opens[key] = {'kind': 'file', 'file': stored['file']}
+        elif stored['kind'] in (*DRAWN, 'figure') and 'file' in stored:
+            opens[key] = {'kind': stored['kind'], 'chart': stored.get('view', {}).get('kind')}
+    return opens
+
+
+def _probe_path(project, name, number, file):
+    p = project.probes.get(name, number)
+    if file not in {v.get('file') for v in p._meta['values'].values()}:
+        raise KeyError(f"No file {file!r} in {name}/{number}")
+    return p.path / 'files' / file
 
 
 def _probe_value(probe, key, stored):
@@ -411,6 +420,10 @@ def create_app(project, token=None):
     async def artifact_file(id: int, version: int, name: str):
         return _send(project.artifacts.get(id, version).file(name))
 
+    @app.get('/api/artifacts/{id}/{version}/files/{name}/view')
+    async def artifact_file_view(id: int, version: int, name: str):
+        return view_file(project.artifacts.get(id, version).file(name), _markdown.render)
+
     @app.get('/api/env')
     def env():
         return environment()
@@ -459,6 +472,10 @@ def create_app(project, token=None):
     @app.get('/api/issues/{id}/files/{name}')
     async def issue_file(id: int, name: str):
         return _send(project.issues.file(id, name))
+
+    @app.get('/api/issues/{id}/files/{name}/view')
+    async def issue_file_view(id: int, name: str):
+        return view_file(project.issues.file(id, name), _markdown.render)
 
     @app.post('/api/issues')
     async def add(title: str = Form(''), text: str = Form(''),
@@ -535,10 +552,11 @@ def create_app(project, token=None):
 
     @app.get('/api/probes/{name}/{number}/files/{file}')
     async def probe_file(name: str, number: int, file: str):
-        p = project.probes.get(name, number)
-        if file not in {v.get('file') for v in p._meta['values'].values()}:
-            raise KeyError(f"No file {file!r} in {name}/{number}")
-        return _send(p.path / 'files' / file)
+        return _send(_probe_path(project, name, number, file))
+
+    @app.get('/api/probes/{name}/{number}/files/{file}/view')
+    async def probe_file_view(name: str, number: int, file: str):
+        return view_file(_probe_path(project, name, number, file), _markdown.render)
 
     @app.get('/api/trials')
     async def trials(experimenter: str = None):

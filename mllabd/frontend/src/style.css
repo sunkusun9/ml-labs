@@ -15,6 +15,22 @@ body { word-break: keep-all; overflow-wrap: anywhere; }
 .toc { position: sticky; top: 16px; max-height: calc(100vh - 32px); overflow: auto; }
 .marked { scroll-margin-top: 72px; outline: 2px solid var(--mantine-primary-color-filled); outline-offset: 8px; border-radius: 4px; }
 
+.source { --c-keyword: #b3202a; --c-string: #0a3069; --c-value: #0550ae; --c-name: #6639ba; --c-comment: #59636e; display: flex; overflow: auto; border-radius: 4px; background: var(--code-background); }
+.source, .output { --code-background: var(--mantine-color-gray-0); font-family: var(--mantine-font-family-monospace); font-size: 0.8125rem; line-height: 1.5; overflow-wrap: normal; }
+.source pre { margin: 0; padding: 0.75em 1em; font: inherit; }
+.source code { font: inherit; }
+.source .source-numbers { position: sticky; left: 0; padding-right: 0.5em; text-align: right; color: var(--mantine-color-dimmed); background: var(--code-background); user-select: none; }
+.output { margin: 0; padding: 0 1em; white-space: pre-wrap; }
+.output-error { color: var(--mantine-color-error); }
+[data-mantine-color-scheme='dark'] .source { --c-keyword: #ff7b72; --c-string: #a5d6ff; --c-value: #79c0ff; --c-name: #d2a8ff; --c-comment: #9198a1; }
+[data-mantine-color-scheme='dark'] .source { --code-background: var(--mantine-color-dark-8); }
+.hljs-keyword, .hljs-literal, .hljs-type, .hljs-tag { color: var(--c-keyword); }
+.hljs-string, .hljs-regexp { color: var(--c-string); }
+.hljs-number, .hljs-built_in, .hljs-attr, .hljs-attribute, .hljs-variable, .hljs-symbol, .hljs-meta, .hljs-section { color: var(--c-value); }
+.hljs-title, .hljs-name { color: var(--c-name); }
+.hljs-comment { color: var(--c-comment); }
+.hljs-subst { color: var(--mantine-color-text); }
+
 .markdown { line-height: 1.75; }
 .markdown > :first-child { margin-top: 0; }
 .markdown h1, .markdown h2, .markdown h3 { margin: 1.6em 0 0.5em; line-height: 1.35; font-size: 1.125rem; }
@@ -32,4 +48,5 @@ body { word-break: keep-all; overflow-wrap: anywhere; }
 .markdown.scroll td { text-align: right; }
 .markdown th, .markdown td { padding: 0.35em 0.75em; border: 1px solid var(--mantine-color-default-border); }
 .markdown thead th { background: var(--mantine-color-default-hover); }
+.markdown.values { overflow-wrap: normal; }
 .markdown blockquote { margin: 1em 0; padding-left: 1em; border-left: 3px solid var(--mantine-color-default-border); color: var(--mantine-color-dimmed); }

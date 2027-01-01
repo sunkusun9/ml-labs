@@ -1,17 +1,8 @@
-import { Anchor, Code, Group, Image, Paper, Stack, Table, Text, Title } from '@mantine/core'
+import { Anchor, Group, Image, Paper, Stack, Table, Text, Title } from '@mantine/core'
 import { useApi } from './api.js'
-import { Loaded, Markdown, Mentions, PageTitle, Problem, When } from './common.jsx'
+import { Loaded, Markdown, Mentions, PageTitle, Problem, size, When } from './common.jsx'
 import { pathTo, refHref } from './refs.js'
-
-function size(bytes) {
-  const units = ['B', 'KB', 'MB', 'GB']
-  let i = 0
-  while (bytes >= 1000 && i < units.length - 1) {
-    bytes /= 1000
-    i += 1
-  }
-  return `${i && bytes < 10 ? bytes.toFixed(1) : Math.round(bytes)} ${units[i]}`
-}
+import { Source } from './Source.jsx'
 
 export function ArtifactList() {
   const artifacts = useApi('/api/artifacts')
@@ -46,7 +37,8 @@ function Item({ item, base }) {
   return (
     <Paper withBorder p="md">
       <Group justify="space-between" gap="sm">
-        <Text fw={600} className="wrap">{item.name}</Text>
+        {item.kind === 'file' ? <Anchor href={href} fw={600} className="wrap">{item.name}</Anchor>
+          : <Text fw={600} className="wrap">{item.name}</Text>}
         <Group gap="sm">
           <Text size="sm" c="dimmed" className="number">
             {item.shape && `${item.shape.join(' × ')}, `}{size(item.size)}
@@ -56,7 +48,7 @@ function Item({ item, base }) {
       </Group>
       {item.error && <Problem>{item.error}</Problem>}
       {item.kind === 'figure' && <Image src={href} alt={item.name} w="auto" maw="100%" mt="sm" />}
-      {item.text && <Code block mt="sm" className="scroll">{item.text}</Code>}
+      {item.text && <Stack mt="sm"><Source text={item.text} language="json" className="scroll" /></Stack>}
       {item.html && (
         <>
           <div className="markdown scroll" dangerouslySetInnerHTML={{ __html: item.html }} />

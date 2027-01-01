@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
 import {
-  Anchor, Box, Code, Flex, Group, NavLink, Paper, Stack, Tabs, Text, TextInput, Title,
+  Anchor, Box, Flex, Group, NavLink, Paper, Stack, Tabs, Text, TextInput, Title,
 } from '@mantine/core'
 import { useDebouncedValue } from '@mantine/hooks'
 import { useApi } from './api.js'
 import { Fields, Lines, Loaded, Markdown, PageTitle, Problem, shortName, Status } from './common.jsx'
 import { Pairs, probeApi, RowCount, ValueBody } from './Probes.jsx'
 import { pathTo, readRef, refHref } from './refs.js'
+import { Source } from './Source.jsx'
 import { RunLine } from './Trials.jsx'
 
 function Card({ text, right, children }) {
@@ -49,7 +50,7 @@ function ProbeCard({ text, name, number }) {
                 <Tabs.Panel value="plain" pt="sm">
                   <Lines of={Object.fromEntries(plain.map((v) => [v.key, v.text]))} />
                 </Tabs.Panel>
-                <Tabs.Panel value="code" pt="sm"><Code block className="scroll">{p.code}</Code></Tabs.Panel>
+                <Tabs.Panel value="code" pt="sm"><Source text={p.code} className="scroll" /></Tabs.Panel>
               </Tabs>
             </>
           )
@@ -109,7 +110,7 @@ function Block({ block: b, problems, marked }) {
       {problems.map((p) => <Problem key={p.problem}>{p.problem}</Problem>)}
       {b.kind === 'text' && <Markdown html={b.html} refs={b.refs} />}
       {b.kind === 'ref' && !problems.length && <Reference text={b.text} />}
-      {b.kind === 'code' && <Code block>{b.text.split('\n').slice(1, -1).join('\n')}</Code>}
+      {b.kind === 'code' && <Source text={b.text.split('\n').slice(1, -1).join('\n')} numbers={false} />}
     </div>
   )
 }

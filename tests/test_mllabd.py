@@ -116,6 +116,96 @@ class TestIssues:
         assert '<script' not in html and 'href="javascript' not in html
 
 
+def notebook(*outputs, **code):
+    cells = [{'cell_type': 'markdown', 'source': ['# 제목\n', '<script>x</script> ![p](attachment:a.png)'],
+              'attachments': {'a.png': {'image/png': 'QUJD'}}},
+             {'cell_type': 'raw', 'source': 'raw'},
+             {'cell_type': 'code', 'source': ['a = 1\n', 'a'], 'execution_count': 2, 'outputs': list(outputs), **code}]
+    return json.dumps({'cells': cells, 'metadata': {}, 'nbformat': 4}).encode()
+
+
+def result(**data):
+    return {'output_type': 'execute_result', 'data': {k.replace('_', '/'): v for k, v in data.items()}}
+
+
+class TestFiles:
+    @pytest.fixture
+    def view(self, client, project):
+        def view(name, content):
+            id = project.issues.add('t', '')
+            client.post(f'/api/issues/{id}/note', data={'text': 'x'}, files=[('files', (name, content))])
+            r = client.get(f'/api/issues/{id}/files/{name}/view')
+            assert r.status_code == 200 and r.json()['name'] == name and r.json()['size'] == len(content)
+            return r.json()
+        return view
+
+    def test_text(self, view):
+        assert view('a.py', 'x = "가"\n'.encode()) == {
+            'name': 'a.py', 'size': 10, 'cut': False, 'kind': 'text', 'text': 'x = "가"\n'}
+        for name in ('a.html', 'a.svg', 'Makefile'):
+            assert view(name, b'<script>x</script>')['text'] == '<script>x</script>'
+        assert view('a.txt', b'\xef\xbb\xbfbom')['text'] == 'bom'
+        assert view('a.txt', b'')['text'] == ''
+        for content in (b'a\0b', b'\xff\xfe\x00', '가'.encode('cp949')):
+            assert view('b.txt', content)['kind'] == 'binary'
+        assert view('a.png', PNG)['kind'] == 'image'
+        shown = view('a.md', b'**b** <script>x</script>')
+        assert shown['kind'] == 'markdown' and '<strong>b' in shown['html'] and '<script' not in shown['html']
+
+    def test_long_text_is_cut_at_a_line(self, view, monkeypatch):
+        monkeypatch.setattr('mllabd.viewer.TEXT_BYTES', 10)
+        shown = view('a.txt', '가나\n다라\n'.encode())
+        assert shown['cut'] and shown['text'] == '가나\n'
+        assert view('a.txt', '가나다라마'.encode())['text'] == '가나다'
+        assert not view('a.txt', b'0123456789')['cut']
+
+    def test_csv(self, view):
+        shown = view('a.csv', 'id,v\n007,"a, b\nc"\n\n1.50,\n'.encode())
+        assert shown['rows'] == [['id', 'v'], ['007', 'a, b\nc'], ['1.50', '']]
+        assert (shown['n_rows'], shown['n_columns']) == (2, 2)
+        wide = view('a.tsv', ('\t'.join('x' * 40) + '\n').encode() * 200)
+        assert len(wide['rows']) == 101 and len(wide['rows'][0]) == 30 and (wide['n_rows'], wide['n_columns']) == (199, 40)
+        assert view('a.csv', b'')['rows'] == []
+        assert view('a.csv', b'"' + b'x' * 200_000)['kind'] == 'text'
+
+    def test_notebook(self, view):
+        table = '<div><style>td{}</style><table border="1" onclick="x"><tr><td colspan="2" onclick="x">&lt;b&gt;' \
+                '<img src=x onerror=y>1</td></tr></table><p>1 rows</p></div>'
+        shown = view('n.ipynb', notebook(
+            {'output_type': 'stream', 'name': 'stdout', 'text': ['a\n', 'b']},
+            result(text_html=[table], text_plain='plain'),
+            result(text_html='<div><script>draw()</script></div>', text_plain='Figure'),
+            result(text_html='<input><table><tr><td>1</td></tr></table>', text_plain='Model()'),
+            result(image_png='QU\nJD\n', text_plain='<Figure>'),
+            result(application_x='1'),
+            {'output_type': 'error', 'ename': 'E', 'evalue': 'v', 'traceback': ['\x1b[0;31mE\x1b[0m: v']}))
+        text, raw, code = shown['cells']
+        assert 'src="data:image/png;base64,QUJD"' in text['html'] and '<script' not in text['html']
+        assert raw == {'kind': 'raw', 'text': 'raw'} and code['text'] == 'a = 1\na' and code['count'] == 2
+        outputs = code['outputs']
+        assert outputs[0]['text'] == 'a\nb'
+        assert outputs[1]['html'] == '<table><tr><td colspan="2">&lt;b&gt;1</td></tr></table><p>1 rows</p>'
+        assert [o.get('text') for o in outputs[2:4]] == ['Figure', 'Model()']
+        assert outputs[4] == {'kind': 'image', 'src': 'data:image/png;base64,QUJD'}
+        assert outputs[5]['text'] == 'Not shown: application/x'
+        assert outputs[6] == {'kind': 'error', 'text': 'E: v', 'cut': False}
+
+    def test_what_is_not_a_notebook_is_text(self, view):
+        for content in (b'{', b'[]', b'{"cells": [{}]}', b'{"worksheets": []}', b'{"cells": 1}'):
+            assert view('n.ipynb', content)['kind'] == 'text'
+
+    def test_files_of_probes_and_artifacts(self, client, project, tmp_path):
+        (tmp_path / 'a.py').write_text('a')
+        project.probes.run('f', "def f(prj, path):\n    from pathlib import Path\n    return {'kept': Path(path)}",
+                           path=str(tmp_path / 'a.py'))
+        file = client.get('/api/probes').json()[0]['opens']['kept']['file']
+        project.artifacts.publish([tmp_path / 'a.py'], title='t')
+        for base, name in (('/api/probes/f/1', file), ('/api/artifacts/1/1', 'a.py')):
+            assert client.get(f'{base}/files/{name}/view').json()['text'] == 'a'
+            assert client.get(f'{base}/files/no/view').status_code == 404
+        assert client.get('/api/probes/f/1/files/record.json/view').status_code == 404
+
+
 class TestProbes:
     def test_read(self, client, project):
         project.probes.run('p', probe, n=150)

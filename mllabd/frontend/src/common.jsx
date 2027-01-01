@@ -129,7 +129,17 @@ export function specFields(spec) {
 
 export const shortName = (processor) => processor?.split('.').pop()
 
-export const seconds = (elapsed) => (
+export function size(bytes) {
+  const units = ['B', 'KB', 'MB', 'GB']
+  let i = 0
+  while (bytes >= 1000 && i < units.length - 1) {
+    bytes /= 1000
+    i += 1
+  }
+  return `${i && bytes < 10 ? bytes.toFixed(1) : Math.round(bytes)} ${units[i]}`
+}
+
+export const seconds =(elapsed) => (
   elapsed == null ? '' : `${elapsed < 10 ? elapsed.toFixed(2) : Math.round(elapsed)} s`)
 
 export function Mentions({ issues, findings }) {
