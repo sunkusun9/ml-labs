@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The pipeline graph of mllabd draws each group as a frame around its nodes, with
+  a group inside a group as a frame inside a frame (#197)
 - mllabd opens the files of issues, probes and artifacts in a window instead of
   only downloading them: code in color, CSV as a table, Markdown, other text, and
   notebooks with their tables and pictures. Nothing in a file is run. Code on the

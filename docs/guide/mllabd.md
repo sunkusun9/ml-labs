@@ -19,7 +19,7 @@ Then open `http://127.0.0.1:8765`. The folder defaults to `./prj`, and `--port` 
 | Probes | every record with its code, arguments, results and error; tables and arrays as a chart too | nothing |
 | Trials | the Trials of one Experimenter with their scores and status; each Trial with its definition, folds, errors and the Trainers it was promoted to | nothing |
 | Experimenters | the splits, data and pipeline version of each, how far its nodes and Trials are, and its Collectors with what they failed to collect | nothing |
-| Pipeline | each published version as a graph, and the definition of a node | nothing |
+| Pipeline | each published version as a graph with its groups as frames, and the definition of a node | nothing |
 | Datasets | versions, columns, and the Experimenters and Trainers that use them | nothing |
 | Trainers | the Predictors of each Trainer, their status and the Trial they came from | nothing |
 | Environment | CPU threads, memory, GPUs and library versions of the computer mllabd runs on | nothing |

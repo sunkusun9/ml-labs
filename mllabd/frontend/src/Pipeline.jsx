@@ -8,6 +8,8 @@ const Graph = lazy(() => import('./Graph.jsx'))
 
 const go = (...parts) => { window.location.hash = pathTo('pipeline', ...parts) }
 
+const groupPath = (name, groups) => (groups[name] == null ? name : `${groupPath(groups[name], groups)} / ${name}`)
+
 function NodeDetail({ node, version }) {
   const link = (n) => (n == null ? 'DataSource' : <Anchor inherit href={pathTo('pipeline', version, n)}>{n}</Anchor>)
   return (
@@ -51,21 +53,21 @@ function Version({ version, selected }) {
   const pipeline = useApi(`/api/pipeline/${encodeURIComponent(version)}`)
   return (
     <Loaded from={pipeline}>
-      {({ nodes, schema, targets }) => {
+      {({ nodes, groups, schema, targets }) => {
         const found = nodes.find((n) => n.name === selected)
         const columns = Object.entries(schema)
         return (
           <Stack gap="lg">
             {nodes.length > 0 ? (
               <Suspense fallback={<Loader size="sm" />}>
-                <Graph nodes={nodes} selected={found?.name} onSelect={(n) => (n ? go(version, n) : go(version))} />
+                <Graph nodes={nodes} groups={groups} selected={found?.name} onSelect={(n) => (n ? go(version, n) : go(version))} />
               </Suspense>
             ) : <Text c="dimmed">This version has no nodes</Text>}
             {selected && !found && <Problem>No node {selected} in v{version}</Problem>}
             {found && (
               <NodeDetail
                 version={version}
-                node={{ ...found, readBy: nodes.filter((n) => n.reads.includes(found.name)).map((n) => n.name) }}
+                node={{ ...found, grp: groupPath(found.grp, groups), readBy: nodes.filter((n) => n.reads.includes(found.name)).map((n) => n.name) }}
               />
             )}
             {!found && nodes.length > 0 && <Nodes version={version} nodes={nodes} />}

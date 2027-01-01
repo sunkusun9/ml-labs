@@ -7,6 +7,9 @@ body { word-break: keep-all; overflow-wrap: anywhere; }
 .graph .react-flow__node.selected { border-color: var(--mantine-primary-color-filled); box-shadow: 0 0 0 1px var(--mantine-primary-color-filled); }
 .graph-name { font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .graph-kind { font-size: 11px; opacity: 0.7; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.graph .react-flow__node-input { line-height: 40px; }
+.graph .react-flow__node.graph-frame { padding: 0; cursor: default; border: 1px solid var(--mantine-color-dimmed); border-radius: 6px; background: color-mix(in srgb, var(--mantine-primary-color-filled) 7%, transparent); }
+.graph-frame-name { padding: 2px 8px; text-align: right; font-size: 12px; line-height: 18px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fields td:first-child { padding-left: 0; }
 .page th, .nowrap { white-space: nowrap; }
 .wrap { white-space: pre-wrap; }

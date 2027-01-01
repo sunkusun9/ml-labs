@@ -1182,6 +1182,7 @@ Trial은 기록이다 — 버전이 바뀌어도 지우거나 다시 돌리지 �
 - **`agent/`**: ML Agent의 프롬프트(`agents/ml-agent.md`)와 스킬(`skills/`). `mllabs agent install`이 작업 폴더의 `.claude/`로 복사한다 — 원본은 여기고, 이 저장소의 `.claude/`에 설치된 사본은 git에 없다. 설치한 내용의 해시를 `mllabs-agent.json`에 남겨서, 그 뒤에 사용자가 고친 파일은 `--force` 없이는 덮어쓰지 않는다. 명령을 바꾸면 여기 적힌 명령도 고친다(`tests/test_agent_files.py`가 이름만 확인한다)
 - `frontend/`: React + Vite + Mantine(JSX, 해시 라우팅), 화면 언어는 영어. `npm run build`가 `mllabd/static/`에 쓴다 — git에는 없고 패키지에는 들어가므로, 소스로 쓸 땐 한 번 빌드해야 한다
   - 차트는 `visuals.js`의 `VISUALS`에 이름으로 등록한다 — 이름, 받는 설정, 처음 설정, ECharts option을 만드는 함수. 하나 더하면 화면의 선택 목록에도 나온다. ECharts는 `Chart.jsx`에서만 import해서 차트를 처음 열 때 불러온다
+  - 파이프라인 그래프의 자리는 `graphLayout.js`가 정한다 — 가로는 노드의 깊이, 세로는 그룹마다 따로 쓰는 구역이라 그룹의 네모에는 그 그룹의 노드만 들어간다. 상위 그룹은 빌드한 Pipeline에 없어서 서버가 `v{n}_builder.db`에서 읽는다
   - 파일 주소로 가는 링크는 어느 화면에 있든 `FileWindow.jsx`가 클릭을 받아 창으로 연다. `download`가 붙은 링크는 그대로 내려받는다. 코드는 `Source.jsx`로 그리고, highlight.js는 코드를 처음 보일 때 불러온다
 - 테스트는 `tests/test_mllabd.py`(API와 `mllabs` 명령), `tests/test_jobs.py`(작업 프로세스). 화면은 CI에서 빌드만 확인한다
 
