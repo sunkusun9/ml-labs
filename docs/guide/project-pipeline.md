@@ -117,7 +117,7 @@ An Experimenter counts every registered Trial in exactly one of:
 
 `error`, `partial` and `not_started` together are what `pending_trials(name)` lists. Two counts are separate: `trials_not_reproducible` is how many of the done Trials are [no longer reproducible](experimenter-trials.md#moving-to-another-version), and `trials_uncollected` is how many `recollect(name)` would fill. A Trainer counts its Predictors by status: `trained`, `init`, `error`, `retired`.
 
-The first call opens every Experimenter and Trainer, which loads their data.
+It reads the records of the project only and loads no dataset. mllabd and `mllabs ls trials` show the same states.
 
 ## Declaring the DataSource
 

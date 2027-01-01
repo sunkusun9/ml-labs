@@ -85,6 +85,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   project's records only. They no longer load a dataset (#167)
 - `project.collect_errors()` works where the module of a metric function cannot be
   imported, unless you name Collectors (#204)
+- mllabd and `mllabs ls trials` give a Trial the same state as `project.status()`.
+  A Trial that `exp()` would refuse is `mismatched`, and `not run` is now
+  `not_started` (#204)
 
 ### Fixed
 

@@ -13,6 +13,21 @@ from .collector import CollectHist, Collectors, CollectorStore
 DONE, FAILED, PARTIAL, NOT_STARTED, MISMATCHED = (
     'done', 'error', 'partial', 'not_started', 'mismatched')
 TRIAL_STATES = (DONE, FAILED, PARTIAL, NOT_STARTED, MISMATCHED)
+BUILT, NOT_BUILT = 'built', 'not_built'
+
+
+def node_states(store, names, folds):
+    states = {}
+    for name in names:
+        built = sum(store.status(name, o, i) == 'built' for o, i in folds)
+        if built == len(folds):
+            state = BUILT
+        elif 'error' in store.get_status(name).values():
+            state = FAILED
+        else:
+            state = PARTIAL if built else NOT_BUILT
+        states[name] = state, built
+    return states
 
 
 class ExperimenterQueries:

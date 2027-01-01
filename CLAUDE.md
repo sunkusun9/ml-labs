@@ -355,7 +355,7 @@ Trial이 아닌 빠른 실험의 코드·인자·결과를 프로젝트에 남�
 데이터 없이 디렉토리의 기록만으로 답하는 조회. `ExperimenterRecords(path, trial_store, datastore)`/`TrainerRecords(path)`는 데이터셋을 드는 자리가 없다(`datastore`는 Collector 레지스트리를 조립할 때만 넘긴다).
 
 - **판정은 `ExperimenterQueries`/`TrainerQueries` 한 곳에 있고 `Experimenter`/`Trainer`도 이걸 상속한다** — `_pending_folds`/`_refusal`/`_collect_gaps`/`stale_nodes`/`collect_errors`/`uncollected_trials`/`error_nodes`, Trainer는 `_nodes_for`/`_reach_of`/`stale_nodes`. 그래서 `pending_trials`와 `exp()`가 갈라질 수 없다. 상속하는 쪽이 내놓을 것은 `_fold_counts`(outer별 inner 수)와 store들뿐
-- `_trial_states()` → `{이름: 'done'|'error'|'partial'|'not_started'|'mismatched'}` — `status`/`pending_trials`/`mismatched_trials`가 이걸 센다. 이력을 한 번에 읽는다
+- `_trial_states()` → `{이름: 'done'|'error'|'partial'|'not_started'|'mismatched'}` — `status`/`pending_trials`/`mismatched_trials`와 mllabd 화면이 이걸 쓴다. 이력을 한 번에 읽는다. 노드는 `node_states(store, names, folds)` → `{이름: ('built'|'error'|'partial'|'not_built', 빌드된 fold 수)}`
 - fold 수는 저장된 `split_indices`로 센다. 없으면 splitter의 `get_n_splits()`, 데이터가 있어야 셀 수 있는 splitter면 `ValueError`(추측하지 않는다)
 - `collectors`는 처음 쓸 때 조립한다 — 프로젝트 밖 모듈의 metric 함수를 import하므로, 안 쓰는 조회까지 그 모듈을 요구하지 않게. 수집 이력(`_collect_hist`), 정의(`collector_store`), 저장 위치(`collector_locations()`)는 조립 없이 읽는다
 

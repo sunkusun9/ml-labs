@@ -7,6 +7,7 @@ from mllabs._code import project_imports
 from mllabs._common import error_payload
 from mllabs._edge_dsl import referenced_nodes
 from mllabs._predictor_store import PredictorStore
+from mllabs._records import FAILED, MISMATCHED, NOT_STARTED, PARTIAL, TRIAL_STATES, node_states
 from mllabs._refs import format_ref, split_version
 from mllabs._serialize import serialize_value
 from mllabs._store import NodeStore
@@ -74,28 +75,13 @@ def _by_fold(rows, name):
     return found
 
 
-def _state(rows, total):
-    if not rows:
-        return 'not run'
-    if any(r['status'] == 'error' for r in rows.values()):
-        return 'error'
-    return 'done' if len(rows) == total else 'partial'
-
-
 def _nodes(e):
-    folds = e._folds
     history = _by_fold(e.node_store.get_hist(), 'node_name')
-    result = []
-    for name in e.pipeline.topo_order():
-        built = {fold for fold in folds if e.node_store.status(name, *fold) == 'built'}
-        errors = [{'outer_idx': o, 'inner_idx': i, **error_payload(row['info'])}
-                  for (o, i), row in history.get(name, {}).items()
-                  if row['status'] == 'error' and (o, i) not in built]
-        state = ('error' if errors else 'not built' if not built
-                 else 'built' if len(built) == len(folds) else 'partial')
-        result.append({'name': name, 'processor': e.pipeline.get_node(name).processor,
-                       'state': state, 'folds': len(built), 'errors': errors})
-    return result
+    return [{
+        'name': name, 'processor': e.pipeline.get_node(name).processor, 'state': state, 'folds': built,
+        'errors': [{'outer_idx': o, 'inner_idx': i, **error_payload(row['info'])}
+                   for (o, i), row in history.get(name, {}).items() if row['status'] == 'error'],
+    } for name, (state, built) in node_states(e.node_store, e.pipeline.topo_order(), e._folds).items()]
 
 
 def _collected(e):
@@ -127,8 +113,8 @@ def _collected(e):
 
 def _summary(project, e):
     folds = e._folds
-    trial_rows = _by_fold(project.trials.get_hist(experimenter=e.name), 'trial_name')
-    states = {t.name: _state(trial_rows.get(t.name), len(folds)) for t in project.trials.list_trials()}
+    states = e._trial_states()
+    ran = {row['trial_name'] for row in project.trials.get_hist(experimenter=e.name)}
     return {
         **_experimenter(e),
         'data_latest': project.datasets.latest(e.data_name),
@@ -138,7 +124,9 @@ def _summary(project, e):
                       for k in ('sp', 'sp_v')},
         'splitter_params': {k: as_text(v) for k, v in e.splitters['splitter_params'].items()},
         'trials': {state: sorted(n for n, s in states.items() if s == state)
-                   for state in ('done', 'partial', 'error', 'not run')},
+                   for state in TRIAL_STATES},
+        'unfinished': [{'name': n, 'state': state} for state in (FAILED, PARTIAL, MISMATCHED)
+                       for n in sorted(ran) if states.get(n) == state],
         'nodes': _nodes(e),
     }
 
@@ -245,10 +233,11 @@ def trials(project, experimenter=None):
     if experimenter is not None and experimenter not in names:
         raise KeyError(f"No Experimenter {experimenter!r}")
 
-    e, rows, scores, reproducible, total = None, {}, {}, {}, 0
+    e, states, rows, scores, reproducible, total = None, {}, {}, {}, {}, 0
     if experimenter is not None:
         e = project._experimenter_records(experimenter)
         rows = _by_fold(project.trials.get_hist(experimenter=experimenter), 'trial_name')
+        states = e._trial_states()
         total = len(e._folds)
         reproducible = project.trials.reproducible(experimenter)
         for metric, collector in _metrics(e).items():
@@ -268,7 +257,7 @@ def trials(project, experimenter=None):
         'trials': [{
             'name': t.name, 'processor': t.processor, 'grp': t.grp, 'desc': t.desc,
             'pipeline_version': t.pipeline_version,
-            'state': _state(rows.get(t.name), total),
+            'state': states.get(t.name, NOT_STARTED), 'ran': t.name in rows,
             'folds': sum(r['status'] == 'built' for r in rows.get(t.name, {}).values()),
             'reproducible': reproducible.get(t.name),
             'scores': scores.get(t.name, {}),

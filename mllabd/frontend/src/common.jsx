@@ -5,8 +5,8 @@ import { pathTo, refHref } from './refs.js'
 
 const STATUS_COLORS = {
   open: 'blue', supported: 'green', rejected: 'red', inconclusive: 'gray',
-  running: 'blue', done: 'green', error: 'red', partial: 'yellow', 'not run': 'gray',
-  'not built': 'gray', empty: 'yellow',
+  running: 'blue', done: 'green', error: 'red', partial: 'yellow', not_started: 'gray',
+  mismatched: 'orange', not_built: 'gray', empty: 'yellow',
   built: 'green', trained: 'green', init: 'gray', retired: 'gray',
   confirmed: 'green', tentative: 'yellow', overturned: 'red',
   queued: 'gray', failed: 'red', stopped: 'yellow', interrupted: 'yellow',
@@ -54,7 +54,7 @@ export function Markdown({ html, refs }) {
 export function Status({ value }) {
   return (
     <Badge color={STATUS_COLORS[value] ?? 'gray'} variant="light" tt="none" radius="sm" w={108}>
-      {value}
+      {value.replace('_', ' ')}
     </Badge>
   )
 }

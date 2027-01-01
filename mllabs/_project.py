@@ -31,8 +31,8 @@ from ._issues import LOCK_WAIT, Issues, _format, _parse_head
 from ._lock import OperationLock, removing
 from ._probes import Probes
 from ._refs import ProjectRefs
-from ._records import (DONE, FAILED, MISMATCHED, NOT_STARTED, PARTIAL, TRIAL_STATES,
-                       ExperimenterRecords, TrainerRecords)
+from ._records import (BUILT, DONE, FAILED, MISMATCHED, NOT_BUILT, NOT_STARTED, PARTIAL, TRIAL_STATES,
+                       ExperimenterRecords, TrainerRecords, node_states)
 from .analysis import ProjectAnalysis
 
 
@@ -914,15 +914,9 @@ class Project:
 
     @staticmethod
     def _node_counts(store, names, folds):
-        counts = {'nodes_built': 0, 'nodes_error': 0, 'nodes_pending': 0}
-        for name in names:
-            if all(store.status(name, o, i) == 'built' for o, i in folds):
-                counts['nodes_built'] += 1
-            elif 'error' in store.get_status(name).values():
-                counts['nodes_error'] += 1
-            else:
-                counts['nodes_pending'] += 1
-        return counts
+        states = [state for state, _ in node_states(store, names, folds).values()]
+        return {'nodes_built': states.count(BUILT), 'nodes_error': states.count(FAILED),
+                'nodes_pending': states.count(PARTIAL) + states.count(NOT_BUILT)}
 
     def _trial_counts(self, e):
         counts = {**{f'trials_{state}': 0 for state in TRIAL_STATES},

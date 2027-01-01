@@ -294,11 +294,12 @@ class TestRecords:
         assert found['experimenter']['metrics'] == ['acc']
         trials = {t['name']: t for t in found['trials']}
         assert {n: t['state'] for n, t in trials.items()} == {
-            'good': 'done', 'bad': 'error', '한글 a/b': 'not run'}
+            'good': 'done', 'bad': 'error', '한글 a/b': 'not_started'}
+        assert {n: t['ran'] for n, t in trials.items()} == {'good': True, 'bad': True, '한글 a/b': False}
         assert trials['good']['scores']['acc']['folds'] == 4
         assert 0 <= trials['good']['scores']['acc']['test'] <= 1
         idle = client.get('/api/trials?experimenter=idle').json()
-        assert idle['folds'] == 6 and {t['state'] for t in idle['trials']} == {'not run'}
+        assert idle['folds'] == 6 and {t['state'] for t in idle['trials']} == {'not_started'}
         assert client.get('/api/trials?experimenter=no').status_code == 404
 
     def test_a_stopped_run_is_partial(self, client, worked):
@@ -309,13 +310,36 @@ class TestRecords:
             worked.trials.remove_hist('한글 a/b', 'idle')
         assert {t['name']: t['state'] for t in found}['한글 a/b'] == 'partial'
 
+    def test_trials_of_another_version_are_mismatched(self, tmp_path):
+        project = Project(tmp_path / 'prj')
+        project.datasets.set('train', pd.DataFrame({'f1': range(20), 't': [0, 1] * 10}))
+        project.set_experimenter('cv', 'train', sp=KFold(2))
+        edges = {'X': '{f1}', 'y': '{t}'}
+        project.set_trials([Trial('ok', TREE, edges), Trial('half', TREE, edges), Trial('never', TREE, edges),
+                            Trial('bad', TREE, edges, params={'max_depth': -1})])
+        project.exp('cv', ['ok', 'bad'])
+        project.trials.record('half', 'cv', 0, 0, 0, 'built')
+        project.pipeline.set_grp('g', processor='sklearn.preprocessing.StandardScaler', method='transform')
+        project.pipeline.set_node('std', 'g', edges={'X': '{f1}'})
+        project.publish_pipeline()
+        client = TestClient(create_app(project), base_url=URL)
+        found = {t['name']: (t['state'], t['ran']) for t in client.get('/api/trials').json()['trials']}
+        assert found == {'ok': ('done', True), 'half': ('mismatched', True),
+                         'never': ('mismatched', False), 'bad': ('mismatched', True)}
+        cv = client.get('/api/experimenters/cv').json()
+        assert cv['trials']['mismatched'] == ['bad', 'half', 'never'] == sorted(project.mismatched_trials('cv'))
+        assert [t['name'] for t in cv['unfinished']] == ['bad', 'half']
+        assert {e['name'] for e in client.get('/api/errors').json()} == {'bad'}
+
     def test_experimenters(self, client):
         cv, idle = client.get('/api/experimenters').json()
         assert (cv['folds'], cv['outer_folds'], idle['folds'], idle['outer_folds']) == (4, 4, 6, 3)
-        assert cv['trials'] == {'done': ['good'], 'partial': [], 'error': ['bad'], 'not run': ['한글 a/b']}
+        assert cv['trials'] == {'done': ['good'], 'partial': [], 'error': ['bad'], 'not_started': ['한글 a/b'],
+                                'mismatched': []}
+        assert cv['unfinished'] == [{'name': 'bad', 'state': 'error'}]
         assert [(n['name'], n['state'], n['folds']) for n in cv['nodes']] == [
             ('std', 'built', 4), ('std2', 'built', 4)]
-        assert {n['state'] for n in idle['nodes']} == {'not built'}
+        assert {n['state'] for n in idle['nodes']} == {'not_built'}
         assert (idle['data_version'], idle['data_latest']) == (1, 2)
         assert client.get('/api/experimenters/no').status_code == 404
 

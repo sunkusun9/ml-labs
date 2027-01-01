@@ -59,7 +59,7 @@ export function TrialList({ experimenter }) {
             : metrics.length ? { column: `score:${metrics[0]}`, down: true } : { column: 'name', down: false }
           const words = search.toLowerCase().split(/\s+/).filter(Boolean)
           const shown = all
-            .filter((t) => !ran || !e || t.state !== 'not run')
+            .filter((t) => !ran || !e || t.ran)
             .filter((t) => {
               const text = [t.name, t.processor, t.grp, t.desc].join(' ').toLowerCase()
               return words.every((w) => text.includes(w))
@@ -121,7 +121,7 @@ export function TrialList({ experimenter }) {
                           <Table.Td>
                             <Group gap="xs" wrap="nowrap">
                               <Status value={t.state} />
-                              {t.state !== 'done' && t.state !== 'not run' && <Text size="xs" c="dimmed" className="nowrap">{t.folds}/{folds}</Text>}
+                              {t.state !== 'done' && t.ran && <Text size="xs" c="dimmed" className="nowrap">{t.folds}/{folds}</Text>}
                               {t.reproducible === false && <Badge variant="outline" color="gray" tt="none" radius="sm">not reproducible</Badge>}
                             </Group>
                           </Table.Td>

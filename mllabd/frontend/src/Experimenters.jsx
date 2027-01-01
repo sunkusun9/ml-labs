@@ -26,7 +26,7 @@ const foldText = (e) => (
   e.folds === e.outer_folds ? `${e.folds}` : `${e.outer_folds} outer × ${e.folds / e.outer_folds} inner`)
 
 function progress(e) {
-  return ['done', 'partial', 'error'].filter((s) => e.trials[s].length || s === 'done')
+  return ['done', 'partial', 'error', 'mismatched'].filter((s) => e.trials[s].length || s === 'done')
     .map((s) => `${e.trials[s].length} ${s}`).join(', ')
 }
 
@@ -75,12 +75,11 @@ export function ExperimenterList() {
 }
 
 function Unfinished({ e }) {
-  const rows = ['error', 'partial'].flatMap((s) => e.trials[s].map((name) => [name, s]))
-  if (!rows.length) return null
+  if (!e.unfinished.length) return null
   return (
     <Stack gap="xs" component="section">
       <Title order={2} size="h4">Unfinished Trials</Title>
-      {rows.map(([name, state]) => (
+      {e.unfinished.map(({ name, state }) => (
         <Group key={name} gap="sm" wrap="nowrap">
           <Status value={state} /><Anchor size="sm" href={pathTo('trials', name)}>{name}</Anchor>
         </Group>
