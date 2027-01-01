@@ -220,6 +220,8 @@ def show(project, kind, target):
         return experimenter(project, target)
     if kind == 'data':
         return dataset(project, name, version)
+    if kind == 'code':
+        return code(project, name, version)
     if kind == 'pipeline' and target[:1] == 'v' and target[1:].isdigit():
         return pipeline(project, int(target[1:]))
     if kind == 'node':

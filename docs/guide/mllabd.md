@@ -111,6 +111,14 @@ mllabs publish 1_data.ipynb --to 2             # the next version of artifact 2
 mllabs get artifact:2 --to shared/             # --force replaces files that are there
 ```
 
+The project's [own code](code.md) is stored from a file, and definitions are moved to its latest version:
+
+```
+mllabs code set residual residual.py           # then name it as project.residual.Residual
+mllabs code update --dry-run                   # nodes, groups and Trial groups that would move
+mllabs show code:residual/v1
+```
+
 And it runs things:
 
 ```

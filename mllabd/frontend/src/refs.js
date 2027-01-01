@@ -30,6 +30,7 @@ export function refHref(ref) {
     case 'pipeline': return pathTo('pipeline', target.slice(1))
     case 'node': return version ? pathTo('pipeline', version, name) : pathTo('pipeline')
     case 'data': return version ? pathTo('datasets', name, version) : pathTo('datasets', name)
+    case 'code': return version ? pathTo('code', name, version) : pathTo('code', name)
     case 'trainer':
     case 'predictor': return pathTo('trainers', owner)
     case 'file': return `/api/issues/${owner}/files/${encodeURIComponent(item)}`

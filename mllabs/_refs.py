@@ -3,7 +3,7 @@ import re
 from .collector import CollectorStore
 
 KINDS = ('trial', 'issue', 'data', 'pipeline', 'node', 'exp', 'trainer',
-         'collector', 'predictor', 'file', 'probe', 'finding', 'section', 'artifact')
+         'collector', 'predictor', 'file', 'probe', 'finding', 'section', 'artifact', 'code')
 
 _CODE = (r'(?P<code>^[ ]{0,3}(?P<fence>`{3,}|~{3,})[^\n]*\n.*?(?:^[ ]{0,3}(?P=fence)[`~]*[ \t]*$|\Z)'
          r'|(?<!`)(?P<tick>`+)(?!`)(?:(?!\n[ \t]*\n).)+?(?<!`)(?P=tick)(?!`))')
@@ -116,7 +116,7 @@ def ref_matches(ref, query):
     kind, target = query
     if ref[0] == kind == 'probe':
         return ref[1].partition('/')[0] == target
-    if ref[0] != kind or kind not in ('data', 'node', 'artifact'):
+    if ref[0] != kind or kind not in ('data', 'node', 'artifact', 'code'):
         return False
     return split_version(target)[1] is None and split_version(ref[1])[0] == target
 
@@ -130,6 +130,11 @@ class ProjectRefs:
         if kind == 'data':
             name, version = split_version(target)
             return kind, f'{name}/v{self._project.datasets.resolve_version(name, version)}'
+        if kind == 'code':
+            name, version = split_version(target)
+            version = self._project.code.latest(name) if version is None else version
+            self._project.code.get(name, version)
+            return kind, f'{name}/v{version}'
         if kind == 'node':
             name, version = split_version(target)
             pipeline = self._pipeline(version)
@@ -169,6 +174,8 @@ class ProjectRefs:
             return project.artifacts.get(int(name), version)
         if kind == 'data':
             return project.datasets.get(name, version)
+        if kind == 'code':
+            return project.code.get(name, version)
         if kind == 'pipeline':
             return project.load_pipeline(int(target[1:]))
         if kind == 'node':

@@ -20,6 +20,7 @@ LISTS = {
     'trials': '/api/trials', 'issues': '/api/issues', 'findings': '/api/findings', 'probes': '/api/probes',
     'experimenters': '/api/experimenters', 'datasets': '/api/datasets',
     'pipelines': '/api/pipeline', 'trainers': '/api/trainers', 'jobs': '/api/jobs', 'artifacts': '/api/artifacts',
+    'code': '/api/code',
 }
 POLL = 0.5
 LOG_LINES = 100
@@ -250,7 +251,10 @@ def _print_list(kind, found):
         elif kind == 'artifacts':
             rows = [{**a, 'version': f"v{a['version']}", 'files': _short([i['name'] for i in a['items']])}
                     for a in found]
-        columns = {'issues': ['id', 'status', 'title', 'created'],
+        elif kind == 'code':
+            rows = [{**c, 'version': f"v{c['version']}"} for c in found]
+        columns = {'code': ['name', 'version', 'uses', 'outdated'],
+                   'issues': ['id', 'status', 'title', 'created'],
                    'findings': ['id', 'status', 'conclusion', 'tags'],
                    'probes': ['name', 'number', 'status', 'started_at', 'params', 'values'],
                    'artifacts': ['id', 'version', 'title', 'created', 'files', 'outdated'],
@@ -576,9 +580,31 @@ def _code(path):
         return None
     try:
         data = sys.stdin.buffer.read() if path == '-' else Path(path).read_bytes()
-        return data.decode('utf-8')
+        return data.decode('utf-8-sig')
     except (OSError, UnicodeDecodeError) as e:
         raise ClientError(f'Cannot read {path}: {e}') from None
+
+
+def _write_code(server, args):
+    if args.action == 'set':
+        return server.order('/api/code/set', {'name': args.name, 'code': _code(args.file)})
+    if args.action == 'update':
+        return server.order('/api/code/update', {'names': args.names or None, 'dry_run': args.dry_run})
+    return server.order('/api/code/remove', {'name': args.name, 'version': args.version})
+
+
+def _print_code_written(args, found):
+    if args.action == 'set':
+        print(found['ref'] + ('' if found['new'] else '  has this code already'))
+    elif args.action == 'remove':
+        print(f"{found['ref']}  removed")
+    elif not any(found.values()):
+        print('Nothing uses an older version')
+    else:
+        print('Would move to the latest version:' if args.dry_run else 'Moved to the latest version:')
+        for key, label in (('grps', 'groups'), ('nodes', 'nodes'), ('trial_grps', 'Trial groups')):
+            if found[key]:
+                print(f"  {label}: {', '.join(found[key])}")
 
 
 def _agent_files():
@@ -686,7 +712,7 @@ def _parser():
     show = add('show', 'show one thing in full')
     show.add_argument('ref', help='trial:b16, issue:3, finding:3, probe:name, exp:cv, node:std, data:train, '
                                   'pipeline:v2, trainer:final, collector:cv/auc, predictor:final/b16, '
-                                  'section:eda, artifact:3, job:3')
+                                  'section:eda, artifact:3, code:residual/v1, job:3')
     board = add('leaderboard', "rank an Experimenter's Trials by a metric")
     board.add_argument('experimenter', nargs='?', help='may be left out if there is only one')
     board.add_argument('collector', nargs='?', help='a MetricCollector, may be left out if there is only one')
@@ -723,6 +749,19 @@ def _parser():
     add('wait', 'wait for a job and show its log').add_argument('number', type=int)
     add('stop', 'stop a job').add_argument('number', type=int)
     add('restart', 'start the job process afresh, to load changed code')
+
+    help = "keep the project's own code; read it with: ls code, show code:residual"
+    code = commands.add_parser('code', help=help, description=help).add_subparsers(
+        dest='action', required=True, metavar='action')
+    put = add('set', 'store a module, as a new version if its code changed', code)
+    put.add_argument('name', help='definitions then name it as project.<name>.<class or function>')
+    put.add_argument('file', help='the .py file, - for standard input')
+    moving = add('update', 'move nodes, groups and Trial groups to the latest versions', code)
+    moving.add_argument('names', nargs='*', metavar='name', help='only these modules')
+    moving.add_argument('--dry-run', action='store_true', help='only say what would move')
+    gone = add('remove', 'remove an old version that nothing uses', code)
+    gone.add_argument('name')
+    gone.add_argument('version', type=int, help='its number, e.g. 1')
 
     written = argparse.ArgumentParser(add_help=False)
     written.add_argument('-m', '--message', metavar='TEXT',
@@ -883,6 +922,8 @@ def _run(args):
         text = None if args.message is None else _text(args)
         found = server.order('/api/project', {'title': args.title, 'description': text})
         show = lambda found: print(found['title'] or 'written')
+    elif args.command == 'code':
+        found, show = _write_code(server, args), lambda found: _print_code_written(args, found)
     elif args.command == 'content' and args.action in ('toc', 'read', 'search', 'check'):
         found, show = _read_content(server, args)
     elif args.command == 'content':

@@ -144,6 +144,21 @@ class TestReferences:
         assert issue.title == 'on @data:train/v1'
         assert issue.refs == ['@data:train/v1', '@node:std/v1', '@data:train/v2']
 
+    def test_code(self, project):
+        project.code.set('tree', 'x = 1\n')
+        project.issues.add('t', 'made with @code:tree')
+        project.code.set('tree', 'x = 2\n')
+        project.issues.note(1, 'then @code:tree')
+        assert project.issues.get(1).refs == ['@code:tree/v1', '@code:tree/v2']
+        assert project.resolve('@code:tree/v1') == 'x = 1\n' and project.resolve('@code:tree') == 'x = 2\n'
+        assert len(project.issues.list(ref='@code:tree')) == len(project.issues.list(ref='@code:tree/v2')) == 1
+        assert project.issues.list(ref='@code:tree/v3') == []
+        for ref in ('@code:no', '@code:tree/v9', '@code:tree/x', '@code:../code/tree'):
+            with pytest.raises((KeyError, ValueError)):
+                project.issues.add('t', ref)
+        project.remove_code_version('tree', 1)
+        assert [p['target'] for p in project.issues.check()] == ['@code:tree/v1']
+
     def test_list_by_ref(self, project):
         project.issues.add('a', '@trial:b16, @data:train')
         project.issues.add('b')
