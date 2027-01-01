@@ -12,6 +12,8 @@ body { word-break: keep-all; overflow-wrap: anywhere; }
 .wrap { white-space: pre-wrap; }
 .scroll { max-height: 480px; overflow: auto; overflow-wrap: normal; }
 .log { max-height: 60vh; overflow: auto; }
+.toc { position: sticky; top: 16px; max-height: calc(100vh - 32px); overflow: auto; }
+.marked { scroll-margin-top: 72px; outline: 2px solid var(--mantine-primary-color-filled); outline-offset: 8px; border-radius: 4px; }
 
 .markdown { line-height: 1.75; }
 .markdown > :first-child { margin-top: 0; }

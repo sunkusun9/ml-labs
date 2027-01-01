@@ -550,6 +550,15 @@ class TestClientCommand:
             with pytest.raises(SystemExit, match=why):
                 run(*args)
 
+    def test_content_for_the_screen(self, project):
+        project.content.add('eda', 'EDA', 's', '**굵게** @trial:b16 <script>x</script>\n\n@trial:b16\n\n```python\nx\n```')
+        client = TestClient(create_app(project), base_url=URL)
+        text, ref, code = client.get('/api/content/read?name=eda&html=true').json()['blocks']
+        assert '<strong>굵게</strong>' in text['html'] and '<script' not in text['html']
+        assert text['refs'] == ['@trial:b16'] and (ref['kind'], ref['text']) == ('ref', '@trial:b16')
+        assert 'html' not in ref and 'html' not in code
+        assert not any('html' in b for b in client.get('/api/content/read?name=eda').json()['blocks'])
+
     def test_an_issue_from_start_to_end(self, project, write, tmp_path, capsys):
         image, table = tmp_path / '그림.png', tmp_path / 'a.csv'
         image.write_bytes(PNG + b'\r\n--x\r\n')

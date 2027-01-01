@@ -4,7 +4,7 @@ import { Loaded, Mentions, PageTitle, Problem, seconds, Status, When } from './c
 
 const pathOf = (p) => `${encodeURIComponent(p.name)}/${p.number}`
 
-function Pairs({ of }) {
+export function Pairs({ of }) {
   return Object.entries(of).map(([key, text]) => (
     <Text key={key} size="sm" lineClamp={2} className="number">
       <Text span inherit c="dimmed">{key}</Text> {text}
@@ -51,25 +51,37 @@ export function ProbeList({ name }) {
   )
 }
 
+export const probeApi = (name, number) => `/api/probes/${encodeURIComponent(name)}/${encodeURIComponent(number)}`
+
+export function RowCount({ of: v }) {
+  if (v.rows == null) return null
+  return <Text size="sm" c="dimmed">{v.rows} rows{v.rows > 100 && ', first 100 shown'}</Text>
+}
+
 function Value({ base, value: v }) {
-  const href = v.file && `${base}/files/${encodeURIComponent(v.file)}`
   return (
     <Paper withBorder p="md">
-      <Group justify="space-between" mb="xs">
-        <Text fw={600}>{v.key}</Text>
-        {v.rows != null && <Text size="sm" c="dimmed">{v.rows} rows{v.rows > 100 && ', first 100 shown'}</Text>}
-      </Group>
+      <Group justify="space-between" mb="xs"><Text fw={600}>{v.key}</Text><RowCount of={v} /></Group>
+      <ValueBody base={base} value={v} />
+    </Paper>
+  )
+}
+
+export function ValueBody({ base, value: v }) {
+  const href = v.file && `${base}/files/${encodeURIComponent(v.file)}`
+  return (
+    <>
       {v.error && <Problem>{v.error}</Problem>}
       {v.text != null && <Text className="number wrap">{v.text}</Text>}
       {v.kind === 'figure' && <Image src={href} alt={v.key} w="auto" maw="100%" />}
       {v.html && <div className="markdown scroll" dangerouslySetInnerHTML={{ __html: v.html }} />}
       {href && v.kind !== 'figure' && !v.html && <Anchor href={href}>{v.file}</Anchor>}
-    </Paper>
+    </>
   )
 }
 
 export function ProbePage({ name, number }) {
-  const base = `/api/probes/${encodeURIComponent(name)}/${encodeURIComponent(number)}`
+  const base = probeApi(name, number)
   const probe = useApi(base)
   return (
     <Loaded from={probe}>

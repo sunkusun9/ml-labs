@@ -12,7 +12,7 @@ from markdown_it import MarkdownIt
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from mllabs import Project
-from mllabs._refs import format_ref, parse_ref, replace_links
+from mllabs._refs import find_refs, format_ref, parse_ref, replace_links
 
 from . import records
 from .environment import environment
@@ -286,9 +286,14 @@ def create_app(project, token=None):
                 'sections': project.content.toc(name, depth)}
 
     @app.get('/api/content/read')
-    async def content_read(name: str, block: int = None):
+    async def content_read(name: str, block: int = None, html: bool = False):
         section = project.content.read(name)
         blocks = [{'block': i, 'kind': b.kind, 'text': b.source} for i, b in enumerate(section.blocks, 1)]
+        if html:
+            for shown in blocks:
+                if shown['kind'] == 'text':
+                    shown['html'] = _markdown.render(shown['text'])
+                    shown['refs'] = [format_ref(*r) for r in find_refs(shown['text'], strict=False)]
         if block is not None:
             project.content.read(name, block)
             blocks = [blocks[block - 1]]

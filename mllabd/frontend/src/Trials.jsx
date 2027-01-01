@@ -145,12 +145,27 @@ export function TrialList({ experimenter }) {
 
 const SortHead = ({ children }) => children
 
+const meansOf = (run) => run.metrics.map((m) => {
+  const values = run.folds.map((f) => f.scores[m])
+  return values.every((v) => v != null) ? values.reduce((a, b) => a + b, 0) / values.length : null
+})
+
+export function RunLine({ run }) {
+  const built = run.folds.filter((f) => f.status === 'built').length
+  return (
+    <Group gap="sm">
+      <Anchor size="sm" href={pathTo('experimenters', run.experimenter)}>{run.experimenter}</Anchor>
+      {meansOf(run).map((v, i) => v != null && (
+        <Text key={run.metrics[i]} size="sm">{run.metrics[i]} <span className="number">{score(v)}</span></Text>
+      ))}
+      <Text size="sm" c="dimmed">{built}/{run.folds.length} folds</Text>
+    </Group>
+  )
+}
+
 function Run({ run }) {
   const errors = run.folds.filter((f) => f.error)
-  const means = run.metrics.map((m) => {
-    const values = run.folds.map((f) => f.scores[m])
-    return values.every((v) => v != null) ? values.reduce((a, b) => a + b, 0) / values.length : null
-  })
+  const means = meansOf(run)
   const inner = run.folds.some((f) => f.inner_idx > 0)
   return (
     <Stack gap="xs" component="section">

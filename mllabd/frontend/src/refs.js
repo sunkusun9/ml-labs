@@ -8,11 +8,15 @@ export function pathTo(...parts) {
   return `#/${parts.map(encodeURIComponent).join('/')}`
 }
 
-export function refHref(ref) {
+export function readRef(ref) {
   const [, kind, braced, plain] = ref.match(/^@([a-z]+):(?:\{(.+)\}|(.+))$/)
   const target = braced ?? plain
   const [owner, ...rest] = target.split('/')
-  const item = rest.join('/')
+  return { kind, target, owner, item: rest.join('/') }
+}
+
+export function refHref(ref) {
+  const { kind, target, owner, item } = readRef(ref)
   const [, name, version] = target.match(/^(.+?)(?:\/v(\d+))?$/)
   switch (kind) {
     case 'issue': return pathTo('issues', target)
