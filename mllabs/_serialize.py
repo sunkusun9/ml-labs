@@ -83,12 +83,6 @@ def resolve_instance(spec):
     return spec
 
 
-def resolve_adapter(adapter):
-    """Resolve an adapter spec (string ref / ``__ref__`` dict / instance) to an
-    adapter instance. See :func:`resolve_instance`."""
-    return resolve_instance(adapter)
-
-
 def serialize_value(v):
     """Reduce any Python value to a JSON-serializable form.
 

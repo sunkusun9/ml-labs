@@ -1289,8 +1289,7 @@ class TestExperimenterUnderProject:
         assert e.get_status('scaler') is None
 
     def test_build_respects_stage_dependency_order(self, project, sample_data):
-        """Exercises DataFlow.get_missing_nodes via _build_flow_single's
-        readiness loop — s2 depends on s1 and can only build once s1 is."""
+        """s2 depends on s1 and can only build once s1 is."""
         p = project.pipeline
         p.set_datasource({'f1': 'numerical', 'target': 'binary'})
         p.set_grp('scale', processor='sklearn.preprocessing.StandardScaler',

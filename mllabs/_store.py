@@ -27,8 +27,7 @@ class ArtifactStore:
 
     Not every method here means something to both:
 
-    - **Artifact** methods (``write_objs``/``write_obj``/``write_result``/
-      ``get_objs``/``get_obj``/``get_result``/``list_nodes``/``status``/
+    - **Artifact** methods (``write_objs``/``get_objs``/``get_obj``/``get_result``/``list_nodes``/``status``/
       ``reset_node``) — ``NodeStore`` is the only one that overrides these,
       because it's the only one that actually persists obj/result files.
       ``TrialStore`` inherits them unoverridden: a Trial leaves no artifact
@@ -54,12 +53,6 @@ class ArtifactStore:
     # -- artifact --------------------------------------------------------
 
     def write_objs(self, node_name, outer_idx, inner_idx, obj, result):
-        raise NotImplementedError
-
-    def write_obj(self, node_name, outer_idx, inner_idx, obj):
-        raise NotImplementedError
-
-    def write_result(self, node_name, outer_idx, inner_idx, result):
         raise NotImplementedError
 
     def get_objs(self, node_name, outer_idx, inner_idx):
@@ -155,22 +148,12 @@ class NodeStore(ArtifactStore):
         killed mid-write) leaves the previous pair, or no node directory at
         all, never a truncated ``obj.pkl`` that reads as built.
         """
-        self._write_files(node_name, outer_idx, inner_idx,
-                          [('result.pkl', result), ('obj.pkl', obj)])
-
-    def write_obj(self, node_name, outer_idx, inner_idx, obj):
-        self._write_files(node_name, outer_idx, inner_idx, [('obj.pkl', obj)])
-
-    def write_result(self, node_name, outer_idx, inner_idx, result):
-        self._write_files(node_name, outer_idx, inner_idx, [('result.pkl', result)])
-
-    def _write_files(self, node_name, outer_idx, inner_idx, items):
         node_path = self.node_path(node_name, outer_idx, inner_idx)
         created = not node_path.exists()
         os.makedirs(node_path, exist_ok=True)
         tmps = []
         try:
-            for fname, value in items:
+            for fname, value in (('result.pkl', result), ('obj.pkl', obj)):
                 tmp = node_path / f'{fname}.tmp'
                 tmps.append((tmp, node_path / fname))
                 with open(tmp, 'wb') as f:

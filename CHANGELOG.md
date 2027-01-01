@@ -93,6 +93,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   results from different folds could be mixed. An Experimenter written by an
   earlier version still recomputes them until its data is moved (#167)
 
+### Removed
+
+- `mllabs.col.get_origin_var`, which nothing used or documented (#204)
+
 ## [0.13.0] - 2026-12-31
 
 The reasoning behind an experiment is kept in the project too: issues for

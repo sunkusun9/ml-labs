@@ -1204,37 +1204,8 @@ class TestNodeStore:
         assert flow._processor('node1') is not None
 
 
-class TestGetMissingNodes:
-    def test_no_missing_when_all_built(self, tmp_path):
+class TestNodeStatus:
+    def test_a_node_dir_without_obj_is_not_built(self, tmp_path):
         store = NodeStore(tmp_path)
-        store.write_objs('n1', 0, 0, StandardScaler(), None)
-        store.write_objs('n2', 0, 0, StandardScaler(), None)
-        flow = DataFlow(store, outer_idx=0, inner_idx=0)
-        assert flow.get_missing_nodes({'X': 'n1:(*) + n2:(*)'}) == []
-
-    def test_missing_when_node_not_built(self, tmp_path):
-        store = NodeStore(tmp_path)
-        store.write_objs('n1', 0, 0, StandardScaler(), None)
-        flow = DataFlow(store, outer_idx=0, inner_idx=0)
-        assert flow.get_missing_nodes({'X': 'n1:(*) + n2:(*)'}) == ['n2']
-
-    def test_missing_when_node_dir_exists_without_obj(self, tmp_path):
-        """A directory with no obj.pkl (e.g. left over from a prep-time
-        failure) still counts as missing — status is purely obj.pkl existence
-        now (no info.pkl 'error' status to distinguish it from 'never ran')."""
-        store = NodeStore(tmp_path)
-        store.write_objs('n1', 0, 0, StandardScaler(), None)
-        store.node_path('n2', 0, 0).mkdir(parents=True)
-        flow = DataFlow(store, outer_idx=0, inner_idx=0)
-        assert flow.get_missing_nodes({'X': 'n1:(*) + n2:(*)'}) == ['n2']
-
-    def test_datasource_segment_is_never_missing(self, tmp_path):
-        flow = DataFlow(NodeStore(tmp_path), outer_idx=0, inner_idx=0)
-        assert flow.get_missing_nodes({'X': '{f1, f2}', 'y': '{target}'}) == []
-
-    def test_only_referenced_nodes_checked(self, tmp_path):
-        store = NodeStore(tmp_path)
-        store.write_objs('n1', 0, 0, StandardScaler(), None)
-        flow = DataFlow(store, outer_idx=0, inner_idx=0)
-        # n2 was never built, but nothing here references it
-        assert flow.get_missing_nodes({'X': 'n1:(*)'}) == []
+        store.node_path('n1', 0, 0).mkdir(parents=True)
+        assert DataFlow(store, outer_idx=0, inner_idx=0).status('n1') is None

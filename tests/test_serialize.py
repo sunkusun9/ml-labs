@@ -7,7 +7,7 @@ from sklearn.tree import DecisionTreeClassifier
 from mllabs._serialize import (
     serialize_value, deserialize_value,
     serialize_to_json, deserialize_from_json,
-    resolve_processor, resolve_adapter, resolve_ref_values,
+    resolve_processor, resolve_instance, resolve_ref_values,
     _obj_to_ref, _ref_to_obj,
 )
 
@@ -37,7 +37,7 @@ class TestObjRef:
 
 
 # ---------------------------------------------------------------------------
-# resolve_processor / resolve_adapter
+# resolve_processor / resolve_instance
 # ---------------------------------------------------------------------------
 
 class TestResolveProcessor:
@@ -52,21 +52,21 @@ class TestResolveProcessor:
         assert resolve_processor(None) is None
 
 
-class TestResolveAdapter:
+class TestResolveInstance:
     def test_none_passthrough(self):
-        assert resolve_adapter(None) is None
+        assert resolve_instance(None) is None
 
     def test_instance_passthrough(self):
         pytest.importorskip("lightgbm")
         from mllabs.adapter import LightGBMAdapter
         adapter = LightGBMAdapter(eval_mode='valid')
-        assert resolve_adapter(adapter) is adapter
+        assert resolve_instance(adapter) is adapter
 
     def test_string_ref_instantiates_with_defaults(self):
         pytest.importorskip("lightgbm")
         from mllabs.adapter._lightgbm import LightGBMAdapter
         ref = _obj_to_ref(LightGBMAdapter)
-        result = resolve_adapter(ref)
+        result = resolve_instance(ref)
         assert type(result) is LightGBMAdapter
         assert result.eval_mode == 'both'
 
@@ -74,7 +74,7 @@ class TestResolveAdapter:
         pytest.importorskip("lightgbm")
         from mllabs.adapter._lightgbm import LightGBMAdapter
         ref = _obj_to_ref(LightGBMAdapter)
-        result = resolve_adapter({"__ref__": ref, "__params__": {"eval_mode": "valid", "verbose": 0.25}})
+        result = resolve_instance({"__ref__": ref, "__params__": {"eval_mode": "valid", "verbose": 0.25}})
         assert type(result) is LightGBMAdapter
         assert result.eval_mode == 'valid'
         assert result.verbose == pytest.approx(0.25)
@@ -83,7 +83,7 @@ class TestResolveAdapter:
         pytest.importorskip("lightgbm")
         from mllabs.adapter._lightgbm import LightGBMAdapter
         ref = _obj_to_ref(LightGBMAdapter)
-        result = resolve_adapter({"__ref__": ref})
+        result = resolve_instance({"__ref__": ref})
         assert type(result) is LightGBMAdapter
         assert result.eval_mode == 'both'
 

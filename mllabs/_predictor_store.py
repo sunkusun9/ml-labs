@@ -115,17 +115,6 @@ class PredictorStore:
         for p in predictors:
             self.register(p)
 
-    def replace_all(self, predictors):
-        """Make *predictors* the entire stored selection.
-
-        Names no longer selected are dropped, so what comes back from
-        :meth:`list_predictors` is always the current selection rather than
-        everything a Trainer ever trained. Insertion order is preserved.
-        """
-        with open_db(self.db_path) as conn:
-            conn.execute("DELETE FROM predictors")
-        self.register_all(predictors)
-
     def remove(self, name):
         with open_db(self.db_path) as conn:
             conn.execute("DELETE FROM predictors WHERE name = ?", (name,))

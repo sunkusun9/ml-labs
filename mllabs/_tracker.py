@@ -45,11 +45,6 @@ class ExecuteTracker:
         self._on_update('collect', node_name=node_name, outer_idx=outer_idx,
                         inner_idx=inner_idx, outcomes=outcomes)
 
-    def block(self, node_name, outer_idx, inner_idx):
-        self.records[(node_name, outer_idx, inner_idx)] = {'status': 'blocked'}
-        self._on_update('block', node_name=node_name,
-                        outer_idx=outer_idx, inner_idx=inner_idx)
-
     def _on_update(self, event, **kwargs):
         pass
 
@@ -63,26 +58,6 @@ class ExecuteTracker:
     @property
     def n_error(self):
         return sum(1 for r in self.records.values() if r['status'] == 'error')
-
-    @property
-    def n_blocked(self):
-        return sum(1 for r in self.records.values() if r['status'] == 'blocked')
-
-    def get_errors(self):
-        return {k: r['error'] for k, r in self.records.items() if r['status'] == 'error'}
-
-    def node_summary(self, node_name):
-        counts = {'done': 0, 'error': 0, 'blocked': 0}
-        for (n, *_), r in self.records.items():
-            if n == node_name:
-                counts[r['status']] += 1
-        return counts
-
-    def summary(self):
-        return [
-            {'node': k[0], 'outer_idx': k[1], 'inner_idx': k[2], **r}
-            for k, r in self.records.items()
-        ]
 
 
 class LoggerExecuteTracker(ExecuteTracker):
@@ -117,10 +92,7 @@ class LoggerExecuteTracker(ExecuteTracker):
 
         elif event in ('done', 'error'):
             self.logger.end_progress(kwargs['worker_idx'] + 1)
-            self.logger.update_progress(0, self.n_done + self.n_error + self.n_blocked)
-
-        elif event == 'block':
-            self.logger.update_progress(0, self.n_done + self.n_error + self.n_blocked)
+            self.logger.update_progress(0, self.n_done + self.n_error)
 
     def close(self):
         self.logger.remove_session(0)
@@ -220,10 +192,6 @@ class TrialHistTracker(ExecuteTracker):
             for outcome in outcomes if outcome['status'] != 'collected')
         self._tracker.collect(node_name, outer_idx, inner_idx, outcomes)
 
-    def block(self, node_name, outer_idx, inner_idx):
-        super().block(node_name, outer_idx, inner_idx)
-        self._tracker.block(node_name, outer_idx, inner_idx)
-
     def close(self):
         self._tracker.close()
 
@@ -305,10 +273,6 @@ class NodeInfoTracker(ExecuteTracker):
     def collect(self, node_name, outer_idx, inner_idx, outcomes):
         super().collect(node_name, outer_idx, inner_idx, outcomes)
         self._tracker.collect(node_name, outer_idx, inner_idx, outcomes)
-
-    def block(self, node_name, outer_idx, inner_idx):
-        super().block(node_name, outer_idx, inner_idx)
-        self._tracker.block(node_name, outer_idx, inner_idx)
 
     def close(self):
         self._tracker.close()

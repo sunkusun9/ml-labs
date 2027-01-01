@@ -72,14 +72,6 @@ class BaseProgressSession:
     def clear(self):
         pass
 
-class DefaultProgressSession(BaseProgressSession):
-    _ansi_managed = True
-
-    def __init__(self, position):
-        super().__init__(position)
-        self._progress = []
-        self._adhoc = None
-
 
 class TqdmProgressSession(BaseProgressSession):
     _ansi_managed = False

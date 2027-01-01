@@ -1,7 +1,7 @@
 import uuid
 from abc import ABC, abstractmethod
 
-from ._edge_dsl import iter_segments, eval_expr, referenced_nodes
+from ._edge_dsl import iter_segments, eval_expr
 
 
 def _process_edges(edges):
@@ -130,21 +130,6 @@ class DataFlow:
             if parts:
                 result[key] = type(parts[0]).concat(parts, axis=1) if len(parts) > 1 else parts[0]
         return result
-
-    def get_missing_nodes(self, edges):
-        """Node names *edges* reads that are not built yet.
-
-        Args:
-            edges (dict): ``{key: dsl_string}``.
-
-        Returns:
-            list[str]: Referenced node names (the DataSource segment,
-            ``None``, is always available and excluded) whose disk status is
-            not ``'built'`` — empty if everything *edges* needs is ready.
-        """
-        names = {n for dsl_string in edges.values() for n in referenced_nodes(dsl_string)}
-        names.discard(None)
-        return sorted(n for n in names if self.status(n) != 'built')
 
     def _resolve(self, source_data, node_name, memo):
         if source_data is None:
