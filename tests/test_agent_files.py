@@ -5,9 +5,12 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pandas as pd
 import pytest
+from sklearn.model_selection import KFold
 
 import mllabs_client
+from mllabs import Project, Trial
 from mllabs_client import main
 
 NAMES = {'agents/ml-agent.md', 'skills/write-findings/SKILL.md', 'skills/write-content/SKILL.md',
@@ -103,18 +106,64 @@ def test_a_broken_record_is_named(install, tmp_path):
 def test_the_commands_in_the_texts_exist(capsys):
     texts = [v.decode() for k, v in mllabs_client._agent_files().items() if k.endswith('.md')]
     lines = {m for t in texts for m in re.findall(r'(?:^|[`;] ?)mllabs ([a-z][a-z |]*)', t, re.M)}
-    groups = {'content', 'finding', 'issue', 'probe', 'agent'}
+    groups = {'content', 'finding', 'issue', 'probe', 'agent', 'code'}
     asked = set()
     for line in lines:
         for part in line.split('|'):
             words = part.split()
             asked.add(tuple(words[:2] if words[0] in groups else words[:1]))
-    assert {('status',), ('probe', 'run'), ('content', 'load'), ('finding', 'update'), ('publish',)} <= asked
+    assert {('status',), ('probe', 'run'), ('content', 'load'), ('finding', 'update'), ('publish',),
+            ('code', 'set'), ('code', 'update')} <= asked
     for words in asked:
         with pytest.raises(SystemExit) as stopped:
             main([*words, '--help'])
         assert not stopped.value.code, words
         capsys.readouterr()
+
+
+SCRIPTS = Path(mllabs_client.__file__).parent / 'mllabd/agent/skills/publish-notebooks/scripts'
+METRIC = 'def hits(y, p):\n    return float((y.squeeze() == p.squeeze()).mean())\n'
+TREE = ('from sklearn.tree import DecisionTreeClassifier\nfrom project.util import DEPTH\n\n\n'
+        'class Tree(DecisionTreeClassifier):\n    def __init__(self, max_depth=DEPTH):\n'
+        '        super().__init__(max_depth=max_depth, random_state=0)\n')
+
+
+def _project(path, util, earlier=()):
+    project = Project(path)
+    for code in earlier:
+        project.code.set('tree', code)
+    project.code.set('util', util)
+    project.code.set('tree', TREE)
+    project.code.set('metric', METRIC)
+    project.datasets.set('train', pd.DataFrame({'f1': range(20), 't': [0, 1] * 10}))
+    project.set_experimenter('cv', 'train', sp=KFold(2))
+    project.set_collector('cv', 'hits', 'mllabs.collector.MetricCollector', 'mllabs.Connector',
+                          params={'output_var': None, 'metric_func': {'__callable__': 'project.metric.hits'}})
+    project.set_trial(Trial('t', 'project.tree.Tree', {'X': '{f1}', 'y': '{t}'}))
+    project.exp('cv', ['t'])
+    return str(path)
+
+
+def test_projects_are_compared_by_their_code_not_its_version(tmp_path):
+    def compare(*paths):
+        done = subprocess.run([sys.executable, str(SCRIPTS / 'compare_projects.py'), *paths],
+                              capture_output=True, text=True, timeout=120)
+        assert done.stderr == ''
+        return done.returncode, done.stdout
+
+    original = _project(tmp_path / 'a', 'DEPTH = 1\n', earlier=['class Tree:\n    pass\n'])
+    code, out = compare(original, _project(tmp_path / 'b', '\nDEPTH = 1\n'))
+    assert code == 0 and '1 trial' in out and '1 scores' in out and '0 differences' in out
+    code, out = compare(original, _project(tmp_path / 'c', 'DEPTH = 2\n'))
+    assert code == 1 and 'trial t: not the same' in out
+
+
+def test_a_notebook_takes_no_reference_to_code(tmp_path, monkeypatch):
+    pytest.importorskip('nbformat')
+    monkeypatch.syspath_prepend(SCRIPTS)
+    from notebooks import Book
+    with pytest.raises(ValueError, match='cannot open this reference'):
+        Book(tmp_path, tmp_path / 'out').md('See @code:tree/v1')
 
 
 def test_the_skills_name_themselves():

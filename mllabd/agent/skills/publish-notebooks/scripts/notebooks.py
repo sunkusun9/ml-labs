@@ -9,7 +9,7 @@ from pathlib import Path
 import nbformat
 from nbformat.v4 import new_code_cell, new_markdown_cell, new_notebook
 
-REF = re.compile(r'(?<![\w@])@(?:trial|issue|data|pipeline|node|exp|trainer|collector|predictor|file|probe|finding|section|artifact):')
+REF = re.compile(r'(?<![\w@])@(?:trial|issue|data|pipeline|node|exp|trainer|collector|predictor|file|probe|finding|section|artifact|code):')
 
 
 class Book:
