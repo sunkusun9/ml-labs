@@ -11,9 +11,9 @@ from ._trial import Trial
 from ._records import TrainerQueries
 from ._edge_dsl import parse, eval_expr
 from ._logger import resolve_logger
-from ._os_log import OsLogMixin
-from ._lock import OperationLock, OperationMixin, operation
-from ._pipeline import Pipeline, data_edges_stale, split_inputs_changed
+from ._lock import operation
+from ._pipeline import Pipeline, data_edges_stale
+from ._runner import Runner
 from ._serialize import _obj_to_ref, serialize_value
 from ._common import (note_unused_gpu, resolve_common_status, require_built_pipeline,
                       require_published_pipeline)
@@ -47,7 +47,7 @@ class TrainFold:
         return None
 
 
-class Trainer(TrainerQueries, OperationMixin, OsLogMixin):
+class Trainer(TrainerQueries, Runner):
     """Runs cross-validation training on a subset of Pipeline nodes.
 
     No ``Project`` dependency, and nothing to inject but a ``datastore`` and a
@@ -96,33 +96,26 @@ class Trainer(TrainerQueries, OperationMixin, OsLogMixin):
         train_folds (list[TrainFold]): Per-split data flows and artifact stores.
     """
 
+    STORE = TrainerStore
+
     def __init__(self, path, name, datastore, data, data_version=None, splitter=None,
                  splitter_params=None, cache=None, code=None):
-        self.name = name
-        self.code = code
-        self.datastore = datastore
-        self.data_name = data
-        self.data_version = datastore.resolve_version(data, data_version)
-        self.data = wrap(datastore.get(data, self.data_version))
-        self.path = Path(path)
-        self.path.mkdir(parents=True, exist_ok=True)
+        self._set_up(path, name, datastore, data, data_version, splitter, splitter_params,
+                     cache, code)
+        self.pipeline = Pipeline.empty()
+        self.train_folds = self._make_train_folds(self._make_splits())
+        with self._lock.hold('create', f"Trainer {name!r}"):
+            self._save()
+            self._mark_changed()
+
+    def _set_up(self, path, name, datastore, data, data_version, splitter, splitter_params,
+                cache, code):
+        self._bind(path, name, datastore, data, data_version, splitter_params, cache, code)
         self.splitter = splitter
-        self.splitter_params = splitter_params if splitter_params is not None else {}
-        self.cache = cache
-        self._store = TrainerStore(self.path)
-        self._lock = OperationLock(self.path)
         self.node_store = NodeStore(self.path)
         self.predictor_path = self.path / '__predictors'
         self.predictor_store = NodeStore(self.predictor_path)
         self.predictor_defs = PredictorStore(self.predictor_path)
-
-        self.pipeline = Pipeline.empty()
-
-        split_indices = self._make_splits()
-        self.train_folds = self._make_train_folds(split_indices)
-        with self._lock.hold('create', f"Trainer {name!r}"):
-            self._save()
-            self._mark_changed()
 
     def _reopen(self):
         fresh = vars(Trainer.load_trainer(self.path, self.datastore, cache=self.cache,
@@ -160,25 +153,11 @@ class Trainer(TrainerQueries, OperationMixin, OsLogMixin):
         splits = store.load_splits()
 
         trainer = object.__new__(Trainer)
-        trainer.name = meta['name']
-        trainer.code = code
-        trainer.datastore = datastore
-        trainer.data_name = meta['data_name']
-        trainer.data_version = datastore.resolve_version(meta['data_name'], meta['data_version'])
-        trainer.data = wrap(datastore.get(trainer.data_name, trainer.data_version))
-        trainer.path = path
-        trainer.splitter = splits.get('splitter')
-        trainer.splitter_params = splits.get('splitter_params') or {}
-        trainer.cache = cache
-        trainer._store = store
-        trainer._lock = OperationLock(path)
         trainer._change_id = meta['change_id']
-        trainer.node_store = NodeStore(path)
-        trainer.predictor_path = path / '__predictors'
-        trainer.predictor_store = NodeStore(trainer.predictor_path)
-        trainer.predictor_defs = PredictorStore(trainer.predictor_path)
+        trainer._set_up(path, meta['name'], datastore, meta['data_name'], meta['data_version'],
+                        splits['splitter'], splits['splitter_params'], cache, code)
         trainer.pipeline = store.load_pipeline() or Pipeline.empty()
-        trainer.train_folds = trainer._make_train_folds(splits.get('split_indices'))
+        trainer.train_folds = trainer._make_train_folds(splits['split_indices'])
         return trainer
 
     # ------------------------------------------------------------------
@@ -213,6 +192,10 @@ class Trainer(TrainerQueries, OperationMixin, OsLogMixin):
 
     def get_n_splits(self):
         return len(self.train_folds)
+
+    @property
+    def _flows(self):
+        return [fold.train_data_flows[0] for fold in self.train_folds]
 
     # ------------------------------------------------------------------
     # node selection
@@ -420,14 +403,13 @@ class Trainer(TrainerQueries, OperationMixin, OsLogMixin):
         again.
         """
         for name in affected:
-            if name in predictor_names:
-                for fold in self.train_folds:
-                    self.predictor_store.reset_node(name, fold.split_idx, 0)
-                    fold.train_data_flows[0].node_objs.pop(name, None)
-                    fold.train_data_flows[0]._node_edges.pop(name, None)
-            else:
-                for fold in self.train_folds:
-                    fold.train_data_flows[0].reset_node(name)
+            for flow in self._flows:
+                if name in predictor_names:
+                    self.predictor_store.reset_node(name, flow.outer_idx, 0)
+                    flow.node_objs.pop(name, None)
+                    flow._node_edges.pop(name, None)
+                else:
+                    flow.reset_node(name)
 
         if self.cache is not None:
             self.cache.clear_nodes(affected)
@@ -456,18 +438,12 @@ class Trainer(TrainerQueries, OperationMixin, OsLogMixin):
         self.save()
 
     def _data_reach(self, version):
-        old = self.datastore.since(self.data_name, self.data_version)
-        new = self.datastore.since(self.data_name, version)
-        splits = split_inputs_changed(self.splitter_params, old, new)
-        if splits:
-            nodes = set(self.pipeline.topo_order())
-        else:
-            nodes = self.pipeline.data_stale_nodes(old[1], new[1])
+        splits, nodes, old, new = self._data_change(version)
         known = set(self.pipeline.nodes)
         predictors = {
             p.name for p in self.predictors
             if splits or p.node_names() - known
-            or data_edges_stale(p.edges, nodes, old[1], new[1])
+            or data_edges_stale(p.edges, nodes, old, new)
         }
         affected, predictor_names = self._reach_of(sorted(nodes | predictors))
         return splits, affected, predictor_names
@@ -530,11 +506,7 @@ class Trainer(TrainerQueries, OperationMixin, OsLogMixin):
     def _current_split_indices(self):
         if self.splitter is None:
             return None
-        return [
-            (fold.train_data_flows[0].data_source.train_idx,
-             fold.train_data_flows[0].data_source.valid_idx)
-            for fold in self.train_folds
-        ]
+        return [(f.data_source.train_idx, f.data_source.valid_idx) for f in self._flows]
 
     @operation
     def remove_predictor(self, name):
@@ -549,14 +521,9 @@ class Trainer(TrainerQueries, OperationMixin, OsLogMixin):
 
         Works on any status, not only retired ones.
         """
-        for fold in self.train_folds:
-            self.predictor_store.reset_node(name, fold.split_idx, 0)
-            fold.train_data_flows[0].node_objs.pop(name, None)
-            fold.train_data_flows[0]._node_edges.pop(name, None)
+        self._drop_artifacts([name], {name})
         self.predictor_store.remove_hist(node_name=name)
         self.predictor_defs.remove(name)
-        if self.cache is not None:
-            self.cache.clear_nodes([name])
         self.save()
 
     @operation
@@ -590,53 +557,19 @@ class Trainer(TrainerQueries, OperationMixin, OsLogMixin):
         happen. Disk cannot tell that case from a reset one; the status can.
         """
         from ._executor import Job
-        from .adapter import resolve_node_adapter
-        from .adapter._base import GPU_NO
+        from .adapter import needs_gpu
 
         statuses = self.predictor_defs.list_status()
-        gpu_cache = {}
         jobs = []
         for predictor in predictors:
-            if statuses.get(predictor.name) == RETIRED:
+            name = predictor.name
+            if statuses.get(name) == RETIRED:
                 continue
             spec = predictor.get_spec()
-            if predictor.name not in gpu_cache:
-                adapter = resolve_node_adapter(spec.processor, spec.adapter)
-                gpu_cache[predictor.name] = adapter.get_gpu_usage(spec.params) != GPU_NO
-            for split_idx, fold in enumerate(self.train_folds):
-                if self.predictor_store.status(predictor.name, split_idx, 0) == 'built':
-                    continue
-                jobs.append(Job(predictor.name, spec, split_idx, 0,
-                                fold.train_data_flows[0],
-                                need_gpu=gpu_cache[predictor.name]))
-        return jobs
-
-    def _make_node_jobs(self, pipeline, node_names, gpu_id_list):
-        """Expand Pipeline node names into per-split Jobs.
-
-        Same role ``_make_predictor_jobs`` plays for Predictors: skip
-        decisions (a split already built for a given node) live here, not in
-        the executor — it only orders dispatch among what's left.
-        """
-        from ._executor import Job
-        from .adapter import resolve_node_adapter
-        from .adapter._base import GPU_NO
-
-        gpu_cache = {}
-        jobs = []
-        for name in node_names:
-            node = pipeline.get_node(name)
-            spec = node.get_spec()
-            if gpu_id_list and name not in gpu_cache:
-                adapter = resolve_node_adapter(node.processor, node.adapter)
-                gpu_cache[name] = adapter.get_gpu_usage(node.params) != GPU_NO
-            need_gpu = gpu_cache.get(name, False)
-
-            for split_idx, fold in enumerate(self.train_folds):
-                flow = fold.train_data_flows[0]
-                if flow.status(name) == 'built':
-                    continue
-                jobs.append(Job(name, spec, split_idx, 0, flow, need_gpu=need_gpu))
+            need_gpu = needs_gpu(spec)
+            jobs.extend(Job(name, spec, flow.outer_idx, 0, flow, need_gpu=need_gpu)
+                        for flow in self._flows
+                        if self.predictor_store.status(name, flow.outer_idx, 0) != 'built')
         return jobs
 
     @operation
@@ -681,7 +614,6 @@ class Trainer(TrainerQueries, OperationMixin, OsLogMixin):
                 split under its name from a different definition. Nothing is
                 registered in any of these cases.
         """
-        from ._executor import _execute_single, _execute_multi
         from ._tracker import LoggerExecuteTracker, NodeInfoTracker
 
         logger = resolve_logger(logger)
@@ -746,7 +678,7 @@ class Trainer(TrainerQueries, OperationMixin, OsLogMixin):
 
         # Node staleness is settled when a Pipeline is adopted
         # (set_pipeline); Predictor staleness is checked per job below.
-        node_jobs = self._make_node_jobs(pipeline, self._nodes_for(predictors), gpu_id_list)
+        node_jobs = self._make_node_jobs(self._nodes_for(predictors), gpu_id_list)
         predictor_jobs = self._make_predictor_jobs(predictors)
 
         if not node_jobs and not predictor_jobs:
@@ -766,15 +698,9 @@ class Trainer(TrainerQueries, OperationMixin, OsLogMixin):
         error_nodes = set()
         try:
             if node_jobs:
-                if n_jobs > 1:
-                    node_errors = _execute_multi(
-                        node_jobs, n_jobs, self.node_store, gpu_id_list=gpu_id_list, tracker=node_tracker,
-                        log_dir=self.path / '__worker_logs', chained=True)
-                else:
-                    node_errors = _execute_single(
-                        node_jobs, self.node_store, gpu_id_list=gpu_id_list, tracker=node_tracker,
-                        chained=True)
-                error_nodes.update(n for _, _, n in node_errors)
+                errors = self._run_jobs(node_jobs, self.node_store, node_tracker, n_jobs,
+                                        gpu_id_list=gpu_id_list, chained=True)
+                error_nodes.update(n for _, _, n in errors)
 
             if predictor_jobs:
                 # A Predictor is a leaf: it reads the node flow but nothing
@@ -784,16 +710,10 @@ class Trainer(TrainerQueries, OperationMixin, OsLogMixin):
                 # predictor_store, which the node flow's lazy load never
                 # reaches. No Collectors either, a Trainer isn't an
                 # Experimenter.
-                if n_jobs > 1:
-                    predictor_errors = _execute_multi(
-                        predictor_jobs, n_jobs, self.predictor_store, gpu_id_list=gpu_id_list,
-                        collectors=[], tracker=predictor_tracker,
-                        log_dir=self.path / '__worker_logs', log_name='predictor')
-                else:
-                    predictor_errors = _execute_single(
-                        predictor_jobs, self.predictor_store, gpu_id_list=gpu_id_list,
-                        collectors=[], tracker=predictor_tracker)
-                error_nodes.update(n for _, _, n in predictor_errors)
+                errors = self._run_jobs(predictor_jobs, self.predictor_store, predictor_tracker,
+                                        n_jobs, log_name='predictor', gpu_id_list=gpu_id_list,
+                                        collectors=[])
+                error_nodes.update(n for _, _, n in errors)
         finally:
             base_tracker.close()
 

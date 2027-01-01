@@ -137,6 +137,11 @@ def resolve_node_adapter(processor, adapter_spec):
     return get_adapter(processor)
 
 
+def needs_gpu(spec):
+    adapter = resolve_node_adapter(spec.processor, spec.adapter)
+    return adapter.get_gpu_usage(spec.params) != GPU_NO
+
+
 def __getattr__(name):
     # PEP 562: expose TF-backed adapter classes without importing TF at package
     # load. ``from mllabs.adapter import NNAdapter`` triggers TF only here.
