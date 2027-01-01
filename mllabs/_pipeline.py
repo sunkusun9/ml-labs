@@ -12,6 +12,8 @@ from ._edge_dsl import referenced_nodes, validate_edges, iter_segments, eval_exp
 VAR_TYPES = frozenset({'numerical', 'ordinal', 'nominal', 'text', 'binary', 'datetime'})
 
 _NODE_NAME_RE = re.compile(r'[A-Za-z_][A-Za-z0-9_]*')
+_RUN_NAME_LENGTH = 100
+_RUN_NAME_RE = re.compile(rf'[a-z][a-z0-9_]{{0,{_RUN_NAME_LENGTH - 1}}}')
 _EXIST_MODES = ('diff', 'skip', 'error', 'replace')
 
 
@@ -65,11 +67,11 @@ def _ref_hint(value):
     return f"{module}.{qualname}"
 
 
-def _validate_folder_name(name, kind):
-    if not isinstance(name, str) or name.strip() in ('', '.', '..') or re.search(r'[/\\\0]', name):
+def _validate_run_name(name, kind):
+    if not isinstance(name, str) or not _RUN_NAME_RE.fullmatch(name):
         raise ValueError(
-            f"Invalid {kind} name {name!r}: it names a folder, so it cannot be empty, "
-            f"'.' or '..', and has no '/' or '\\'"
+            f"Invalid {kind} name {name!r}: use lowercase letters, digits and "
+            f"underscores, starting with a letter, {_RUN_NAME_LENGTH} characters at most"
         )
 
 

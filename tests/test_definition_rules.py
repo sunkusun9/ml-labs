@@ -81,10 +81,16 @@ class TestNames:
             p.rename_grp('g', name)
 
     @pytest.mark.parametrize('cls', [Trial, Predictor])
-    @pytest.mark.parametrize('name', ['', '.', '..', 'a/b', 'a\\b', None])
-    def test_a_trial_or_predictor_name_is_a_folder_name(self, cls, name):
-        with pytest.raises(ValueError, match='name'):
+    @pytest.mark.parametrize('name', [
+        '', '.', '..', 'a/b', 'a\\b', None, 'LGB', 'lgB', '1st', '_a', 'a-b', 'a b', '한글', 'a\n', 'a' * 101])
+    def test_trial_and_predictor_names_refused(self, cls, name):
+        with pytest.raises(ValueError, match=f'Invalid {cls.__name__} name'):
             cls(name, LR, {'X': '{a}', 'y': '{y}'})
+
+    @pytest.mark.parametrize('cls', [Trial, Predictor])
+    @pytest.mark.parametrize('name', ['a', 'lgb_12', 'a' * 100])
+    def test_trial_and_predictor_names_accepted(self, cls, name):
+        assert cls(name, LR, {'X': '{a}', 'y': '{y}'}).name == name
 
     def test_the_datasource_group_stays(self, p):
         with pytest.raises(ValueError, match='__datasource__'):

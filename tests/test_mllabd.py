@@ -270,7 +270,7 @@ def worked(tmp_path_factory):
     project.set_trials([
         Trial('good', TREE, edges, params={'max_depth': 2}, desc='shallow'),
         Trial('bad', TREE, edges, params={'max_depth': -1}),
-        Trial('한글 a?b#1', TREE, edges),
+        Trial('waiting', TREE, edges),
     ])
     project.build('cv')
     project.exp('cv', ['good', 'bad'])
@@ -295,8 +295,8 @@ class TestRecords:
         assert found['experimenter']['metrics'] == ['acc']
         trials = {t['name']: t for t in found['trials']}
         assert {n: t['state'] for n, t in trials.items()} == {
-            'good': 'done', 'bad': 'error', '한글 a?b#1': 'not_started'}
-        assert {n: t['ran'] for n, t in trials.items()} == {'good': True, 'bad': True, '한글 a?b#1': False}
+            'good': 'done', 'bad': 'error', 'waiting': 'not_started'}
+        assert {n: t['ran'] for n, t in trials.items()} == {'good': True, 'bad': True, 'waiting': False}
         assert trials['good']['scores']['acc']['folds'] == 4
         assert 0 <= trials['good']['scores']['acc']['test'] <= 1
         idle = client.get('/api/trials?experimenter=idle').json()
@@ -304,12 +304,12 @@ class TestRecords:
         assert client.get('/api/trials?experimenter=no').status_code == 404
 
     def test_a_stopped_run_is_partial(self, client, worked):
-        worked.trials.record('한글 a?b#1', 'idle', 0, 0, 1, 'built')
+        worked.trials.record('waiting', 'idle', 0, 0, 1, 'built')
         try:
             found = client.get('/api/trials?experimenter=idle').json()['trials']
         finally:
-            worked.trials.remove_hist('한글 a?b#1', 'idle')
-        assert {t['name']: t['state'] for t in found}['한글 a?b#1'] == 'partial'
+            worked.trials.remove_hist('waiting', 'idle')
+        assert {t['name']: t['state'] for t in found}['waiting'] == 'partial'
 
     def test_trials_of_another_version_are_mismatched(self, tmp_path):
         project = Project(tmp_path / 'prj')
@@ -335,7 +335,7 @@ class TestRecords:
     def test_experimenters(self, client):
         cv, idle = client.get('/api/experimenters').json()
         assert (cv['folds'], cv['outer_folds'], idle['folds'], idle['outer_folds']) == (4, 4, 6, 3)
-        assert cv['trials'] == {'done': ['good'], 'partial': [], 'error': ['bad'], 'not_started': ['한글 a?b#1'],
+        assert cv['trials'] == {'done': ['good'], 'partial': [], 'error': ['bad'], 'not_started': ['waiting'],
                                 'mismatched': []}
         assert cv['unfinished'] == [{'name': 'bad', 'state': 'error'}]
         assert [(n['name'], n['state'], n['folds']) for n in cv['nodes']] == [
@@ -374,7 +374,7 @@ class TestRecords:
         assert sum(f['scores']['acc'] for f in folds) / 4 == pytest.approx(mean)
         bad = client.get('/api/trials/bad').json()['runs'][0]['folds'][0]
         assert 'max_depth' in bad['error']['message'] and bad['error']['traceback']
-        assert client.get('/api/trials/%ED%95%9C%EA%B8%80%20a%3Fb%231').json()['runs'] == []
+        assert client.get('/api/trials/waiting').json()['runs'] == []
         assert client.get('/api/trials/no').status_code == 404
 
     def test_pipeline(self, client):
@@ -644,7 +644,7 @@ class TestClientCommand:
             run('ls', 'trials', '--ref', 'trial:good')
 
     @pytest.mark.parametrize('ref, expected', [
-        ('trial:good', 'max_depth: 2'), ('@trial:good', 'Depth'), ('trial:{한글 a?b#1}', '한글 a?b#1'),
+        ('trial:good', 'max_depth: 2'), ('@trial:good', 'Depth'), ('trial:{waiting}', 'waiting'),
         ('issue:1', '@trial:good 얕은 트리'), ('probe:p', 'def probe'), ('probe:p/1', '<b>'),
         ('exp:cv', 'KFold(n_splits=4'), ('node:std2', 'std:(*)'), ('node:std2/v1', 'std:(*)'),
         ('data:train', 'flat f2'), ('data:train/v1', 'version: 1'), ('pipeline:v1', 'std2'),

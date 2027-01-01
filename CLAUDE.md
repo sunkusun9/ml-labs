@@ -159,7 +159,7 @@ PipelineBuilder  — 가변. grps 계층, SQLite(pipeline.db), set_grp/set_node
   - `get_spec(grps)`: 그룹 속성과 노드 속성을 병합해 `ProcessorSpec` 반환 — `grps`는 부모 사슬만 있으면 된다
   - `diff(grp, processor, edges, method, adapter, params)`: 달라진 필드명 리스트 반환 (`desc` 제외)
   - `set_grp`/`set_node`: `desc` 파라미터 수락; exist='diff' skip 경로에서도 준 `desc`는 업데이트되고, 안 주면 저장된 것이 남는다
-  - 노드 이름은 `[A-Za-z_][A-Za-z0-9_]*`이고 `__`는 못 쓴다 — edges가 `name:(...)`로 가리킬 수 있는 이름이 이것뿐이라서. Trial/Predictor 이름은 폴더 이름으로 쓰이므로(Collector, `predictor_store`) 빈 문자열, `.`, `..`, `/`, `\`를 거부한다
+  - 노드 이름은 `[A-Za-z_][A-Za-z0-9_]*`이고 `__`는 못 쓴다 — edges가 `name:(...)`로 가리킬 수 있는 이름이 이것뿐이라서. Trial/Predictor 이름은 `[a-z][a-z0-9_]*`, 100자까지다(`_validate_run_name`) — 폴더 이름으로 쓰이는데(Collector, `predictor_store`) 대소문자를 구분하지 않는 파일시스템이 있어서 소문자만 받고, 바꿔 주지 않고 거부한다
   - `set_grp`도 아래 노드 하나하나가 processor/method/edges를 갖추는지 확인한다(`_require_whole`, `set_node`와 공용)
 
 - **ColSelector** (`_pipeline.py`): processor params(예: `cat_features`, `cat_cols`)에 쓰는 지연(lazy) 컬럼 선택자

@@ -91,9 +91,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** a node name is made of the letters A-Z and a-z, digits and `_`,
   and does not start with a digit. Edges could not refer to any other name, as in
   `my-node:(*)` (#204)
-- **Breaking:** the name of a Trial or Predictor cannot be empty, `.` or `..`, or
-  contain `/` or `\`. Collectors use it as a folder, so removing the results of
-  `a` also removed those of `a/b` (#204)
+- **Breaking:** the name of a Trial or Predictor is made of lowercase letters,
+  digits and `_`, starts with a letter and has 100 characters at most. It is used
+  as a folder name, so removing the results of `a` also removed those of `a/b`. A
+  project with other names cannot be read (#204)
 - A column that several segments of an edge take from the same source is used once,
   as in `{a, b} + {b}`. It went to the model twice (#204)
 - `set_grp()` refuses a change that leaves a node below without a processor, method
