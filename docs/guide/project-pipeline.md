@@ -239,6 +239,8 @@ Two spec forms are understood, both resolved only when the processor is construc
 - `{"__ref__": "module.Class", "__params__": {...}}` — instantiate
 - `{"__callable__": "module.func"}` — the function object itself, uncalled (metric functions, for instance)
 
+Classes and functions of your own can be kept in the project, in versions: see [Your own code](code.md).
+
 ## Building a version
 
 **Building publishes.** There is no separate publish step:

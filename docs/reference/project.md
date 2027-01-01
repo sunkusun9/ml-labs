@@ -6,6 +6,10 @@
 
 ::: mllabs.DataStore
 
+::: mllabs.CodeStore
+    options:
+      show_if_no_docstring: true
+
 ::: mllabs.TrialStore
 
 ::: mllabs.Content

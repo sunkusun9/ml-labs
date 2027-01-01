@@ -27,6 +27,7 @@ Git 관련 내용(커밋 메시지, PR, 이슈 코멘트)은 영어로 작성한
 ```
 Project(path, cache_maxsize)         경로·데이터·캐시 소유 + 관리 목록
   ├─ datasets ──DataStore──►          이름별 버전 데이터셋 (data/). Experimenter/Trainer/Collector가 이름+버전으로 바인딩
+  ├─ code ──CodeStore──►             직접 만든 클래스·함수의 버전 (code/). 정의에 `project.<이름>.<클래스>`로 쓴다
   ├─ pipeline ──build()──► Pipeline 프로젝트당 하나. 빌더가 워킹카피, build가 publish
   │              draft()──► Pipeline 같은 스냅샷, 등록 안 함 (채택 불가)
   ├─ analysis ──metric(exp, col)──► MetricAnalyzer  수집된 결과를 읽어 요약·비교 (저장 없음)
@@ -50,7 +51,7 @@ Project(path, cache_maxsize)         경로·데이터·캐시 소유 + 관리 �
 학습할 Predictor)은 전부 그 디렉토리 안 → **어느 쪽이든 Project 없이 열 수 있다**
 (`Experimenter.load_experimenter(path, datastore)` / `Trainer.load_trainer(path, datastore)`).
 
-**예외는 데이터셋 하나뿐이다** — 데이터는 자기 디렉토리에 없고 `DataStore`에 있다. 디렉토리에는
+**예외는 데이터셋과 프로젝트의 코드다** — 프로젝트의 코드를 쓰는 것은 `code=CodeStore(...)`도 받아야 열린다. 데이터는 자기 디렉토리에 없고 `DataStore`에 있다. 디렉토리에는
 어느 데이터셋의 몇 번 버전인지(`data_name`/`data_version`)만 남고, 열 때 `DataStore`를 주입받아 그걸 꺼낸다.
 그래서 프로젝트에 무엇이 있냐를 묻는 데 데이터프레임을 들고 오지 않아도 된다(`Project.data_bindings()`는 meta만 읽음).
 
@@ -499,6 +500,19 @@ columns(name, version, col, pos, dtype, since)                  PK(name, version
 - **`remove_version(name, version)`은 최신을 거부한다** — 다음 `set()`이 비교할 대상이 최신이라서. 누가 그 버전을 쓰고 있는지는 이 store가 모른다(그 판정은 쓰는 쪽을 아는 자리의 몫)
 - **로드된 버전은 `WeakValueDictionary`로 공유한다** — 버전은 불변이라 누가 들고 있는 동안은 같은 객체를 돌려주고(같은 버전에 묶인 Experimenter 여럿이 사본을 따로 들지 않음), 아무도 안 들면 GC가 회수한다. 용량 상한·eviction이 없는 이유가 이것 — 붙잡는 건 사용자뿐이다. weakref가 안 되는 타입이면 공유 없이 매번 읽는다
 
+### CodeStore (`_code.py`)
+프로젝트가 직접 만든 클래스와 함수의 버전 레지스트리(`project.code`). `{prj}/code/{name}/v{n}.py`뿐이고 db는 없다. 번호 규칙(같은 내용이면 같은 번호, 최신은 못 지움)은 `DataStore`와 같다.
+
+- `set(name, 경로 또는 코드)`/`get`(소스)/`load`(모듈)/`versions`/`latest`/`names`/`list`/`imported_by`/`remove_version`. 프로젝트 쪽은 `code_uses(name, version)`/`update_code(names, dry_run)`/`remove_code_version`
+- **버전은 이름 안에 있다** — 정의에 쓴 `project.residual.Residual`은 저장할 때 `project.residual.v1.Residual`이 된다(`pin_spec`/`pin_params`/`pin_definition`). 그래서 새 코드는 새 정의이고, staleness·Trial 동결·Predictor 폐기에 코드용 규칙이 따로 없다. 고정하는 자리: `set_grp`/`set_node`, `set_trials`, `set_trial_grp`, `set_collector`, `Trainer.train`, probe와 저장된 코드의 import(`pin_imports`가 소스를 고쳐 쓴다). params에선 `__ref__`/`__callable__`만 이름이고 나머지 문자열은 데이터다
+- **Connector의 `processor`만 고정하지 않는다** — 버전 없는 이름은 모든 버전에 맞는다(`same_ref`). 고정하면 새 코드의 Trial이 에러 없이 수집에서 빠진다
+- 새 코드가 이미 있는 정의를 옮기지 않는다. `update_code()`는 워킹카피의 노드·그룹과 Trial 그룹만 옮긴다. Collector는 결과가 지워지므로 `exist='replace'`로 직접
+- **import**: `sys.meta_path`의 finder가 `project.X.vN`을 열려 있는 store(`_mounted`, `WeakSet`)에서 찾는다. store는 생성자에서 등록되고, 들고 있는 Project/Experimenter/Trainer/Inferencer가 사라지면 같이 빠진다. pickle도 모듈 이름으로 import하므로 같은 길을 탄다
+  - 같은 이름·버전의 내용(그 코드가 import하는 것까지, `_closure`)이 store마다 다르면 `ImportError`. 이미 로딩된 모듈이 새로 연 store와 다르면 `_mount`가 `sys.modules`에서 뺀다 — 안 빼면 틀린 코드를 말없이 쓴다
+- **워커**: `ProcessWorker.code`가 `collectors`보다 먼저 대입되어야 한다. unpickle은 대입한 순서대로 진행되고, store가 복원돼야 Collector의 클래스를 import할 수 있다. `Inferencer`의 `code`(`CodeBundle`)가 저장 dict의 첫 키인 이유도 같다
+- joblib(loky)이 띄우는 프로세스는 mllabs를 거치지 않아서 프로젝트 코드를 못 찾는다
+- 사용처 조회는 대부분 저장된 텍스트와 pickle 바이트에서 `project.X.vN`을 찾는다(`used_code`) — splitter처럼 객체로만 남은 것도 열지 않고 알 수 있다
+
 ### NodeStore (`_store.py`)
 - `ArtifactStore`를 상속해 아티팩트 메소드를 전부 구현
 - **Experimenter/Trainer 하나당 인스턴스 하나** — `outer_idx`/`inner_idx`를 매 호출마다 받아서 그 fold의 경로/이력을 그때그때 계산. Experimenter/Trainer가 각자 자기 base path(`exp/{name}`, `trainers/{name}`)로 생성자에서 한 번만 만들고, 그 안의 모든 fold가 같은 인스턴스를 공유
@@ -626,7 +640,7 @@ predictors(name PK, desc, processor, method, adapter, params, edges, tag,
 - `processor`: **`"module.ClassName"` 문자열만** (클래스 인스턴스 아님) — resolve 안 하고 그대로 저장
 - `match(spec)`: `ProcessorSpec`을 받아 설정된 요소만 검사, 모두 충족 시 True
   - node_query: str(regex) 또는 list(in)
-  - processor: `spec.processor`(문자열)와 **문자열 그대로 비교**(정규화 없음 — `set_grp`/`set_node`에 준 것과 같은 문자열 형태를 넘겨야 매칭)
+  - processor: `spec.processor`(문자열)와 **문자열 그대로 비교**(정규화 없음 — `set_grp`/`set_node`에 준 것과 같은 문자열 형태를 넘겨야 매칭). 프로젝트 코드만 예외로, 버전 없는 이름이 모든 버전에 맞는다("CodeStore" 섹션)
   - edges: `{key: dsl_string}` — 각 key에 대해 노드의 resolved `edges[key]` 문자열과 **정확히 일치**해야 함 (contain 기반 아님)
 
 ### Collector (`collector/` 패키지)
@@ -1098,6 +1112,8 @@ Trial은 기록이다 — 버전이 바뀌어도 지우거나 다시 돌리지 �
   data/                             # DataStore — 이름별 버전 데이터셋. 각자 디렉토리엔 이름+버전만
     data.db                         #   versions(name, version, ...) / columns(name, version, col, ...)
     {name}/v{n}.pkl                 #   버전마다 하나
+
+  code/{name}/v{n}.py               # CodeStore — 직접 만든 모듈, 버전마다 하나
 
   pipeline/                         # 프로젝트당 하나
     pipeline.db                     # PipelineBuilder 노드/그룹 정의(= open 버전) + refs(node, src)

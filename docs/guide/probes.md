@@ -35,7 +35,7 @@ Probe 'te_check' uses names from outside the function: X_num, np.
 Import or define them inside it, or pass them as arguments.
 ```
 
-- Helper functions go inside it too. Importing your own `.py` file is refused, because its code would not be stored. Installed packages are fine.
+- Helper functions go inside it too. Importing your own `.py` file is refused, because its code would not be stored. Installed packages are fine, and so is [code of the project](code.md): `from project.util import scaled`.
 - It runs in the same process, so a module that is already loaded, such as TensorFlow, is not loaded again. Its settings are shared too: set a seed or mixed precision inside the function.
 - Arguments are plain data: numbers, text, lists, dicts. Get data through the project, and lists of columns with [`prj.vars()`](project-pipeline.md#named-column-lists).
 

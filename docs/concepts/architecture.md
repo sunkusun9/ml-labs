@@ -38,6 +38,8 @@ e = Experimenter.load_experimenter(project.exp_path('cv'), project.datasets)   #
 t = Trainer.load_trainer(project.trainer_path('final'), project.datasets)
 ```
 
+One that uses [code kept in the project](../guide/code.md) also takes `code=project.code`.
+
 The `pipeline_version` a run records is **provenance** — it names which project version its copy was taken from, and is not needed to reopen anything. The data version is a binding rather than provenance: it is what the run reads, and moving it is an explicit `project.update_data()` that resets exactly the nodes the changed columns reach and keeps Trial results.
 
 This is why `Project` indexes run *names* and nothing more: there is no second copy of a run's state to drift out of sync. It does hold the live objects it has opened, so the same name gives back the same one — two instances over a single directory would each carry their own Collectors and node caches.

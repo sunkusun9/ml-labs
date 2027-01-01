@@ -1,26 +1,20 @@
 import ast
 import base64
 import builtins
-import importlib.util
 import inspect
 import json
 import pickle
 import re
 import shutil
-import site
 import symtable
-import sys
-import sysconfig
 import textwrap
 import time
 import traceback
 import types
 import warnings
-from importlib.metadata import distribution, packages_distributions
 from pathlib import Path
-from urllib.parse import urlparse
-from urllib.request import url2pathname
 
+from ._code import local_imports, pin_imports
 from ._common import utc_now
 from ._issues import _FILE_NAME_RE
 from ._pipeline import _validate_params
@@ -74,51 +68,6 @@ def _outside_names(code):
     return sorted(used - known)
 
 
-def _is_local_module(name):
-    if name == 'mllabs' or name in sys.builtin_module_names or name in sys.stdlib_module_names:
-        return False
-    if name == '__main__':
-        return True
-    try:
-        spec = importlib.util.find_spec(name)
-    except ValueError:
-        return True
-    if spec is None:
-        return False
-    found = [spec.origin] if spec.has_location else list(spec.submodule_search_locations or [])
-
-    def inside(roots):
-        roots = [Path(r).resolve() for r in roots]
-        return bool(found) and all(
-            any(Path(f).resolve().is_relative_to(r) for r in roots) for f in found)
-
-    return not (inside({sysconfig.get_path('purelib'), sysconfig.get_path('platlib'),
-                        site.getusersitepackages(), *site.getsitepackages()})
-                or inside(_editable_roots(name)))
-
-
-def _editable_roots(name):
-    roots = []
-    for dist in packages_distributions().get(name, []):
-        direct = json.loads(distribution(dist).read_text('direct_url.json') or '{}')
-        if direct.get('dir_info', {}).get('editable'):
-            roots.append(url2pathname(urlparse(direct['url']).path))
-    return roots
-
-
-def _local_imports(code):
-    names, local = set(), set()
-    for node in ast.walk(ast.parse(code)):
-        if isinstance(node, ast.Import):
-            names.update(a.name.partition('.')[0] for a in node.names)
-        elif isinstance(node, ast.ImportFrom):
-            if node.level:
-                local.add('.' * node.level + (node.module or ''))
-            else:
-                names.add(node.module.partition('.')[0])
-    return sorted(local | {n for n in names if _is_local_module(n)})
-
-
 def _check(name, code):
     outside = _outside_names(code)
     if outside:
@@ -126,11 +75,12 @@ def _check(name, code):
             f"Probe '{name}' uses names from outside the function: {', '.join(outside)}. "
             f"Import or define them inside it, or pass them as arguments."
         )
-    local = _local_imports(code)
+    local = local_imports(code)
     if local:
         raise ValueError(
             f"Probe '{name}' imports local files: {', '.join(local)}. Their code would not "
-            f"be stored, so define what it needs inside the function."
+            f"be stored, so define what it needs inside the function, or add the file with "
+            f"project.code.set() and import it from 'project'."
         )
 
 
@@ -341,6 +291,7 @@ class Probes:
             )
         code = self.get(name).code if func is None else _source_of(func)
         _check(name, code)
+        code = pin_imports(code, self._project.code)
         signature = inspect.signature(_load(code, f'<probe {name}>'))
         for p in params:
             _validate_params(p, f"Probe '{name}'")

@@ -1,6 +1,7 @@
 from pathlib import Path
 import numpy as np
 
+from ._code import CodeBundle, pin_definition, used_code
 from ._data_wrapper import wrap, unwrap, DataWrapperProvider
 from ._flow import TrainDataFlow
 from ._store import NodeStore
@@ -96,8 +97,9 @@ class Trainer(TrainerQueries, OperationMixin, OsLogMixin):
     """
 
     def __init__(self, path, name, datastore, data, data_version=None, splitter=None,
-                 splitter_params=None, cache=None):
+                 splitter_params=None, cache=None, code=None):
         self.name = name
+        self.code = code
         self.datastore = datastore
         self.data_name = data
         self.data_version = datastore.resolve_version(data, data_version)
@@ -123,12 +125,13 @@ class Trainer(TrainerQueries, OperationMixin, OsLogMixin):
             self._mark_changed()
 
     def _reopen(self):
-        fresh = vars(Trainer.load_trainer(self.path, self.datastore, cache=self.cache))
+        fresh = vars(Trainer.load_trainer(self.path, self.datastore, cache=self.cache,
+                                          code=self.code))
         del fresh['_lock']
         self.__dict__.update(fresh)
 
     @staticmethod
-    def load_trainer(path, datastore, cache=None):
+    def load_trainer(path, datastore, cache=None, code=None):
         """Reopen the Trainer rooted at *path*.
 
         Everything comes out of that directory — meta and splits from its
@@ -142,6 +145,8 @@ class Trainer(TrainerQueries, OperationMixin, OsLogMixin):
             datastore (DataStore): Holds the dataset this Trainer is bound to;
                 its name and pinned version come from the meta.
             cache (DataCache, optional): Shared LRU cache.
+            code (CodeStore, optional): Needed if it uses code kept in its
+                project (``project.<name>``).
 
         Returns:
             Trainer: The reopened Trainer.
@@ -161,6 +166,7 @@ class Trainer(TrainerQueries, OperationMixin, OsLogMixin):
 
         trainer = object.__new__(Trainer)
         trainer.name = meta['name']
+        trainer.code = code
         trainer.datastore = datastore
         trainer.data_name = meta['data_name']
         trainer.data_version = datastore.resolve_version(meta['data_name'], meta['data_version'])
@@ -700,6 +706,7 @@ class Trainer(TrainerQueries, OperationMixin, OsLogMixin):
                         f"train() got a Trial ({p.name!r}); promote it with "
                         f"Predictor.from_trial(trial, experimenter=...) first"
                     )
+                pin_definition(p, self.code)
                 if statuses.get(p.name) == RETIRED:
                     raise ValueError(
                         f"Predictor '{p.name}' is retired: a Pipeline version "
@@ -905,7 +912,9 @@ class Trainer(TrainerQueries, OperationMixin, OsLogMixin):
         node_specs.update(self.predictor_specs())
         return Inferencer(node_specs, list(self.selected_nodes), self.predictor_names(),
                           self.get_n_splits(), node_objs, v=v,
-                          trainer_spec=self._trainer_spec())
+                          trainer_spec=self._trainer_spec(),
+                          code=CodeBundle.of(used_code(*(
+                              (s.processor, s.adapter, s.params) for s in node_specs.values()))))
 
     # ------------------------------------------------------------------
     # save / load

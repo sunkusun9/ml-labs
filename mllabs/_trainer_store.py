@@ -119,6 +119,10 @@ class TrainerStore:
 
     def load_splits(self, name=None):
         """The stored splits dict, or ``None`` if this Trainer has none."""
+        blob = self.splitters_blob(name)
+        return None if blob is None else pkl.loads(blob)
+
+    def splitters_blob(self, name=None):
         query = "SELECT splits FROM trainer"
         params = ()
         if name is not None:
@@ -126,9 +130,7 @@ class TrainerStore:
             params = (name,)
         with open_db(self.db_path) as conn:
             row = conn.execute(query, params).fetchone()
-        if row is None or row[0] is None:
-            return None
-        return pkl.loads(row[0])
+        return None if row is None else row[0]
 
     def save_pipeline(self, pipeline):
         """Write the Pipeline this Trainer adopted, beside the db."""
