@@ -19,7 +19,7 @@ pip install ml-labs[polars]      # Polars DataFrame support
 pip install ml-labs[tensorflow]  # Neural network estimators (NNClassifier, NNRegressor)
 pip install ml-labs[pynvml]      # GPU detection via NVML
 pip install ml-labs[parquet]     # Publishing pandas tables as artifacts
-pip install ml-labs[server]      # mllabd, a server to read a project and write its issues in the browser
+pip install ml-labs[server]      # mllabd, to read a project in the browser and run its work
 pip install ml-labs[all]         # All optional dependencies
 ```
 
@@ -32,6 +32,9 @@ pip install ml-labs[all]         # All optional dependencies
 - **Trainer**: Trains **Predictors** — the candidates you chose — and exports a standalone `Inferencer`
 - **Collectors**: Extensible collection — metrics, stacking outputs, model attributes, SHAP values, raw outputs — with a per-fold history of what each one did
 - **Analysis**: Leaderboards and fold aggregation over what the Collectors kept
+- **Records of the work**: issues for the plan, probes for quick experiments, findings for what was learned, one ordered content that tells it all, and artifacts to hand out
+- **mllabd and the `mllabs` command**: read a project in the browser or the terminal, and run builds, Trials and probes as jobs
+- **ML Agent**: `mllabs agent install` adds a prompt and skills with which Claude Code works in a project with you
 - **Adapters**: Unified interface for scikit-learn, XGBoost, LightGBM, CatBoost and Keras
 - **Data Flexibility**: pandas, polars and NumPy arrays; cuDF only in part — it works with XGBoost, but not with scikit-learn, LightGBM, CatBoost, scikit-learn metrics or the built-in processors
 
@@ -120,7 +123,7 @@ predictions = inferencer.process(new_df)
 Full documentation is available at **https://sunkusun9.github.io/ml-labs/**
 
 - [Concepts](https://sunkusun9.github.io/ml-labs/concepts/architecture/) — Architecture, Pipeline, State model, Data flow
-- [User Guide](https://sunkusun9.github.io/ml-labs/guide/project-pipeline/) — Project & Pipeline, edges DSL, Experimenter & Trials, Collectors, Analysis, Trainer & Predictors, Adapters, Processors, Neural Networks
+- [User Guide](https://sunkusun9.github.io/ml-labs/guide/project-pipeline/) — Project & Pipeline, edges DSL, Experimenter & Trials, Collectors, Analysis, Probes, Findings, Content, Artifacts, mllabd, ML Agent, Trainer & Predictors, Adapters, Processors, Neural Networks
 - [Serving Guide](https://sunkusun9.github.io/ml-labs/serving/inferencer/) — Inferencer export and inference
 - [API Reference](https://sunkusun9.github.io/ml-labs/reference/) — Full API reference
 

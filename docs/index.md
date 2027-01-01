@@ -49,6 +49,9 @@ Three ideas run through all of it:
 - [Concepts](concepts/index.md) — the model behind the API: architecture, the pipeline graph, node states, how data moves
 - [User Guide](guide/project-pipeline.md) — building a pipeline, running experiments, training, collecting results
 - [edges DSL](guide/edges-dsl.md) — the syntax that wires nodes together
+- [mllabd](guide/mllabd.md) — reading a project in the browser or the terminal, and running its work
+- [Findings](guide/findings.md), [Content](guide/content.md) and [Artifacts](guide/artifacts.md) — keeping what was learned, telling it, and handing out the result
+- [ML Agent](guide/agent.md) — an AI agent that works in a project with you
 - [API Reference](reference/index.md)
 
 ## Installation
