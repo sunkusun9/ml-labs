@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react'
-import { Anchor, AppShell, Burger, Group, NavLink, Text } from '@mantine/core'
+import { Component, useEffect, useState } from 'react'
+import { Anchor, AppShell, Burger, Button, Group, NavLink, Text } from '@mantine/core'
 import { useDisclosure } from '@mantine/hooks'
 import { useApi } from './api.js'
 import { Loaded, Markdown, PageTitle, Problem } from './common.jsx'
@@ -15,6 +15,7 @@ import { FindingList, FindingPage } from './Findings.jsx'
 import { JobList, JobPage } from './Jobs.jsx'
 import { PipelinePage } from './Pipeline.jsx'
 import { ProbeList, ProbePage } from './Probes.jsx'
+import { readRoute } from './refs.js'
 import { TrainerList, TrainerPage } from './Trainers.jsx'
 import { TrialList, TrialPage } from './Trials.jsx'
 
@@ -24,19 +25,35 @@ const SECTIONS = [
   ['pipeline', 'Pipeline'], ['code', 'Code'], ['datasets', 'Datasets'], ['environment', 'Environment'],
 ]
 
-function readRoute() {
-  const [path, query] = (window.location.hash.slice(1) || '/issues').split('?')
-  return {
-    parts: path.split('/').filter(Boolean).map(decodeURIComponent),
-    query: new URLSearchParams(query),
+const routeNow = () => readRoute(window.location.hash)
+
+class Boundary extends Component {
+  state = { error: null }
+
+  static getDerivedStateFromError(error) {
+    return { error }
+  }
+
+  componentDidUpdate(before) {
+    if (this.state.error && before.route !== this.props.route) this.setState({ error: null })
+  }
+
+  render() {
+    if (!this.state.error) return this.props.children
+    return (
+      <Problem>
+        <p>This page could not be shown: {this.state.error.message}</p>
+        <Button size="xs" variant="default" onClick={() => window.location.reload()}>Load again</Button>
+      </Problem>
+    )
   }
 }
 
 function useRoute(onChange) {
-  const [route, setRoute] = useState(readRoute)
+  const [route, setRoute] = useState(routeNow)
   useEffect(() => {
     const update = () => {
-      setRoute(readRoute())
+      setRoute(routeNow())
       onChange()
       window.scrollTo(0, 0)
     }
@@ -117,7 +134,10 @@ export default function App() {
           <NavLink key={key} href={`#/${key}`} label={label} active={route.parts[0] === key} />
         ))}
       </AppShell.Navbar>
-      <AppShell.Main><div className="page"><Page {...route} /></div><FileWindow /></AppShell.Main>
+      <AppShell.Main>
+        <div className="page"><Boundary route={route}><Page {...route} /></Boundary></div>
+        <Boundary route={route}><FileWindow /></Boundary>
+      </AppShell.Main>
     </AppShell>
   )
 }

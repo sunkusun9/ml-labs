@@ -10,7 +10,7 @@ SHOWN_IMAGES = {'image/png', 'image/jpeg', 'image/gif', 'image/webp'}
 TEXT_BYTES = 500_000
 NOTEBOOK_BYTES = 30_000_000
 OUTPUT_CHARS = 100_000
-TABLE_ROWS = 100
+TABLE_ROWS = 30
 TABLE_COLUMNS = 30
 
 _ANSI_RE = re.compile(r'\x1b\[[0-9;?]*[A-Za-z]')
@@ -116,18 +116,18 @@ def _notebook(path, render):
     return {'kind': 'notebook', 'language': language, 'cells': [_cell(c, render) for c in notebook['cells']]}
 
 
-def _table(text, suffix):
-    rows, count, columns = [], 0, 0
+def _table(text, suffix, rows, columns):
+    shown, count, widest = [], 0, 0
     for row in csv.reader(text.splitlines(keepends=True), delimiter='\t' if suffix == '.tsv' else ','):
         if row:
             count += 1
-            columns = max(columns, len(row))
-            if count <= TABLE_ROWS + 1:
-                rows.append(row[:TABLE_COLUMNS])
-    return {'kind': 'table', 'rows': rows, 'n_rows': max(0, count - 1), 'n_columns': columns}
+            widest = max(widest, len(row))
+            if count <= rows + 1:
+                shown.append(row[:columns])
+    return {'kind': 'table', 'rows': shown, 'n_rows': max(0, count - 1), 'n_columns': widest}
 
 
-def view_file(path, render):
+def view_file(path, render, rows=TABLE_ROWS, columns=TABLE_COLUMNS):
     size, suffix = path.stat().st_size, path.suffix.lower()
     shown = {'name': path.name, 'size': size, 'cut': False}
     if mimetypes.guess_type(path.name)[0] in SHOWN_IMAGES:
@@ -152,7 +152,7 @@ def view_file(path, render):
     shown['cut'] = cut
     if suffix in ('.csv', '.tsv'):
         try:
-            return {**shown, **_table(text, suffix)}
+            return {**shown, **_table(text, suffix, rows, columns)}
         except csv.Error:
             pass
     if suffix == '.md':

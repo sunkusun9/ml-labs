@@ -238,6 +238,7 @@ PipelineBuilder  — 가변. grps 계층, SQLite(pipeline.db), set_grp/set_node
 - **`update_data(experimenters=True, trainers=False, dry_run=False)`**: 관리 중인 것들을 각자 데이터셋의 최신 버전으로 옮기고 영향을 보고 — `publish_pipeline`의 데이터판. "데이터 버전 이동" 섹션 참조
 - 경로: `pipeline_path`(property), `exp_path(name)`, `trainer_path(name)` — **collector 경로 없음**(레지스트리는 Experimenter 소유), **inferencer 경로도 없음**(아래 "Inferencer는 프로젝트 밖")
 - **레지스트리**: `experimenters`/`trainers` — `{name: 객체}`. 접근할 때마다 `list_*()`를 훑어 **아직 안 들고 있는 이름만** 연다(`datasets`를 주입해서 — 각자 저장된 이름+버전을 꺼냄). `list_experimenters()`/`list_trainers()`는 이름만 답하는 싼 질문이라 별개로 남는다
+  - 폴더가 사라진 것은 `list_*()`에서 빠지고(`Runs.present`) `status()['missing']`에 참조로 나온다. 색인(`Runs.names`)에는 남아 있어서 `remove_*`로 지운다
   - **`set_*`가 만든 객체가 곧 레지스트리가 돌려주는 객체다** — "안 들고 있는 것만 연다"의 요점이 이것. 한 디렉토리에 살아있는 인스턴스가 둘이면 각자 자기 Collectors와 노드 캐시를 들고 있어서, 노드 모델과 출력 캐시는 다른 쪽이 다시 만들어도 옛것이 남는다
   - 그래서 "다 훑었나" 플래그가 없다 — dict는 **내가 든 것** 하나만 뜻한다. 접근할 때 색인에서 빠진 이름은 버리고, 든 것이 옛것인지는 보지 않는다(다음 작업이 시작할 때 본다 — "작업 lock" 섹션)
   - **기록만 필요한 조회는 Experimenter/Trainer를 열지 않는다**(`_experimenter_records`/`_trainer_records`, "기록 조회" 섹션) — `status`/`pending_trials`/`mismatched_trials`/`stale_nodes`/`uncollected_trials`/`collect_errors`/`analysis.metric`. 매번 디스크에서 새로 읽으므로 든 것이 옛것인지도 상관없다
@@ -1203,6 +1204,7 @@ Trial은 기록이다 — 버전이 바뀌어도 지우거나 다시 돌리지 �
 - `app.py`: FastAPI. `open_project`가 `project.db`를 확인한 뒤 `Project`를 연다(`Project(path)`는 없는 경로를 만들어 버리므로, 새로 만드는 건 `mllabd DIR --create`뿐). Experimenter를 열면 데이터셋을 읽으므로 어느 화면도 열지 않는다
   - 핸들러는 전부 `async def` — `Project`를 한 스레드에서만 쓰기 위해서다. `/api/env`(`environment.py`)만 `def`다: `Project`를 안 쓰고 `nvidia-smi`를 기다린다
   - `127.0.0.1`에서만 듣고, 다른 Host와 다른 Origin의 쓰기를 거부한다. 본문의 HTML은 실행하지 않고, 래스터 이미지가 아닌 첨부의 주소는 내려받기만 한다
+- 표는 30행 30열까지 보내고(`viewer.py`의 `TABLE_ROWS`/`TABLE_COLUMNS`), 화면에서 고르면 주소의 `rows`/`columns`로 더 받는다(1,000행 300열까지). 터미널에 보내는 `/api/show`는 100행이다
 - `viewer.py`: `view_file(path, render)` — 파일 하나를 보여줄 내용(JSON)으로 바꾼다. 이슈·probe·아티팩트의 파일 주소에 `/view`를 붙이면 나온다. 종류(`text`/`table`/`markdown`/`notebook`/`image`/`binary`)만 정하고 꾸미는 건 화면의 몫이다. 노트북의 HTML 출력은 표의 태그와 글자만 다시 써서 내보내고, 표가 아니면 같이 저장된 글자로 대신한다
 - `records.py`: Trial·Experimenter·파이프라인·프로젝트 코드·데이터셋·Trainer 조회. 각 store와 `ExperimenterRecords`만 읽는다(`project.experimenters`는 데이터를 읽으므로 쓰지 않는다). `leaderboard`(와 `project.status()`)만 Collector를 조립하고 나머지는 안 한다 — metric 함수의 모듈이 서버에 없어도 화면은 나와야 한다. 참조 하나를 조회로 바꾸는 건 `app.py`의 `SHOWN`이다(종류 → 함수. `Project.resolve`는 Experimenter를 열어서 안 쓴다)
 - `__main__.py`: 떠 있는 동안 `{prj}/__server.json`(주소·토큰·pid, 0600)을 둔다. 토큰이 틀리면 401 — 남은 파일이 다른 프로젝트의 서버를 가리켜도 그 답을 쓰지 않게. 읽기는 토큰 없이도 된다(브라우저). 쓰기는 맞는 토큰(명령)이나 같은 Origin(브라우저)이 있어야 한다
@@ -1211,8 +1213,9 @@ Trial은 기록이다 — 버전이 바뀌어도 지우거나 다시 돌리지 �
 - `frontend/`: React + Vite + Mantine(JSX, 해시 라우팅), 화면 언어는 영어. `npm run build`가 `mllabd/static/`에 쓴다 — git에는 없고 패키지에는 들어가므로, 소스로 쓸 땐 한 번 빌드해야 한다
   - 차트는 `visuals.js`의 `VISUALS`에 이름으로 등록한다 — 이름, 받는 설정, 처음 설정, ECharts option을 만드는 함수. 하나 더하면 화면의 선택 목록에도 나온다. ECharts는 `Chart.jsx`에서만 import해서 차트를 처음 열 때 불러온다
   - 파이프라인 그래프의 자리는 `graphLayout.js`가 정한다 — 가로는 노드의 깊이, 세로는 그룹마다 따로 쓰는 구역이라 그룹의 네모에는 그 그룹의 노드만 들어간다. 상위 그룹은 빌드한 Pipeline에 없어서 서버가 `v{n}_builder.db`에서 읽는다
+  - 표의 행·열 수를 고르는 건 `Sized.jsx` 하나가 맡는다. 화면 하나의 에러는 `App.jsx`의 `Boundary`가 받아서 메뉴는 남는다
   - 파일 주소로 가는 링크는 어느 화면에 있든 `FileWindow.jsx`가 클릭을 받아 창으로 연다. `download`가 붙은 링크는 그대로 내려받는다. 코드는 `Source.jsx`로 그리고, highlight.js는 코드를 처음 보일 때 불러온다
-- 테스트는 `tests/test_mllabd.py`(API와 `mllabs` 명령), `tests/test_jobs.py`(작업 프로세스). 화면은 CI에서 빌드만 확인한다
+- 테스트는 `tests/test_mllabd.py`(API와 `mllabs` 명령), `tests/test_jobs.py`(작업 프로세스). 화면은 `frontend/test/`를 `npm test`(Node 내장 러너)로 돌린다 — 외부 패키지는 맞다고 보고 직접 짠 계산만 확인하며, CI에 브라우저는 없다. 그래서 확인할 계산은 JSX와 패키지를 import하지 않는 `.js`(`refs.js`, `format.js`, `visuals.js`, `graphLayout.js`)에 둔다
 
 ## mllabs.nn 패키지
 - `NNClassifier`, `NNRegressor`: sklearn-compatible TF/Keras 기반 추정기

@@ -120,7 +120,17 @@ class TestRuns:
         assert '한글 me\n' in shown and 'n: 6' in shown and 'probe: probe:double/1' in shown
         found = json.loads(run('probe', 'run', 'double', '-p', 'n=4', '--json'))
         assert found['result']['values'] == {'n': '8', 't': '{"train": 1}'}
+        assert found['log'] == '한글 x\n'
+        assert json.loads(run('wait', str(found['number']), '--json'))['log'] == '한글 x\n'
         assert project.probes.get('double', 2).params == {'n': 4}
+
+    @pytest.mark.parametrize('value', ['NaN', '[1, -Infinity]', '1e999'])
+    def test_a_number_that_json_does_not_have_is_refused(self, run, jobs, value):
+        before = len(jobs.list())
+        run('probe', 'run', 'nan', '--code', '-', '-p', f'n={value}', stdin='def f(prj, n):\n    return {"n": 1}\n',
+            code="Argument 'n' cannot be")
+        assert len(jobs.list()) == before
+        run('ls', 'jobs')
 
     def test_a_probe_shows_its_tables(self, run):
         code = ('def f(prj, n=3):\n    import pandas as pd\n'

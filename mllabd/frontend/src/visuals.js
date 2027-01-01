@@ -423,6 +423,4 @@ export const VISUALS = {
 
 export const listed = listOf
 
-export const themeOf = (scheme) => COLORS[scheme]
-
 export const drawVisual = (kind, table, settings, scheme) => VISUALS[kind].draw(table, settings, COLORS[scheme])

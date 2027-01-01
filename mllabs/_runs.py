@@ -29,6 +29,13 @@ class Runs:
         found = ((name, self.path(name)) for name in self.names())
         return [(name, path) for name, path in found if self.STORE.stored_at(path)]
 
+    def present(self):
+        return [name for name, _ in self.stored()]
+
+    def missing(self):
+        present = self.present()
+        return [name for name in self.names() if name not in present]
+
     def path(self, name):
         return self.project.path / self.FOLDER / name
 
@@ -45,7 +52,7 @@ class Runs:
         pass
 
     def all(self):
-        names = self.names()
+        names = self.present()
         for name in set(self.held) - set(names):
             del self.held[name]
         for name in names:
@@ -67,7 +74,7 @@ class Runs:
             check_name(name, self.KIND)
         if managed or self.STORE.stored_at(self.path(name)):
             if exist == 'skip' and managed:
-                return self.all()[name]
+                return self.all().get(name) or self._load(name)
             self._require_replace(name, managed, exist)
         pipeline = self.project.load_pipeline(pipeline_version)
         path = self.path(name)

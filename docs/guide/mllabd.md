@@ -33,7 +33,7 @@ Then open `http://127.0.0.1:8765`. The folder defaults to `./prj`, and `--port` 
 - A click on a file of an issue, a probe or an artifact opens it in a window with a **Download** button. Code is colored, `.csv` is a table with its values as written, `.md` is formatted, and a notebook shows its text, code, tables and pictures. HTML and SVG files are shown as text, and nothing in a file is run: an interactive chart of a notebook shows its text instead. Text above 500 KB is cut, and a file that is not UTF-8 text can only be downloaded.
 - In the list of probes, a table, array or figure among the results opens in a window over the list.
 - A table or array of a probe has a **Table / Chart** switch. It opens as the chart that the probe [asked for](probes.md#how-a-result-is-shown), otherwise as a table. The chart and its columns can be changed on the page, which changes nothing in the record. Above 5,000 rows a chart is drawn from a random sample, and the page says so.
-- Tables show their first 100 rows. Opening a record reads its stored results with pickle, so open only projects you trust.
+- Tables show their first 30 rows and 30 columns. Choose more above the table, up to 1,000 rows and 300 columns. Opening a record reads its stored results with pickle, so open only projects you trust.
 
 It can run while a notebook works on the same project. Reload the page to see what changed; only the Jobs screen follows by itself. If both write issues at the same moment, one waits for the other.
 
@@ -139,7 +139,7 @@ Each of these is a job. mllabd runs one at a time, in order, in one process that
 
 - A command waits for its job and shows the log. The exit code is not zero if the job failed. Ctrl+C stops the waiting, not the job; `mllabs wait 3` waits again. `--detach` does not wait at all.
 - `--gpu` says which GPUs may be used. A model uses one only if its params ask for it: `device='cuda'` for XGBoost and LightGBM, `task_type='GPU'` for CatBoost. The log says so when nothing does.
-- `probe run` shows the first 20 rows of a table, and `show probe:gap/2` up to 100.
+- `probe run` shows the first 20 rows of a table, and `show probe:gap/2` up to 100. Both show at most 30 columns.
 - `stop` ends a job within about ten seconds. Finished folds are kept, and running the same Trials again continues from there.
 - The process keeps the code it has loaded. After changing mllabs or a module of your own, use `mllabs restart`.
 - Jobs are recorded in `jobs/` in the project folder. When mllabd stops, a running job stops with it and is marked `interrupted`. It is not started again by itself.
@@ -160,4 +160,4 @@ npm ci
 npm run build
 ```
 
-`npm run dev` serves the pages with live reload, and passes requests on to an mllabd running on port 8765.
+`npm run dev` serves the pages with live reload, and passes requests on to an mllabd running on port 8765. `npm test` checks the parts that need no browser: references, charts, the layout of the pipeline graph and how numbers are written.

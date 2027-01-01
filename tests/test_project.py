@@ -1970,7 +1970,7 @@ class TestStatus:
     def test_an_empty_project(self, project):
         assert project.status() == {
             'title': '', 'pipeline': {'latest': 0, 'unpublished': False},
-            'datasets': {'train': 1}, 'experimenters': {}, 'trainers': {}}
+            'datasets': {'train': 1}, 'experimenters': {}, 'trainers': {}, 'missing': []}
 
     def test_unpublished_edits_show_without_being_published(self, project, builder):
         assert project.status()['pipeline'] == {'latest': 0, 'unpublished': True}

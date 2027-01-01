@@ -3,12 +3,11 @@ import hashlib
 import json
 import os
 import secrets
-import shutil
 import signal
 import sys
 import time
 import unicodedata
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from importlib.util import find_spec
 from pathlib import Path
 from urllib import error, parse, request
@@ -22,6 +21,14 @@ LISTS = {
     'pipelines': '/api/pipeline', 'trainers': '/api/trainers', 'jobs': '/api/jobs', 'artifacts': '/api/artifacts',
     'code': '/api/code',
 }
+STATUSES = {
+    'trials': ('done', 'error', 'partial', 'not_started', 'mismatched'),
+    'issues': ('open', 'supported', 'rejected', 'inconclusive'),
+    'findings': ('tentative', 'confirmed', 'overturned'),
+    'probes': ('running', 'done', 'error'),
+    'jobs': ('queued', 'running', 'done', 'failed', 'stopped', 'interrupted'),
+}
+CHUNK = 1024 ** 2
 POLL = 0.5
 LOG_LINES = 100
 TABLE_LINES = 20
@@ -34,18 +41,45 @@ class ClientError(Exception):
 
 def _multipart(fields, files):
     boundary = secrets.token_hex(16)
-    parts = [(f'name="{name}"', str(v).encode()) for name, value in fields.items()
+    parts = [(f'name="{name}"', str(v).encode(), None) for name, value in fields.items()
              for v in (value if isinstance(value, list) else [value])]
     for path in map(Path, files):
+        name = path.name.replace('"', '%22').replace('\r', '%0D').replace('\n', '%0A')
         try:
-            content = path.read_bytes()
+            with open(path, 'rb') as f:
+                size = os.fstat(f.fileno()).st_size
         except OSError as e:
             raise ClientError(f'Cannot attach {path}: {e.strerror}') from None
-        name = path.name.replace('"', '%22').replace('\r', '%0D').replace('\n', '%0A')
-        parts.append((f'name="files"; filename="{name}"', content))
-    body = b''.join(b'--%b\r\nContent-Disposition: form-data; %b\r\n\r\n%b\r\n'
-                    % (boundary.encode(), head.encode(), content) for head, content in parts)
-    return body + f'--{boundary}--\r\n'.encode(), f'multipart/form-data; boundary={boundary}'
+        parts.append((f'name="files"; filename="{name}"', path, size))
+    heads = [f'--{boundary}\r\nContent-Disposition: form-data; {head}\r\n\r\n'.encode() for head, _, _ in parts]
+    end = f'--{boundary}--\r\n'.encode()
+
+    def body():
+        for head, (_, content, size) in zip(heads, parts):
+            yield head
+            if size is None:
+                yield content
+            else:
+                yield from _chunks(content, size)
+            yield b'\r\n'
+        yield end
+
+    length = len(end) + sum(len(head) + (len(content) if size is None else size) + 2
+                            for head, (_, content, size) in zip(heads, parts))
+    return body(), {'Content-Type': f'multipart/form-data; boundary={boundary}', 'Content-Length': str(length)}
+
+
+def _chunks(path, size):
+    try:
+        with open(path, 'rb') as f:
+            while size:
+                chunk = f.read(min(CHUNK, size))
+                if not chunk:
+                    raise ClientError(f'{path} became shorter while it was sent')
+                size -= len(chunk)
+                yield chunk
+    except OSError as e:
+        raise ClientError(f'Cannot attach {path}: {e.strerror}') from None
 
 
 class Server:
@@ -72,18 +106,22 @@ class Server:
         return self._ask(request.Request(f'{self.url}{path}' + (f'?{query}' if query else '')))
 
     def post(self, path, fields, files):
-        body, kind = _multipart(fields, files)
-        return self._ask(request.Request(f'{self.url}{path}', data=body, method='POST',
-                                         headers={'Content-Type': kind}))
+        body, headers = _multipart(fields, files)
+        return self._ask(request.Request(f'{self.url}{path}', data=body, method='POST', headers=headers))
 
     def save(self, path, to):
         part = to.with_name(to.name + '.part')
         try:
-            with self._open(request.Request(f'{self.url}{path}')) as answer, open(part, 'wb') as f:
-                shutil.copyfileobj(answer, f)
+            with open(part, 'wb') as f, self._open(request.Request(f'{self.url}{path}')) as answer:
+                while chunk := answer.read(CHUNK):
+                    try:
+                        f.write(chunk)
+                    except OSError as e:
+                        raise ClientError(f'Cannot write to {to}: {e.strerror}') from None
             part.replace(to)
         finally:
-            part.unlink(missing_ok=True)
+            with suppress(OSError):
+                part.unlink()
 
     def order(self, path, body=None):
         return self._ask(request.Request(
@@ -204,6 +242,8 @@ def _print_status(found):
         print(f'\ntrainer {name}: {_binding(run)}')
         print(f"  nodes: {_counts(run, 'nodes_')}")
         print(f"  predictors: {_counts(run, 'predictors_')}")
+    if found['missing']:
+        print(f"\nleft out, the folder is gone: {', '.join(found['missing'])}")
 
 
 def _print_env(found):
@@ -319,14 +359,18 @@ def _ls(server, args):
         if args.kind != 'findings':
             raise ClientError('--tag is for findings')
         params['tag'] = args.tag
+    if args.status is not None:
+        if args.kind not in STATUSES:
+            raise ClientError('--status is for trials, issues, findings, probes and jobs')
+        if args.status not in STATUSES[args.kind]:
+            raise ClientError(f"No status {args.status!r} of {args.kind}. "
+                              f"There is: {', '.join(STATUSES[args.kind])}")
     found = server.get(LISTS[args.kind], **params)
     if args.status is not None:
         if args.kind == 'trials':
             found['trials'] = [t for t in found['trials'] if t['state'] == args.status]
-        elif args.kind in ('issues', 'findings', 'probes', 'jobs'):
-            found = [r for r in found if r['status'] == args.status]
         else:
-            raise ClientError('--status is for trials, issues, findings, probes and jobs')
+            found = [r for r in found if r['status'] == args.status]
     return found
 
 
@@ -517,7 +561,9 @@ def _print_values(ref, values):
     for value in values:
         if 'table' in value:
             lines = value['table'].split('\n')
-            print(f"{value['key']} ({value['rows']} rows):")
+            cut = value['columns'] > value['shown_columns']
+            print(f"{value['key']} ({value['rows']} rows"
+                  + (f", the first {value['shown_columns']} of {value['columns']} columns" if cut else '') + '):')
             print('\n'.join('  ' + line for line in lines[:TABLE_LINES + 1]))
             if len(lines) > TABLE_LINES + 1:
                 print(f'  ... more with: mllabs show {ref}')
@@ -897,6 +943,8 @@ def _run(args):
             if not args.json:
                 show(found)
             found = _follow(server, found['number'], args.json)
+            if args.json:
+                found = _job_log(server, found['number'])
             show = lambda found: _print_end(server, found)
             args.failed = found['status'] != 'done'
     elif args.command == 'stop':

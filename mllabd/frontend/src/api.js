@@ -10,7 +10,9 @@ export async function request(url, options) {
   const data = await response.json().catch(() => null)
   if (!response.ok) {
     const detail = data?.detail
-    throw new Error(typeof detail === 'string' ? detail : `Request failed (${response.status})`)
+    const error = new Error(typeof detail === 'string' ? detail : `Request failed (${response.status})`)
+    error.status = response.status
+    throw error
   }
   return data
 }
@@ -26,6 +28,7 @@ export function useApi(url) {
   const [state, setState] = useState({ url: null, data: null, error: null })
   const [turn, setTurn] = useState(0)
   useEffect(() => {
+    if (url == null) return undefined
     let current = true
     request(url).then(
       (data) => current && setState({ url, data, error: null }),

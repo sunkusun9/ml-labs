@@ -101,9 +101,10 @@ pd.DataFrame(st['experimenters']).T    # one row per Experimenter
 pd.DataFrame(st['trainers']).T
 st['pipeline']                         # {'latest': 2, 'unpublished': True}
 st['datasets']                         # {'train': 3, 'test': 1}
+st['missing']                          # ['@exp:old'], if its folder was deleted by hand
 ```
 
-A read, returned as plain dicts. Each Experimenter and Trainer reports its dataset and pipeline version next to the latest, and how many nodes are built, failed or pending. `unpublished` means the working copy has edits that no version holds yet; asking does not publish them.
+A read, returned as plain dicts. Each Experimenter and Trainer reports its dataset and pipeline version next to the latest, and how many nodes are built, failed or pending. `unpublished` means the working copy has edits that no version holds yet; asking does not publish them. What is in `missing` is left out everywhere else; `remove_experimenter()` or `remove_trainer()` takes it out of the project.
 
 An Experimenter counts every registered Trial in exactly one of:
 

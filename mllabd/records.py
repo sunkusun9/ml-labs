@@ -271,7 +271,8 @@ def _runs(project, name):
     managed = project.list_experimenters()
     result = []
     for experimenter, folds in runs.items():
-        metrics = _metrics(project._experimenter_records(experimenter)) if experimenter in managed else {}
+        e = project._experimenter_records(experimenter) if experimenter in managed else None
+        metrics = {} if e is None else _metrics(e)
         shown = []
         for metric, collector in metrics.items():
             values = collector.get_metric(name)
@@ -283,6 +284,7 @@ def _runs(project, name):
                 fold['scores'][metric] = _number(values.get(key))
         result.append({
             'experimenter': experimenter, 'metrics': shown, 'folds': folds,
+            'total': None if e is None else len(e._folds),
             'reproducible': project.trials.reproducible(experimenter).get(name),
         })
     return result

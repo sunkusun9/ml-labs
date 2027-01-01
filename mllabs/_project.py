@@ -31,7 +31,7 @@ from ._files import write_text
 from ._issues import Issues
 from ._lock import LOCK_WAIT, OperationLock
 from ._probes import Probes
-from ._refs import ProjectRefs
+from ._refs import ProjectRefs, format_ref
 from ._records import (BUILT, DONE, FAILED, MISMATCHED, NOT_BUILT, NOT_STARTED, PARTIAL, TRIAL_STATES,
                        node_states)
 from ._runs import Experimenters, Trainers
@@ -401,12 +401,12 @@ class Project:
         self._trainers.remove(name)
 
     def list_experimenters(self):
-        """Names of every Experimenter this project manages."""
-        return self._experimenters.names()
+        """Names of every Experimenter this project manages and whose folder is there."""
+        return self._experimenters.present()
 
     def list_trainers(self):
-        """Names of every Trainer this project manages."""
-        return self._trainers.names()
+        """Names of every Trainer this project manages and whose folder is there."""
+        return self._trainers.present()
 
     def set_vars(self, name, columns):
         if isinstance(columns, str):
@@ -779,6 +779,9 @@ class Project:
             'datasets': latest,
             'experimenters': experimenters,
             'trainers': trainers,
+            'missing': [format_ref(kind, name)
+                        for kind, runs in (('exp', self._experimenters), ('trainer', self._trainers))
+                        for name in runs.missing()],
         }
 
     @staticmethod

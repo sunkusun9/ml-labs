@@ -5,7 +5,7 @@ import {
 import { useDebouncedValue } from '@mantine/hooks'
 import { useApi } from './api.js'
 import { Fields, Lines, Loaded, Markdown, PageTitle, Problem, shortName, Status } from './common.jsx'
-import { Pairs, probeApi, RowCount, ValueBody } from './Probes.jsx'
+import { Pairs, probeApi, ValueBody } from './Probes.jsx'
 import { pathTo, readRef, refHref } from './refs.js'
 import { Source } from './Source.jsx'
 import { RunLine } from './Trials.jsx'
@@ -44,7 +44,6 @@ function ProbeCard({ text, name, number }) {
                 {large.map((v, i) => (
                   <Tabs.Panel key={v.key} value={`value:${i}`} pt="sm">
                     <ValueBody base={base} value={v} />
-                    <RowCount of={v} />
                   </Tabs.Panel>
                 ))}
                 <Tabs.Panel value="plain" pt="sm">

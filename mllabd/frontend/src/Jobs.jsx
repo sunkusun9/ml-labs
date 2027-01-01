@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Anchor, Code, Group, Loader, Progress, Stack, Table, Text, Title } from '@mantine/core'
 import { request, useApi } from './api.js'
 import { Fields, Lines, Loaded, PageTitle, Problem, Status, When } from './common.jsx'
+import { readableLog, took } from './format.js'
 import { refHref } from './refs.js'
 import { Source } from './Source.jsx'
 
@@ -10,21 +11,8 @@ const JOB_EVERY = 1000
 const LOG_LIMIT = 500_000
 const waiting = (job) => job.status === 'queued' || job.status === 'running'
 
-const readable = (log) => log
-  .replace(/\u001b\[[0-9;?]*[A-Za-z]/g, '')
-  .replace(/[^\n]*\r(?!\n)/g, '')
-
 function Took({ job }) {
-  if (!job.started_at) return null
-  const end = job.finished_at ? new Date(job.finished_at) : new Date()
-  const s = Math.max(0, Math.round((end - new Date(job.started_at)) / 1000))
-  const parts = [[Math.floor(s / 3600), 'h'], [Math.floor(s / 60) % 60, 'm'], [s % 60, 's']]
-  const first = parts.findIndex(([n]) => n > 0)
-  return (
-    <Text size="sm" c="dimmed" className="number nowrap">
-      {parts.slice(first < 0 ? 2 : first).map(([n, unit]) => `${n}${unit}`).join(' ')}
-    </Text>
-  )
+  return job.started_at && <Text size="sm" c="dimmed" className="number nowrap">{took(job)}</Text>
 }
 
 export function JobList() {
@@ -92,6 +80,7 @@ function useJob(number) {
       } catch (e) {
         if (!current) return
         setState((s) => ({ ...s, error: e.message }))
+        if (e.status >= 400 && e.status < 500) return
       }
       timer = setTimeout(ask, wait)
     }
@@ -129,7 +118,7 @@ function Log({ text, cut }) {
       {text ? (
         <Code block ref={box} className="log" tabIndex={0} onScroll={({ currentTarget: b }) => {
           atEnd.current = b.scrollHeight - b.scrollTop - b.clientHeight < 24
-        }}>{readable(text)}</Code>
+        }}>{readableLog(text)}</Code>
       ) : <Text c="dimmed">Nothing yet</Text>}
     </Stack>
   )

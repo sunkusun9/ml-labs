@@ -126,9 +126,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   not found. `check()` reports one written by hand (#204)
 - An artifact stores NaN and infinity in plain data as `null`. What was written was
   not valid JSON (#204)
+- mllabd shows the first 30 rows and 30 columns of a table, and more when you choose
+  it above the table. A table with 3,000 columns took seconds and held up the server
+  (#204)
+- An Experimenter or Trainer whose folder was deleted by hand is left out and named
+  in `project.status()['missing']`. `status()` and most screens of mllabd failed
+  (#204)
+- `mllabs ls --status` refuses a status that does not exist and names those that do.
+  It listed nothing (#204)
+- A job refuses NaN and infinity as an argument. The list of jobs could not be shown
+  after one (#204)
 
 ### Fixed
 
+- An error in one screen of mllabd no longer empties the whole page (#204)
+- mllabd shows a Trial that stopped after 2 of 4 folds as `2/4 folds` and without a
+  mean. It was `2/2 folds` with the mean of the two (#204)
+- `mllabs publish` and attached files are sent and stored in pieces. Whole files were
+  held in memory (#204)
+- `mllabs get` says so when it cannot write a file, instead of that no server is
+  running (#204)
+- `--json` of `mllabs wait`, `build`, `exp` and `probe run` has the log of the job
+  (#204)
+- mllabd explains a port that is in use, shows the rest of an artifact when one of
+  its files was deleted, and stops asking for a job that does not exist (#204)
 - `@trial:{b16}s` keeps its braces. It became `@trial:b16s`, which names another
   Trial or none (#204)
 - Values of a probe never share a file. With the names `value2` and `a b` one
