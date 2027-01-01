@@ -1064,11 +1064,12 @@ Trial은 기록이다 — 버전이 바뀌어도 지우거나 다시 돌리지 �
 - **`chained`는 "이 job들이 flow를 통해 서로 먹이는가"** — Pipeline 노드에서만 True. 하는 일은 하나: edges가 참조하는 게 다 빌드될 때까지 대기(`_Readiness`). 끝내 못 돌린 job은 `'Blocked'` 에러로 기록한다. leaf(Trial/Predictor)는 안 함
   - 대기 게이트를 leaf에 걸면 안 되는 이유: 참조 노드가 끝내 안 빌드되면 그 job이 에러 하나 없이 조용히 사라진다 — `_job_inputs`가 `KeyError`를 내고 prep error로 기록되는 게 올바른 동작
   - **끝난 job을 flow에 건네주지 않는다** — 디스크의 아티팩트가 다음 job이 읽을 것이고, flow가 필요할 때 알아서 읽는다. 그래서 `chained`가 걸린 곳에선 `store.stores_artifacts`가 참이어야 하는데, chained는 곧 Pipeline 노드이고 그건 `NodeStore`로 가므로 성립
-- **완료 표시는 `done` 집합**(`(outer_idx, inner_idx, name)`) — 단일/멀티 양쪽 다. `flow.node_objs` 등록 여부로는 안 되는데, flow는 leaf를 아예 안 담고 lazy 로드 때문에 담긴 이유도 여러 가지가 되기 때문
-- **`collectors`는 별개**로 Collector 얘기만 한다: `None`이면 `ext_data` 준비와 매칭을 통째로 스킵(노드엔 Collector가 안 붙음), 리스트면 실행(`[]`는 매치될 게 없는 리스트일 뿐)
+- **완료 표시는 `_Execution.done` 집합**(`(outer_idx, inner_idx, name)`) — 단일/멀티 양쪽 다. `flow.node_objs` 등록 여부로는 안 되는데, flow는 leaf를 아예 안 담고 lazy 로드 때문에 담긴 이유도 여러 가지가 되기 때문
+- **`collectors`는 별개**로 Collector 얘기만 한다 — 매칭된 job에서만 돈다. Trial에만 있다
+- **job의 결과를 처리하는 곳은 `_Execution` 하나다**(단일/멀티 공용) — `succeed`/`fail`/`ready`/`unfinished`/`fail_blocked`. `fail`은 에러 기록, tracker, 매칭된 Collector의 `abort_node`를 같이 한다. 에러 info의 모양은 `_failure`가, 학습과 아티팩트 저장은 `_fit`이 맡는다
 - **반환값은 job 종류와 무관하게 항상 `{(outer_idx, inner_idx, name): error_info}`** — 실패한 job이 ready-루프에서 영원히 재시도되지 않으려면 키가 fold까지 포함한 job 신원이어야 하고, 반환도 그 신원 그대로여야 한다(축약하면 같은 outer fold의 다른 inner fold 실패가 사라지고, 호출부의 `len(jobs) - len(errors)` 집계도 틀어짐). 호출부는 이름만 필요할 때 `{n for _, _, n in errors}`로 뽑는다
 
-**test split은 필요할 때만 만든다** — `_job_data`(노드/Predictor)는 test를 항상 `{}`로 둔다(Collector가 안 붙어서 읽을 곳이 없음). `_job_inputs`(Trial)는 매칭된 Collector 중 `need_output_test`가 있을 때만 `get_test`를 부른다. 안 쓰는 test를 계산하고 멀티워커에선 pickle해 보내던 것을 막는다 — 그래서 커스텀 Collector가 `context['input'][2]`를 읽으려면 `need_output_test`를 켜야 한다
+**test split은 필요할 때만 만든다** — `_job_inputs`는 매칭된 Collector 중 `need_output_test`가 있을 때만 `get_test`를 부르고, 아니면 test를 `{}`로 둔다(읽을 곳이 없음). 안 쓰는 test를 계산하고 멀티워커에선 pickle해 보내던 것을 막는다 — 그래서 커스텀 Collector가 `context['input'][2]`를 읽으려면 `need_output_test`를 켜야 한다
 
 **호출부별 조합**: `build()` = `node_store` + `chained=True` / `exp()` = `trial_store`(저장 없음) + collectors / `train()` 노드 = `node_store` + `chained=True` / `train()` Predictor = `predictor_store` + `collectors=[]`
 
@@ -1094,6 +1095,7 @@ Trial은 기록이다 — 버전이 바뀌어도 지우거나 다시 돌리지 �
 
 ### _tracker.py
 - `ExecuteTracker` 기반. `LoggerExecuteTracker` — 워커 이벤트→logger, `typ`에 따라 `logger.info`/`warning` 라우팅
+- `RecordingTracker` — 이력을 적고 나머지는 감싼 tracker에 넘기는 공통 부모. 상속하는 쪽은 어디에 적을지(`_record`)만 정한다
 - `NodeInfoTracker` — 노드/Predictor 실행 이력을 그 Experimenter/Trainer의 `NodeStore.node_hist`에 기록
 - **`TrialHistTracker(tracker, store, experimenter, pipeline_version, collect_hist=None)`** — 로깅 tracker를 감싸 `done`/`error` 시점에 `TrialStore`에 이력 기록. 이벤트 시점이라 멀티워커도 그대로 커버되고, 사후에 디스크를 다시 읽지 않아도 된다
   - `collect_hist`(실행 중인 Experimenter의 `collectors.hist`)를 주면 `collect(node_name, outer_idx, inner_idx, outcomes)` 이벤트에서 `CollectHist`에도 기록. 별도 wrapper 클래스를 두지 않은 이유: 스탬프가 이 클래스가 이미 들고 있는 `pipeline_version` 그대로고, 부모 프로세스 이벤트 스트림을 타야 하는 이유도 같다. `experimenter`는 안 넘어간다 — 그 hist가 이미 그 Experimenter의 것

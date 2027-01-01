@@ -711,8 +711,7 @@ class Trainer(TrainerQueries, Runner):
                 # reaches. No Collectors either, a Trainer isn't an
                 # Experimenter.
                 errors = self._run_jobs(predictor_jobs, self.predictor_store, predictor_tracker,
-                                        n_jobs, log_name='predictor', gpu_id_list=gpu_id_list,
-                                        collectors=[])
+                                        n_jobs, log_name='predictor', gpu_id_list=gpu_id_list)
                 error_nodes.update(n for _, _, n in errors)
         finally:
             base_tracker.close()

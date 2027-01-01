@@ -679,15 +679,15 @@ class TestUnsendableInput:
         import mllabs._executor as ex
         from mllabs._executor import _execute_multi
         _setup_full(pipeline, exp)
-        real = ex._job_data
+        real = ex._job_inputs
 
-        def poisoned(job):
-            train, valid, test = real(job)
+        def poisoned(job, matched):
+            train, *rest = real(job, matched)
             if (job.outer_idx, job.inner_idx) == (0, 0):
                 train = {**train, 'X': _Unpicklable()}
-            return train, valid, test
+            return train, *rest
 
-        monkeypatch.setattr(ex, '_job_data', poisoned)
+        monkeypatch.setattr(ex, '_job_inputs', poisoned)
         p = exp.pipeline
         jobs = exp._make_node_jobs(p.topo_order())
         errors = _execute_multi(jobs, 2, exp.node_store, chained=True)
