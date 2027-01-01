@@ -1,6 +1,6 @@
 import { Anchor, Code, Group, Paper, Stack, Table, Text, Title } from '@mantine/core'
 import { useApi } from './api.js'
-import { Fields, Lines, Loaded, MentionsOf, PageTitle, shortName, Status } from './common.jsx'
+import { CodeLinks, Fields, Lines, Loaded, MentionsOf, PageTitle, shortName, Status } from './common.jsx'
 import { pathTo, refOf } from './refs.js'
 
 const trialsOf = (name) => `#/trials?exp=${encodeURIComponent(name)}`
@@ -94,7 +94,7 @@ function Collected({ c }) {
     <Paper withBorder p="md">
       <Title order={3} size="h5" mb="xs">{c.name}</Title>
       <Fields of={{
-        Collector: <span className="number">{shortName(c.collector)}</span>,
+        Collector: <span className="number">{c.collector.startsWith('project.') ? <CodeLinks text={c.collector} /> : shortName(c.collector)}</span>,
         Matches: Object.keys(c.matches).length ? <Lines of={c.matches} /> : 'every Trial',
         Parameters: Object.keys(c.params).length > 0 && <Lines of={c.params} />,
         'Data version': c.data_version != null && `v${c.data_version}`,

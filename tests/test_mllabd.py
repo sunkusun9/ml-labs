@@ -399,6 +399,43 @@ class TestRecords:
         assert client.get('/api/datasets').json() == client.get('/api/trainers').json() == []
 
 
+class TestCode:
+    def test_versions_and_users(self, client, project):
+        assert client.get('/api/code').json() == []
+        project.code.set('base', 'class Base:\n    pass\n')
+        project.code.set('tree', 'from project.base import Base\n\nclass Tree(Base):\n    pass\n')
+        project.pipeline.set_grp('g')
+        project.pipeline.set_node('n', 'g', processor='project.tree.Tree', method='transform',
+                                  edges={'X': '{f1}'})
+        project.pipeline.build()
+        project.set_trial(Trial('mine', 'project.tree.Tree', {'X': '{f1}', 'y': '{t}'}))
+        project.code.set('tree', 'class Tree:\n    """<b>"""\n')
+        project.probes.run('p', 'def p(prj):\n    from project.tree import Tree\n    return {"a": 1}\n')
+
+        base, tree = client.get('/api/code').json()
+        assert (base['name'], base['version'], base['uses'], base['outdated']) == ('base', 1, 1, 0)
+        assert (tree['version'], tree['uses'], tree['outdated']) == (2, 4, 3)
+
+        new = client.get('/api/code/tree').json()
+        assert new['version'] == 2 and '<b>' in new['code'] and new['imports'] == []
+        assert new['versions'] == [{'version': 2, 'uses': 1}, {'version': 1, 'uses': 3}]
+        assert new['used_by'] == [{'kind': 'probe', 'name': 'p/1'}]
+        old = client.get('/api/code/tree?version=1').json()
+        assert 'project.base.v1' in old['code'] and old['imports'] == [{'name': 'base', 'version': 1}]
+        assert {(u['kind'], u['name']) for u in old['used_by']} == {
+            ('node', 'n'), ('pipeline', '1'), ('trial', 'mine')}
+        assert client.get('/api/code/base').json()['used_by'] == [{'kind': 'code', 'name': 'tree/1'}]
+
+    def test_what_is_not_there(self, client, project):
+        project.code.set('tree', 'x = 1\n')
+        assert client.get('/api/code/no').status_code == 404
+        assert client.get('/api/code/tree?version=9').status_code == 404
+
+    def test_code_is_not_run(self, client, project):
+        project.code.set('bad', 'raise RuntimeError("ran")\n')
+        assert client.get('/api/code/bad').status_code == client.get('/api/code').status_code == 200
+
+
 class TestOtherVersions:
     @pytest.mark.parametrize('column', ['grp', 'desc'])
     def test_records_of_another_version_say_so(self, client, project, column):

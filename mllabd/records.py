@@ -3,6 +3,7 @@ import math
 import sqlite3
 from pathlib import Path
 
+from mllabs._code import project_imports
 from mllabs._common import error_payload
 from mllabs._edge_dsl import referenced_nodes
 from mllabs._experimenter_store import ExperimenterStore
@@ -394,6 +395,29 @@ def dataset(project, name, version=None):
     return {'name': name, 'version': version, 'versions': versions[::-1],
             'columns': project.datasets.columns(name, version),
             'used_by': _used_by(project).get(name, [])}
+
+
+def code_list(project):
+    used = {}
+    for use in project.code_uses():
+        used.setdefault(use['code'], []).append(use['latest'])
+    return [{**c, 'uses': len(used.get(c['name'], [])), 'outdated': used.get(c['name'], []).count(False)}
+            for c in project.code.list()]
+
+
+def code(project, name, version=None):
+    version = project.code.latest(name) if version is None else version
+    text = project.code.get(name, version)
+    uses = project.code_uses(name)
+    return {
+        'name': name, 'version': version, 'code': text,
+        'versions': [{'version': v, 'uses': sum(u['version'] == v for u in uses)}
+                     for v in project.code.versions(name)[::-1]],
+        'imports': [{'name': n, 'version': v} for n, v in sorted(project_imports(text))],
+        'used_by': [{'kind': u['kind'],
+                     'name': '/'.join(map(str, u['name'])) if isinstance(u['name'], tuple) else str(u['name'])}
+                    for u in uses if u['version'] == version],
+    }
 
 
 def trainers(project):
