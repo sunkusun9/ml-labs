@@ -5,8 +5,11 @@ stores/passes processor as a string only — see mllabs/_pipeline.py), so they
 need a real importable module path. Centralized here instead of duplicated
 per test file.
 """
+import time
+
 import numpy as np
 from sklearn.preprocessing import StandardScaler
+from sklearn.tree import DecisionTreeClassifier
 from mllabs.collector._base import Collector
 
 
@@ -245,6 +248,15 @@ class CountingPassThrough:
     def transform(self, X):
         type(self).calls += 1
         return X
+
+
+class SlowTree(DecisionTreeClassifier):
+    """Takes a minute to fit, except on 26 rows — one fold of 40 rows in three."""
+
+    def fit(self, X, y, sample_weight=None):
+        if len(X) != 26:
+            time.sleep(60)
+        return super().fit(X, y, sample_weight)
 
 
 class HookScaler(StandardScaler):

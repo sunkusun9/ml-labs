@@ -284,7 +284,7 @@ report['trainers']           # {} — not touched by default
 
 Building an unchanged definition returns the version it already has, so calling it out of habit costs nothing and moves nothing.
 
-**Trainers stay out unless asked for.** The two sides do not pay the same price: an Experimenter loses node artifacts the next `build()` makes again, while adopting on a Trainer *retires* every Predictor whose inputs changed, and that is terminal. Work moves the other way round anyway — experiment, read the results, then promote into a Trainer.
+**Trainers stay out unless asked for.** The two sides do not pay the same price: an Experimenter loses node files the next `build()` makes again, while adopting on a Trainer *retires* every Predictor whose inputs changed, and that is terminal. Work moves the other way round anyway — experiment, read the results, then promote into a Trainer.
 
 ```python
 project.publish_pipeline(dry_run=True, trainers=True)   # price it first

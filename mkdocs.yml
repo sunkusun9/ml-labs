@@ -35,7 +35,11 @@ nav:
     - guide/collectors.md
     - guide/analysis.md
     - guide/probes.md
-    - guide/mlboard.md
+    - guide/findings.md
+    - guide/content.md
+    - guide/artifacts.md
+    - guide/mllabd.md
+    - guide/agent.md
     - guide/trainer-predictors.md
     - guide/adapters.md
     - guide/processors.md

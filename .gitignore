@@ -69,9 +69,19 @@ exp/
 # mkdocs build output
 site/
 
-# mlboard
+# mllabd
 node_modules/
-mlboard/static/
+mllabd/static/
+
+# installed by: mllabs agent install
+.claude/mllabs-agent.json
+.claude/agents/ml-agent.md
+.claude/skills/publish-notebooks/
+.claude/skills/write-content/
+.claude/skills/write-findings/
 
 # mllabs projects
 prj/
+
+# kept on this computer only
+/examples/

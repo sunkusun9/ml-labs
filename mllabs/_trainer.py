@@ -7,13 +7,14 @@ from ._store import NodeStore
 from ._predictor_store import PredictorStore, INIT, TRAINED, RETIRED, ERROR
 from ._trainer_store import TrainerStore
 from ._trial import Trial
-from ._edge_dsl import parse, eval_expr, referenced_nodes
+from ._records import TrainerQueries
+from ._edge_dsl import parse, eval_expr
 from ._logger import resolve_logger
 from ._os_log import OsLogMixin
 from ._lock import OperationLock, OperationMixin, operation
 from ._pipeline import Pipeline, data_edges_stale, split_inputs_changed
 from ._serialize import _obj_to_ref, serialize_value
-from ._common import (resolve_common_status, require_built_pipeline,
+from ._common import (note_unused_gpu, resolve_common_status, require_built_pipeline,
                       require_published_pipeline)
 
 
@@ -45,7 +46,7 @@ class TrainFold:
         return None
 
 
-class Trainer(OperationMixin, OsLogMixin):
+class Trainer(TrainerQueries, OperationMixin, OsLogMixin):
     """Runs cross-validation training on a subset of Pipeline nodes.
 
     No ``Project`` dependency, and nothing to inject but a ``datastore`` and a
@@ -179,15 +180,6 @@ class Trainer(OperationMixin, OsLogMixin):
         trainer.train_folds = trainer._make_train_folds(splits.get('split_indices'))
         return trainer
 
-    @property
-    def pipeline_version(self):
-        """The adopted Pipeline's version — always a frozen one, or ``None`` if unset.
-
-        Read off :attr:`pipeline` rather than kept beside it, so there is no
-        second copy to fall out of step with it.
-        """
-        return self.pipeline.version
-
     # ------------------------------------------------------------------
     # split / fold setup
     # ------------------------------------------------------------------
@@ -286,33 +278,6 @@ class Trainer(OperationMixin, OsLogMixin):
         self._restamp_predictors(exclude=retiring)
         return pipeline
 
-    def stale_nodes(self, pipeline):
-        """Pipeline nodes adopting *pipeline* would reset, sorted.
-
-        The node half of what a version switch costs;
-        :meth:`retiring_predictors` is the other. They are different kinds of
-        loss and are worth asking for separately — a node comes back on the
-        next :meth:`train`, a retired Predictor does not come back at all.
-
-        Same traversal :meth:`set_pipeline` acts on, so this is a preview
-        rather than a second opinion about it. The counterpart to
-        ``Experimenter.stale_nodes``, which a Trainer had no equivalent of.
-
-        Args:
-            pipeline (Pipeline): The version being considered.
-
-        Returns:
-            list[str]: Node names, sorted.
-        """
-        require_built_pipeline(pipeline)
-        if self.pipeline.is_empty:
-            return []
-        stale = pipeline.diff_from(self.pipeline)
-        if not stale:
-            return []
-        affected, predictor_names = self._reach_of(sorted(stale))
-        return sorted(affected - predictor_names)
-
     def retiring_predictors(self, pipeline):
         """Which Predictors adopting *pipeline* would retire, before adopting.
 
@@ -379,37 +344,6 @@ class Trainer(OperationMixin, OsLogMixin):
                 predictor.pipeline_version = self.pipeline_version
                 self.predictor_defs.register(predictor)
 
-    @property
-    def predictors(self):
-        """Every Predictor this Trainer has been asked to train.
-
-        Read from ``predictor_defs`` rather than held as state: :meth:`train`
-        registers what it is given, so this is what has actually been trained
-        (or attempted) here, and it survives a reload for free.
-        """
-        return self.predictor_defs.list_predictors()
-
-    @property
-    def selected_nodes(self):
-        """Pipeline nodes the registered Predictors read, topologically ordered."""
-        return self._nodes_for(self.predictors)
-
-    def predictor_names(self):
-        return [p.name for p in self.predictors]
-
-    def predictor_specs(self):
-        """``{name: ProcessorSpec}`` for the registered Predictors."""
-        return {p.name: p.get_spec() for p in self.predictors}
-
-    def predictor_status(self, name):
-        """Where *name* stands: ``init`` / ``trained`` / ``retired`` /
-        ``error``, or ``None`` if it is not registered here."""
-        return self.predictor_defs.get_status(name)
-
-    def predictor_statuses(self):
-        """``{name: status}`` for every registered Predictor."""
-        return self.predictor_defs.list_status()
-
     def _observed_status(self, name):
         """The status implied by what is on disk right now.
 
@@ -441,31 +375,6 @@ class Trainer(OperationMixin, OsLogMixin):
     def _has_built(self, name):
         return any(self.predictor_store.status(name, i, 0) == 'built'
                    for i in range(len(self.train_folds)))
-
-    def _nodes_for(self, predictors):
-        """Pipeline nodes *predictors* need, topologically ordered.
-
-        With no Predictors at all, every node is selected — training the whole
-        preprocessing graph is still meaningful on its own.
-        """
-        if not predictors:
-            return list(self.pipeline.topo_order())
-        needed = set()
-        for predictor in predictors:
-            for dsl_string in predictor.edges.values():
-                for name in referenced_nodes(dsl_string):
-                    if name is not None and name not in needed:
-                        needed.add(name)
-                        self._collect_upstream(self.pipeline, name, needed)
-        return [n for n in self.pipeline.topo_order() if n in needed]
-
-    def _collect_upstream(self, pipeline, node_name, selected):
-        spec = pipeline.get_node_spec(node_name)
-        for dsl_string in spec.edges.values():
-            for source_node in referenced_nodes(dsl_string):
-                if source_node is not None and source_node not in selected:
-                    selected.add(source_node)
-                    self._collect_upstream(pipeline, source_node, selected)
 
     # ------------------------------------------------------------------
     # status
@@ -499,46 +408,6 @@ class Trainer(OperationMixin, OsLogMixin):
             if r['status'] == 'error':
                 return (r['info'] or {}).get('error')
         return None
-
-    def _reach_of(self, nodes):
-        """Everything dropping *nodes* would take with it.
-
-        Returns ``(affected, predictor_names)``: the node and Predictor names
-        the drop reaches, and the set of names among them that are Predictors
-        rather than Pipeline nodes.
-
-        Split out from the dropping so that asking and doing run the same
-        traversal — :meth:`retiring_predictors` previews with it and
-        :meth:`set_pipeline` acts on it, which is what keeps a preview from
-        being a second opinion about the real thing.
-        """
-        pipeline = self.pipeline
-        predictor_names = set(self.predictor_names())
-        selected_set = set(self.selected_nodes) | predictor_names
-        affected = set(n for n in nodes if n in selected_set)
-
-        # Only Pipeline nodes have downstream nodes to cascade into; a
-        # Predictor is a leaf and is not part of the pipeline graph at all.
-        queue = [n for n in affected if n in pipeline.nodes]
-        while queue:
-            n = queue.pop(0)
-            for downstream in pipeline.nodes[n].output_edges:
-                if downstream in selected_set and downstream not in affected:
-                    affected.add(downstream)
-                    if downstream in pipeline.nodes:
-                        queue.append(downstream)
-
-        # A Predictor reading a dropped node cannot keep its own artifact:
-        # the inputs that produced it are gone.
-        node_reset = affected & set(self.selected_nodes)
-        if node_reset:
-            for predictor in self.predictors:
-                if predictor.name in affected:
-                    continue
-                if predictor.node_names() & node_reset:
-                    affected.add(predictor.name)
-
-        return affected, predictor_names
 
     def _drop_artifacts(self, affected, predictor_names):
         """Delete the artifacts of *affected*, and forget them in every flow.
@@ -882,6 +751,7 @@ class Trainer(OperationMixin, OsLogMixin):
             logger.info("No nodes to train")
             return
 
+        note_unused_gpu(node_jobs + predictor_jobs, gpu_id_list, logger)
         total = len(node_jobs) + len(predictor_jobs)
         n_jobs = min(n_jobs, total)
         base_tracker = LoggerExecuteTracker(total, n_jobs, logger)

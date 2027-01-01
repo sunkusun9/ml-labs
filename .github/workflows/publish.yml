@@ -30,10 +30,10 @@ jobs:
         with:
           node-version: "24"
       - run: npm ci && npm run build
-        working-directory: mlboard/frontend
+        working-directory: mllabd/frontend
       - run: pip install build
       - run: python -m build
-      - run: python -m zipfile -l dist/*.whl | grep mlboard/static/index.html
+      - run: python -m zipfile -l dist/*.whl | grep mllabd/static/index.html
       - uses: actions/upload-artifact@v4
         with:
           name: dist

@@ -7,7 +7,7 @@ class ProjectAnalysis:
         self._project = project
 
     def metric(self, experimenter, collector):
-        return MetricAnalyzer(self._project._current_experimenter(experimenter), collector)
+        return MetricAnalyzer(self._project._experimenter_records(experimenter), collector)
 
     def stacking(self, experimenter, collector):
         return StackingAnalyzer(self._project._current_experimenter(experimenter), collector)

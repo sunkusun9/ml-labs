@@ -29,7 +29,7 @@ Everything else belongs to an individual run. A `Project` is a convenience over 
 
 ## A run owns its own state
 
-An `Experimenter` or `Trainer` keeps, inside its own directory, its splitter, the Pipeline it adopted, its node artifacts and its history. The data is the one exception: the directory records only which dataset and which version it is bound to, and the data itself is read from an injected `DataStore`. So a run reopens from its path and a `DataStore`:
+An `Experimenter` or `Trainer` keeps, inside its own directory, its splitter and the fold indices it gave, the Pipeline it adopted, its node files and its history. The data is the one exception: the directory records only which dataset and which version it is bound to, and the data itself is read from an injected `DataStore`. So a run reopens from its path and a `DataStore`:
 
 ```python
 from mllabs import Experimenter, Trainer
@@ -59,7 +59,7 @@ Trials live outside the Pipeline. A Trial is a candidate *being compared*, which
 
 A `Predictor` is a decision already made, so what matters is not comparability but **provenance** — `Predictor.from_trial(trial, experimenter=...)` records which Trial and which Experimenter justified it. Its registry is per-Trainer for the same reason.
 
-Predictors get their own artifact store under `trainers/{name}/__predictors/`, separate from the Pipeline nodes, so the two are told apart structurally rather than by which history table happened to record them.
+Predictors get their own store under `trainers/{name}/__predictors/`, separate from the Pipeline nodes, so the two are told apart structurally rather than by which history table happened to record them.
 
 ## Inferencer
 

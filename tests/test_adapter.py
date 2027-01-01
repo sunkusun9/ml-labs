@@ -307,7 +307,19 @@ class TestGpuInjectionFollowsTheVerdict:
         assert {k: v for k, v in given.items() if k != 'callbacks'} == injected
         assert params == before
 
-    def test_an_auto_trial_runs_on_the_cpu_when_a_gpu_is_handed_out(self, tmp_path):
+    def test_a_gpu_nothing_asks_for_is_noted(self):
+        from types import SimpleNamespace
+        from mllabs._common import note_unused_gpu
+        said = []
+        logger = SimpleNamespace(info=said.append)
+        cpu, gpu = SimpleNamespace(name='a', need_gpu=False), SimpleNamespace(name='b', need_gpu=True)
+        note_unused_gpu([cpu, gpu], [0], logger)
+        note_unused_gpu([cpu], None, logger)
+        assert said == []
+        note_unused_gpu([cpu, cpu], [0, 1], logger)
+        assert 'GPU 0, 1 was given' in said[0] and '(1 checked)' in said[0]
+
+    def test_an_auto_trial_runs_on_the_cpu_when_a_gpu_is_handed_out(self, tmp_path, capsys):
         pytest.importorskip('lightgbm')
         from sklearn.model_selection import KFold
         from mllabs import Project, Trial
@@ -319,8 +331,9 @@ class TestGpuInjectionFollowsTheVerdict:
         project.set_trial(Trial('lgb', 'lightgbm.LGBMClassifier',
                                 {'X': '{f1}', 'y': '{target}'}, method='predict',
                                 params={'n_estimators': 2, 'verbosity': -1}))
-        project.exp('cv', ['lgb'], gpu_id_list=[0])
+        project.exp('cv', ['lgb'], gpu_id_list=[0], os_log=False)
         assert project.error_trials() == []
+        assert 'GPU 0 was given' in capsys.readouterr().out
 
 
 _THREAD_MODELS = {

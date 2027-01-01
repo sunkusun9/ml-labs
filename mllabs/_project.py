@@ -22,10 +22,15 @@ from ._trial import Trial, TrialGroup, resolve_trial_grp
 from ._trial_store import TrialStore
 from ._project_store import ProjectStore
 from ._common import error_payload
-from ._issues import Issues
+from ._content import Content
+from ._artifacts import Artifacts
+from ._findings import Findings
+from ._issues import LOCK_WAIT, Issues, _format, _parse_head
 from ._lock import OperationLock, removing
 from ._probes import Probes
 from ._refs import ProjectRefs
+from ._records import (DONE, FAILED, MISMATCHED, NOT_STARTED, PARTIAL, TRIAL_STATES,
+                       ExperimenterRecords, TrainerRecords)
 from .analysis import ProjectAnalysis
 
 
@@ -74,11 +79,43 @@ class Project:
         self.datasets = DataStore(self.path / 'data')
         self.analysis = ProjectAnalysis(self)
         self.issues = Issues(self)
+        self.findings = Findings(self)
+        self.content = Content(self)
         self.probes = Probes(self)
+        self.artifacts = Artifacts(self)
         self._pipeline = None
         self._experimenters = {}
         self._trainers = {}
         self._seed_base_version()
+
+    def _about(self):
+        path = self.path / 'project.md'
+        meta, text = _parse_head(path.read_text(encoding='utf-8')) if path.is_file() else ({}, '')
+        return str(meta.get('title') or ''), text
+
+    @property
+    def title(self):
+        return self._about()[0]
+
+    @property
+    def description(self):
+        return self._about()[1]
+
+    def describe(self, title=None, description=None):
+        if title is None and description is None:
+            raise ValueError("Nothing to write: give a title or a description")
+        if title is not None and (not isinstance(title, str) or not title.strip() or '\n' in title.strip()):
+            raise ValueError("The title of a project has to be one line of text")
+        if description is not None and not isinstance(description, str):
+            raise ValueError("The description of a project has to be a string")
+        with OperationLock(self.path).hold('describe', 'project', wait=LOCK_WAIT):
+            old_title, old_text = self._about()
+            path = self.path / 'project.md'
+            tmp = path.with_name('project.md.tmp')
+            tmp.write_text(_format({'title': old_title if title is None else title.strip()},
+                                   old_text if description is None else description.strip()),
+                           encoding='utf-8')
+            tmp.replace(path)
 
     # ------------------------------------------------------------------
     # data
@@ -198,6 +235,16 @@ class Project:
             if name not in held:
                 held[name] = open_one(name)
         return held
+
+    def _experimenter_records(self, name):
+        if name not in self.list_experimenters():
+            raise KeyError(name)
+        return ExperimenterRecords(self.exp_path(name), self.trials, self.datasets)
+
+    def _trainer_records(self, name):
+        if name not in self.list_trainers():
+            raise KeyError(name)
+        return TrainerRecords(self.trainer_path(name))
 
     def _current_experimenter(self, name):
         return self._current(name, self.list_experimenters(), self._experimenters,
@@ -721,8 +768,8 @@ class Project:
             list[str]: Trial names.
         """
         if experimenter is not None:
-            e = self._current_experimenter(experimenter)
-            return [t.name for t, refusal in self._unfinished_trials(e) if refusal is None]
+            states = self._experimenter_records(experimenter)._trial_states()
+            return [n for n, state in states.items() if state in (FAILED, PARTIAL, NOT_STARTED)]
         pending = []
         for trial in self.trials.list_trials():
             rows = self.trials.get_hist(trial_name=trial.name)
@@ -731,12 +778,8 @@ class Project:
         return pending
 
     def mismatched_trials(self, experimenter):
-        e = self._current_experimenter(experimenter)
-        return [t.name for t, refusal in self._unfinished_trials(e) if refusal is not None]
-
-    def _unfinished_trials(self, e):
-        pending = ((t, e._pending_folds(t.name)) for t in self.trials.list_trials())
-        return [(t, e._refusal(t, folds)) for t, folds in pending if folds]
+        states = self._experimenter_records(experimenter)._trial_states()
+        return [n for n, state in states.items() if state == MISMATCHED]
 
     def status(self):
         from ._pipeline import _same_definition
@@ -754,31 +797,29 @@ class Project:
 
         experimenters = {}
         for name in self.list_experimenters():
-            e = self._current_experimenter(name)
-            folds = [(o, i) for o, fold in enumerate(e.outer_folds)
-                     for i in range(len(fold.train_data_flows))]
+            e = self._experimenter_records(name)
             experimenters[name] = {
                 **bindings(e),
-                **self._node_counts(e.node_store, e.pipeline.topo_order(), folds),
+                **self._node_counts(e.node_store, e.pipeline.topo_order(), e._folds),
                 **self._trial_counts(e),
             }
 
         trainers = {}
         for name in self.list_trainers():
-            t = self._current_trainer(name)
+            t = self._trainer_records(name)
             statuses = t.predictor_statuses()
             nodes = t._nodes_for([p for p in t.predictors if statuses[p.name] != RETIRED])
-            folds = [(i, 0) for i in range(len(t.train_folds))]
             counts = dict.fromkeys((TRAINED, INIT, ERROR, RETIRED), 0)
             for status in statuses.values():
                 counts[status] += 1
             trainers[name] = {
                 **bindings(t),
-                **self._node_counts(t.node_store, nodes, folds),
+                **self._node_counts(t.node_store, nodes, t._folds),
                 **{f'predictors_{status}': n for status, n in counts.items()},
             }
 
         return {
+            'title': self.title,
             'pipeline': {
                 'latest': published.version,
                 'unpublished': not _same_definition(self.pipeline.draft(), published),
@@ -801,27 +842,16 @@ class Project:
         return counts
 
     def _trial_counts(self, e):
-        counts = dict.fromkeys(
-            ('trials_done', 'trials_error', 'trials_partial', 'trials_not_started',
-             'trials_mismatched', 'trials_not_reproducible', 'trials_uncollected'), 0)
+        counts = {**{f'trials_{state}': 0 for state in TRIAL_STATES},
+                  'trials_not_reproducible': 0, 'trials_uncollected': 0}
         collectors = e.collectors.names()
         reproducible = self.trials.reproducible(e.name)
+        states = e._trial_states()
         for trial in self.trials.list_trials():
-            pending = e._pending_folds(trial.name)
+            state = states.get(trial.name, NOT_STARTED)
             marked = reproducible.get(trial.name) is False
-            if not pending:
-                counts['trials_done'] += 1
-                counts['trials_not_reproducible'] += marked
-            elif e._refusal(trial, pending) is not None:
-                counts['trials_mismatched'] += 1
-            else:
-                recorded = self.trials.get_status(trial.name, e.name).values()
-                if 'error' in recorded:
-                    counts['trials_error'] += 1
-                elif recorded:
-                    counts['trials_partial'] += 1
-                else:
-                    counts['trials_not_started'] += 1
+            counts[f'trials_{state}'] += 1
+            counts['trials_not_reproducible'] += marked and state == DONE
             if not marked and e._collect_gaps(trial, collectors):
                 counts['trials_uncollected'] += 1
         return counts
@@ -1051,7 +1081,7 @@ class Project:
         """
         return [{'experimenter': name, **row}
                 for name in self._experimenter_names(experimenter)
-                for row in self._current_experimenter(name).collect_errors(collectors)]
+                for row in self._experimenter_records(name).collect_errors(collectors)]
 
     def uncollected_trials(self, experimenter=None, collectors=None):
         """Trials that ran but left a matching Collector nothing.
@@ -1072,7 +1102,7 @@ class Project:
             nested rather than flattened so the answer stays readable when a
             Trial name appears under more than one Experimenter.
         """
-        return {name: self._current_experimenter(name).uncollected_trials(collectors)
+        return {name: self._experimenter_records(name).uncollected_trials(collectors)
                 for name in self._experimenter_names(experimenter)}
 
     def stale_nodes(self, pipeline=None, experimenter=None, trainer=None):
@@ -1129,9 +1159,9 @@ class Project:
         trainer_names = ([trainer] if trainer is not None
                          else ([] if named else self.list_trainers()))
         return {
-            'experimenters': {name: self._current_experimenter(name).stale_nodes(pipeline)
+            'experimenters': {name: self._experimenter_records(name).stale_nodes(pipeline)
                               for name in exp_names},
-            'trainers': {name: self._current_trainer(name).stale_nodes(pipeline)
+            'trainers': {name: self._trainer_records(name).stale_nodes(pipeline)
                          for name in trainer_names},
         }
 

@@ -33,7 +33,7 @@ jobs:
           name: test-results-${{ matrix.python-version }}
           path: report.xml
 
-  mlboard-pages:
+  mllabd-pages:
     runs-on: ubuntu-latest
 
     steps:
@@ -45,7 +45,7 @@ jobs:
 
       - name: Build the pages
         run: npm ci && npm run build
-        working-directory: mlboard/frontend
+        working-directory: mllabd/frontend
 
   windows-lock:
     runs-on: windows-latest

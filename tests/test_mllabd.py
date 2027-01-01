@@ -1,0 +1,711 @@
+import io
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+import threading
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+from sklearn.model_selection import KFold
+
+pytest.importorskip('fastapi')
+pytest.importorskip('httpx')
+pytest.importorskip('markdown_it')
+pytest.importorskip('multipart')
+uvicorn = pytest.importorskip('uvicorn')
+
+from fastapi.testclient import TestClient
+
+from mllabd import environment
+from mllabd.__main__ import announced, main
+from mllabd.app import create_app, open_project
+from mllabs import LockedError, Project, Trial, _issues
+from mllabs._lock import OperationLock
+from mllabs_client import LISTS as client_lists, main as client_main
+
+URL = 'http://127.0.0.1:8765'
+PNG = b'\x89PNG fake'
+
+
+@pytest.fixture
+def project(tmp_path):
+    project = Project(tmp_path / 'prj')
+    project.set_trial(Trial('b16', 'sklearn.tree.DecisionTreeClassifier', {'X': '{f1}', 'y': '{t}'}))
+    return project
+
+
+@pytest.fixture
+def client(project):
+    return TestClient(create_app(project), base_url=URL, headers={'origin': URL})
+
+
+def probe(prj, n=2):
+    import pandas as pd
+    return {'auc': 0.5, 'nan': float('nan'), 'table': pd.DataFrame({'<b>': range(n)}), 'arr': pd.array([1])}
+
+
+def broken(prj):
+    raise RuntimeError('boom')
+
+
+class TestIssues:
+    def test_write_and_read(self, client, project):
+        r = client.post('/api/issues', data={'title': '첫 이슈', 'text': '@trial:b16 ![a](그림.png)'},
+                        files=[('files', ('그림.png', PNG)), ('files', ('x.svg', b'<svg/>'))])
+        assert r.json() == {'id': 1}
+        client.post('/api/issues/1/note', data={'text': '**more**'})
+        client.post('/api/issues/1/close', data={'text': 'done', 'status': 'supported'})
+        issue = client.get('/api/issues/1').json()
+        assert issue['status'] == 'supported' and issue['refs'] == ['@trial:b16']
+        assert '<strong>more</strong>' in issue['html']
+        assert '/api/issues/1/files/%EA%B7%B8%EB%A6%BC.png' in issue['html']
+        client.post('/api/issues/1/reopen', data={'text': 'again'})
+        assert project.issues.get(1).status == 'open'
+        image = client.get('/api/issues/1/files/그림.png')
+        assert image.content == PNG and image.headers['content-type'] == 'image/png'
+        svg = client.get('/api/issues/1/files/x.svg')
+        assert svg.headers['content-disposition'].startswith('attachment')
+
+    def test_findings(self, client, project):
+        project.probes.run('p', probe)
+        project.issues.add('t', 'x')
+        project.findings.add('a', '**so** @probe:p @issue:1 <script>x</script>', tags=['m'])
+        project.findings.add('b', '@finding:1')
+        assert [f['id'] for f in client.get('/api/findings?ref=@finding:1').json()] == [2]
+        found = client.get('/api/findings/1').json()
+        assert found['conclusion'] == 'a' and found['refs'] == ['@probe:p/1', '@issue:1']
+        assert '<strong>so</strong>' in found['html'] and '<script>' not in found['html']
+        assert [f['id'] for f in found['findings']] == [2] and found['mentioned_by'] == []
+        for path in ('/api/probes/p/1', '/api/issues/1'):
+            assert [f['id'] for f in client.get(path).json()['findings']] == [1]
+        assert client.get('/api/findings/9').status_code == 404
+
+    def test_list_and_mentions(self, client, project):
+        project.issues.add('a', '@trial:b16')
+        project.issues.add('b', 'see @issue:1')
+        assert [i['id'] for i in client.get('/api/issues').json()] == [2, 1]
+        assert [i['id'] for i in client.get('/api/issues?ref=@trial:b16').json()] == [1]
+        assert [i['id'] for i in client.get('/api/issues/1').json()['mentioned_by']] == [2]
+
+    def test_errors_say_why_and_write_nothing(self, client, project):
+        assert client.get('/api/issues/9').status_code == 404
+        r = client.post('/api/issues', data={'title': 't', 'text': '@trial:no'})
+        assert r.status_code == 404 and '@trial:no' in r.json()['detail']
+        assert client.post('/api/issues', data={'title': ''}).status_code == 400
+        same = [('files', ('a.txt', b'1')), ('files', ('a.txt', b'2'))]
+        assert client.post('/api/issues', data={'title': 't'}, files=same).status_code == 400
+        bad = [('files', ('../a.txt', b'1'))]
+        assert client.post('/api/issues', data={'title': 't'}, files=bad).status_code == 400
+        assert len(project.issues) == 0
+
+    def test_html_in_a_body_is_not_run(self, client, project):
+        project.issues.add('t', '<script>x</script> [a](javascript:x)')
+        html = client.get('/api/issues/1').json()['html']
+        assert '<script' not in html and 'href="javascript' not in html
+
+
+class TestProbes:
+    def test_read(self, client, project):
+        project.probes.run('p', probe, n=150)
+        with pytest.raises(RuntimeError):
+            project.probes.run('q', broken)
+        project.issues.add('t', '@probe:p')
+        assert {p['name'] for p in client.get('/api/probes').json()} == {'p', 'q'}
+        p = client.get('/api/probes/p/1').json()
+        values = {v['key']: v for v in p['values']}
+        assert values['auc']['text'] == '0.5' and values['nan']['text'] == 'NaN'
+        assert values['table']['rows'] == 150 and '<b>' not in values['table']['html']
+        assert p['params'] == {'n': '150'} and 'def probe' in p['code']
+        assert [i['id'] for i in p['mentioned_by']] == [1]
+        assert client.get(f"/api/probes/p/1/files/{values['arr']['file']}").status_code == 200
+        assert client.get('/api/probes/p/1/files/code.py').status_code == 404
+        assert client.get('/api/probes/q/1').json()['error']['message'] == 'boom'
+
+
+TREE = 'sklearn.tree.DecisionTreeClassifier'
+
+
+@pytest.fixture(scope='class')
+def worked(tmp_path_factory):
+    project = Project(tmp_path_factory.mktemp('worked') / 'prj')
+    df = pd.DataFrame({'f1': range(40), 'f2': [i % 7 for i in range(40)],
+                       't': [i % 2 for i in range(40)]})
+    project.datasets.set('train', df)
+    project.datasets.set('train', df.assign(f2=0.5), note='flat f2')
+    project.pipeline.set_grp('scale', processor='sklearn.preprocessing.StandardScaler',
+                             method='transform')
+    project.pipeline.set_node('std', 'scale', edges={'X': '{f1, f2}'})
+    project.pipeline.set_node('std2', 'scale', edges={'X': 'std:(*)'})
+    project.pipeline.build()
+    project.set_experimenter('cv', 'train', sp=KFold(4))
+    project.set_experimenter('idle', 'train', data_version=1, sp=KFold(3), sp_v=KFold(2))
+    project.set_collector('cv', 'acc', 'mllabs.collector.MetricCollector', 'mllabs.Connector',
+                          params={'output_var': None,
+                                  'metric_func': {'__callable__': 'sklearn.metrics.accuracy_score'}})
+    edges = {'X': 'std2:(*)', 'y': '{t}'}
+    project.set_trials([
+        Trial('good', TREE, edges, params={'max_depth': 2}, desc='shallow'),
+        Trial('bad', TREE, edges, params={'max_depth': -1}),
+        Trial('한글 a/b', TREE, edges),
+    ])
+    project.build('cv')
+    project.exp('cv', ['good', 'bad'])
+    project.set_trainer('full', 'train')
+    project.promote('full', ['good'], 'cv')
+    return project
+
+
+class TestRecords:
+    @pytest.fixture
+    def client(self, worked, monkeypatch):
+        reopened = Project(worked.path)
+
+        def no_data(*args):
+            raise AssertionError('read a dataset')
+        monkeypatch.setattr(reopened.datasets, 'get', no_data)
+        return TestClient(create_app(reopened), base_url=URL)
+
+    def test_trials(self, client):
+        found = client.get('/api/trials').json()
+        assert found['experimenters'] == ['cv', 'idle'] and found['folds'] == 4
+        assert found['experimenter']['metrics'] == ['acc']
+        trials = {t['name']: t for t in found['trials']}
+        assert {n: t['state'] for n, t in trials.items()} == {
+            'good': 'done', 'bad': 'error', '한글 a/b': 'not run'}
+        assert trials['good']['scores']['acc']['folds'] == 4
+        assert 0 <= trials['good']['scores']['acc']['test'] <= 1
+        idle = client.get('/api/trials?experimenter=idle').json()
+        assert idle['folds'] == 6 and {t['state'] for t in idle['trials']} == {'not run'}
+        assert client.get('/api/trials?experimenter=no').status_code == 404
+
+    def test_a_stopped_run_is_partial(self, client, worked):
+        worked.trials.record('한글 a/b', 'idle', 0, 0, 1, 'built')
+        try:
+            found = client.get('/api/trials?experimenter=idle').json()['trials']
+        finally:
+            worked.trials.remove_hist('한글 a/b', 'idle')
+        assert {t['name']: t['state'] for t in found}['한글 a/b'] == 'partial'
+
+    def test_experimenters(self, client):
+        cv, idle = client.get('/api/experimenters').json()
+        assert (cv['folds'], cv['outer_folds'], idle['folds'], idle['outer_folds']) == (4, 4, 6, 3)
+        assert cv['trials'] == {'done': ['good'], 'partial': [], 'error': ['bad'], 'not run': ['한글 a/b']}
+        assert [(n['name'], n['state'], n['folds']) for n in cv['nodes']] == [
+            ('std', 'built', 4), ('std2', 'built', 4)]
+        assert {n['state'] for n in idle['nodes']} == {'not built'}
+        assert (idle['data_version'], idle['data_latest']) == (1, 2)
+        assert client.get('/api/experimenters/no').status_code == 404
+
+    def test_experimenter_problems(self, client, worked):
+        e = worked.experimenters['cv']
+        e.collectors.hist.record('acc', 'bad', 0, 0, status='error',
+                                 info={'phase': 'collect', 'type': 'E', 'message': 'm', 'traceback': 't'})
+        e.reset_nodes(['std2'])
+        e.node_store.record('std2', 1, 0, status='error', info={'error': {'type': 'E', 'message': 'n'}})
+        try:
+            found = client.get('/api/experimenters/cv').json()
+        finally:
+            e.collectors.hist.remove_hist('acc', 'bad')
+            e.node_store.remove_hist('std2')
+            e.build()
+        assert 'KFold(n_splits=4' in found['splitters']['sp'] and found['splitters']['sp_v'] is None
+        acc, = found['collected']
+        assert acc['trials'] == 1 and acc['params']['metric_func'] == 'sklearn.metrics.accuracy_score'
+        assert acc['matches'] == {}
+        assert [(p['trial'], p['status'], p['folds'], p['message']) for p in acc['problems']] == [
+            ('bad', 'error', 1, 'm')]
+        assert [(n['state'], len(n['errors'])) for n in found['nodes']] == [('built', 0), ('error', 1)]
+
+    def test_trial(self, client):
+        good = client.get('/api/trials/good').json()
+        assert good['params'] == {'max_depth': '2'} and good['desc'] == 'shallow'
+        assert good['promoted'] == [{'trainer': 'full', 'predictor': 'good', 'status': 'init'}]
+        folds = good['runs'][0]['folds']
+        listed = client.get('/api/trials').json()['trials']
+        mean = next(t for t in listed if t['name'] == 'good')['scores']['acc']['test']
+        assert sum(f['scores']['acc'] for f in folds) / 4 == pytest.approx(mean)
+        bad = client.get('/api/trials/bad').json()['runs'][0]['folds'][0]
+        assert 'max_depth' in bad['error']['message'] and bad['error']['traceback']
+        assert client.get('/api/trials/%ED%95%9C%EA%B8%80%20a%2Fb').json()['runs'] == []
+        assert client.get('/api/trials/no').status_code == 404
+
+    def test_pipeline(self, client):
+        assert client.get('/api/pipeline').json() == [1, 0]
+        nodes = client.get('/api/pipeline/1').json()['nodes']
+        assert [(n['name'], n['grp'], n['depth'], n['reads']) for n in nodes] == [
+            ('std', 'scale', 1, [None]), ('std2', 'scale', 2, ['std'])]
+        assert client.get('/api/pipeline/0').json()['nodes'] == []
+        assert client.get('/api/pipeline/9').status_code == 404
+
+    def test_datasets(self, client):
+        train, = client.get('/api/datasets').json()
+        assert (train['version'], train['n_rows'], train['columns']) == (2, 40, 3)
+        assert {(u['name'], u['version']) for u in train['used_by']} == {
+            ('cv', 2), ('idle', 1), ('full', 2)}
+        latest = client.get('/api/datasets/train').json()
+        assert {c['col']: c['since'] for c in latest['columns']} == {'f1': 1, 'f2': 2, 't': 1}
+        assert client.get('/api/datasets/train?version=1').json()['version'] == 1
+        assert client.get('/api/datasets/train?version=7').status_code == 404
+        assert client.get('/api/datasets/no').status_code == 404
+
+    def test_trainers(self, client):
+        full, = client.get('/api/trainers').json()
+        assert (full['data_version'], full['pipeline_version']) == (2, 1)
+        predictor, = full['predictors']
+        assert (predictor['src_trial'], predictor['src_experimenter']) == ('good', 'cv')
+
+    def test_empty_project(self, tmp_path):
+        client = TestClient(create_app(Project(tmp_path / 'prj')), base_url=URL)
+        assert client.get('/api/trials').json()['trials'] == []
+        assert client.get('/api/datasets').json() == client.get('/api/trainers').json() == []
+
+
+class TestOtherVersions:
+    @pytest.mark.parametrize('column', ['grp', 'desc'])
+    def test_records_of_another_version_say_so(self, client, project, column):
+        with sqlite3.connect(project.trials.db_path) as conn:
+            conn.execute(f'ALTER TABLE trials DROP COLUMN {column}')
+        for r in (client.get('/api/trials'),
+                  client.post('/api/issues', data={'title': 't', 'text': '@trial:b16'})):
+            assert r.status_code == 500 and 'another version' in r.json()['detail']
+        assert len(project.issues) == 0
+
+
+class TestAccess:
+    @pytest.mark.parametrize('origin', [None, 'http://evil.example', 'null'])
+    def test_other_sites_cannot_write(self, project, origin):
+        client = TestClient(create_app(project), base_url=URL,
+                            headers={'origin': origin} if origin else {})
+        assert client.post('/api/issues', data={'title': 't'}).status_code == 403
+        assert len(project.issues) == 0
+
+    def test_a_token_allows_writing(self, project):
+        for token, given, code in [('t', 'Bearer t', 200), ('t', 'Bearer x', 401),
+                                   (None, 'Bearer None', 401)]:
+            client = TestClient(create_app(project, token), base_url=URL,
+                                headers={'authorization': given})
+            assert client.post('/api/issues', data={'title': 't'}).status_code == code
+        assert len(project.issues) == 1
+
+    def test_other_host_names_are_refused(self, project):
+        client = TestClient(create_app(project), base_url='http://evil.example')
+        assert client.get('/api/issues').status_code == 400
+
+    def test_a_missing_project_is_not_created(self, tmp_path):
+        with pytest.raises(FileNotFoundError):
+            open_project(tmp_path / 'no')
+        with pytest.raises(SystemExit):
+            main([str(tmp_path / 'no')])
+        assert not (tmp_path / 'no').exists()
+
+    def test_create_makes_a_project_and_keeps_one(self, tmp_path):
+        open_project(tmp_path / 'new', create=True).issues.add('kept')
+        assert (tmp_path / 'new' / 'project.db').is_file()
+        assert len(open_project(tmp_path / 'new', create=True).issues) == 1
+
+
+class TestEnvironment:
+    def test_without_a_gpu(self, client, monkeypatch):
+        monkeypatch.setenv('PATH', '')
+        env = client.get('/api/env').json()
+        assert env['gpus'] == [] and env['cpu']['threads'] >= 1 and 'pandas' in env['packages']
+
+    def test_gpus(self, monkeypatch):
+        out = '0, NVIDIA RTX, 8192, 100, 7\n1, NVIDIA RTX, 8192, [N/A], [N/A]\n'
+        monkeypatch.setattr(environment.subprocess, 'run',
+                            lambda *a, **kw: subprocess.CompletedProcess(a, 0, out, ''))
+        assert environment.environment()['gpus'] == [
+            {'id': 0, 'name': 'NVIDIA RTX', 'memory_mb': 8192, 'used_mb': 100, 'busy_percent': 7},
+            {'id': 1, 'name': 'NVIDIA RTX', 'memory_mb': 8192, 'used_mb': None, 'busy_percent': None}]
+
+
+class TestIssueLock:
+    def test_concurrent_notes_are_all_kept(self, project):
+        project.issues.add('t')
+        others = [Project(project.path) for _ in range(4)]
+
+        def write(p, k):
+            for n in range(5):
+                p.issues.note(1, f'note-{k}-{n}.')
+
+        threads = [threading.Thread(target=write, args=(p, k)) for k, p in enumerate(others)]
+        [t.start() for t in threads]
+        [t.join() for t in threads]
+        text = project.issues.get(1).text
+        assert all(f'note-{k}-{n}.' in text for k in range(4) for n in range(5))
+
+    def test_gives_up_when_it_stays_locked(self, project, client, monkeypatch):
+        monkeypatch.setattr(_issues, 'LOCK_WAIT', 0.05)
+        project.issues.add('t')
+        with OperationLock(project.issues.path).hold('test', 'x'):
+            with pytest.raises(LockedError):
+                Project(project.path).issues.note(1, 'x')
+            assert client.post('/api/issues/1/note', data={'text': 'x'}).status_code == 409
+        assert project.issues.get(1).text == ''
+
+
+@pytest.fixture(scope='class')
+def serve():
+    running = []
+
+    def start(project, token='secret'):
+        config = uvicorn.Config(create_app(project, token), host='127.0.0.1', port=0,
+                                log_level='warning', lifespan='off')
+        sock = config.bind_socket()
+        sock.listen()
+        server = uvicorn.Server(config)
+        thread = threading.Thread(target=server.run, kwargs={'sockets': [sock]})
+        thread.start()
+        running.append((server, thread))
+        return f'http://127.0.0.1:{sock.getsockname()[1]}'
+    yield start
+    for server, thread in running:
+        server.should_exit = True
+        thread.join(10)
+
+
+class TestClientCommand:
+    @pytest.fixture(scope='class')
+    def path(self, worked, serve):
+        worked.issues.add('Depth', '@trial:good 얕은 트리')
+        worked.issues.add('Other', '')
+        worked.probes.run('p', probe)
+        worked.findings.add('Shallow wins', '@trial:good', tags=['model'])
+        worked.artifacts.publish({'a': 1}, title='t')
+        e = worked.experimenters['cv']
+        e.collectors.hist.record('acc', 'good', 0, 0, status='error', info={
+            'phase': 'collect', 'type': 'E', 'message': 'm', 'traceback': 'T'})
+        reopened = Project(worked.path)
+
+        def no_data(*args):
+            raise AssertionError('read a dataset')
+        reopened.datasets.get = no_data
+        with announced(worked.path, serve(reopened), 'secret'):
+            yield str(worked.path)
+
+    @pytest.fixture
+    def run(self, path, capsys):
+        def run(*args):
+            client_main([*args, '--project', path])
+            return capsys.readouterr().out
+        return run
+
+    @pytest.fixture
+    def answer(self, run):
+        return lambda *args: json.loads(run(*args, '--json'))
+
+    def test_status(self, run, answer, worked):
+        assert answer('status') == worked.status()
+        shown = run('status')
+        assert 'experimenter idle: train v1 (latest v2), pipeline v1' in shown
+        assert 'trials: 1 done, 1 error, 1 not started' in shown
+
+    @pytest.mark.parametrize('kind', [k for k in client_lists if k != 'jobs'])
+    def test_ls(self, run, answer, kind):
+        assert answer('ls', kind)
+        assert len(run('ls', kind).splitlines()) >= 2
+
+    def test_ls_filters(self, run, answer):
+        assert [t['name'] for t in answer('ls', 'trials', '--status', 'error')['trials']] == ['bad']
+        assert answer('ls', 'trials', '--exp', 'idle')['folds'] == 6
+        assert [i['id'] for i in answer('ls', 'issues', '--ref', 'trial:good')] == [1]
+        assert run('ls', 'issues', '--status', 'supported') == 'No issues\n'
+        with pytest.raises(SystemExit, match='--ref is for issues'):
+            run('ls', 'trials', '--ref', 'trial:good')
+
+    @pytest.mark.parametrize('ref, expected', [
+        ('trial:good', 'max_depth: 2'), ('@trial:good', 'Depth'), ('trial:{한글 a/b}', '한글 a/b'),
+        ('issue:1', '@trial:good 얕은 트리'), ('probe:p', 'def probe'), ('probe:p/1', '<b>'),
+        ('exp:cv', 'KFold(n_splits=4'), ('node:std2', 'std:(*)'), ('node:std2/v1', 'std:(*)'),
+        ('data:train', 'flat f2'), ('data:train/v1', 'version: 1'), ('pipeline:v1', 'std2'),
+        ('trainer:full', 'good'), ('collector:cv/acc', 'accuracy_score'),
+        ('predictor:full/good', 'src_trial: good')])
+    def test_show(self, run, ref, expected):
+        assert expected in run('show', ref)
+
+    @pytest.mark.parametrize('ref', ['trial:no', 'issue:9', 'issue:x', 'probe:no', 'probe:p/x', 'exp:no',
+                                     'node:no', 'node:std/v9', 'data:no', 'pipeline:v9', 'pipeline:1',
+                                     'trainer:no', 'collector:cv/no', 'collector:no/a',
+                                     'predictor:full/no', 'file:1/x', 'nokind:x', 'plain'])
+    def test_show_what_is_not_there(self, run, ref, capsys):
+        with pytest.raises(SystemExit) as e:
+            run('show', ref)
+        assert str(e.value.code).startswith('mllabs: ') and 'server failed' not in e.value.code
+
+    def test_leaderboard(self, run, answer, worked):
+        found = answer('leaderboard', 'cv', 'acc', '--params')
+        board = worked.analysis.metric('cv', 'acc').leaderboard(params=True)
+        assert [(t['trial'], t['test']) for t in found['trials']] == list(board['test'].items())
+        assert 'DecisionTreeClassifier' in run('leaderboard', 'cv')
+        for args, why in [((), 'cv, idle'), (('no',), "No Experimenter 'no'"), (('idle',), 'there is none'),
+                          (('cv', '--trial', 'no'), 'No such Trial'), (('cv', '--sort', 'x'), 'collected splits')]:
+            with pytest.raises(SystemExit, match=why):
+                run('leaderboard', *args)
+
+    def test_errors(self, run, answer):
+        found = answer('errors')
+        assert {(r['kind'], r['name']) for r in found} == {('trial', 'bad'), ('collector', 'good')}
+        assert answer('errors', 'idle') == []
+        shown = run('errors')
+        assert 'trial bad in @exp:cv, fold 0/0, 1/0, 2/0, 3/0' in shown
+        assert 'collector acc on good in @exp:cv, fold 0/0' in shown and 'Traceback' not in shown
+        assert 'Traceback' in run('errors', '--traceback')
+
+    def test_a_server_of_another_project_is_not_used(self, path, tmp_path, serve):
+        other = Project(tmp_path / 'prj')
+        url = json.loads((Path(path) / '__server.json').read_text())['url']
+        with announced(other.path, url, 'stale'):
+            with pytest.raises(SystemExit, match='No server is running'):
+                client_main(['status', '--project', str(other.path)])
+
+    def test_without_a_server(self, project, tmp_path):
+        with pytest.raises(SystemExit, match='Start one with: mllabd'):
+            client_main(['status', '--project', str(project.path)])
+        with announced(project.path, 'http://127.0.0.1:9', 'x'):
+            with pytest.raises(SystemExit, match='No server is running'):
+                client_main(['status', '--project', str(project.path)])
+        with pytest.raises(SystemExit, match='No mllabs project'):
+            client_main(['status', '--project', str(tmp_path / 'no')])
+        assert not (tmp_path / 'no').exists()
+
+    @pytest.fixture
+    def write(self, project, serve, capsys, monkeypatch):
+        with announced(project.path, serve(Project(project.path)), 'secret'):
+            def write(*args, stdin='', command='issue'):
+                monkeypatch.setattr(sys, 'stdin', io.TextIOWrapper(io.BytesIO(stdin.encode())))
+                client_main([command, *args, '--project', str(project.path)])
+                return capsys.readouterr().out
+            yield write
+
+    def test_a_finding_from_start_to_end(self, project, write, capsys):
+        def run(*args, **kw):
+            return write(*args, command='finding', **kw)
+
+        assert run('add', '얕은 트리가 낫다', '--tag', 'model', stdin='@trial:b16\n열린 질문: 깊이 1\n') == '@finding:1\n'
+        assert run('update', '1', '--status', 'confirmed', stdin='not read') == '@finding:1\n'
+        finding = project.findings.get(1)
+        assert (finding.status, finding.tags) == ('confirmed', ['model'])
+        assert finding.text == '@trial:b16\n열린 질문: 깊이 1'
+        run('edit', '1', '--old', '깊이 1', '--new', '깊이 2')
+        assert run('search', '깊이', '질문') == '1  confirmed  얕은 트리가 낫다\n  열린 질문: 깊이 2\n'
+        assert run('search', 'nothing') == 'Nothing found\n'
+        run('update', '1', '-m', '-', '--status', 'overturned', stdin='@trial:b16 was worse')
+        assert project.findings.get(1).text == '@trial:b16 was worse'
+        assert run('check') == 'No problems\n'
+        for args, why in ((('update', '1'), 'Nothing to update'), (('update', '9', '-m', 'x'), 'No finding 9'),
+                          (('add', 'x', '--status', 'confirmed'), 'name its evidence')):
+            with pytest.raises(SystemExit, match=why):
+                run(*args)
+        client_main(['show', 'finding:1', '--project', str(project.path)])
+        assert '1. 얕은 트리가 낫다\noverturned, updated' in capsys.readouterr().out
+        client_main(['show', 'trial:b16', '--project', str(project.path)])
+        assert 'findings:' in capsys.readouterr().out
+        client_main(['ls', 'findings', '--tag', 'other', '--project', str(project.path)])
+        assert capsys.readouterr().out == 'No findings\n'
+
+    def test_describe(self, project, write, capsys):
+        write('--title', 'S6E11', '-m', '-', command='describe', stdin='사기를 **맞힌다**.\n')
+        assert write('--title', 'Fraud', command='describe', stdin='not read') == 'Fraud\n'
+        client_main(['status', '--project', str(project.path)])
+        assert capsys.readouterr().out.startswith('Fraud\npipeline v0')
+        assert write(command='describe', stdin='not read') == 'Fraud\n\n사기를 **맞힌다**.\n'
+        found = TestClient(create_app(Project(project.path)), base_url=URL).get('/api/project').json()
+        assert found['name'] == 'Fraud' and '<strong>맞힌다</strong>' in found['html']
+
+    def test_content_from_start_to_end(self, project, write):
+        def run(*args, **kw):
+            return write(*args, command='content', **kw)
+
+        assert run('toc') == 'No sections\n'
+        run('title', 'S6E11')
+        assert run('add', 'eda', '살펴보기', '--summary', '나이의 효과',
+                   stdin='나이\n\n```python\nx = 1\n```\n') == 'eda  blocks changed: 1, 2\n'
+        run('add', 'age', '나이', '--summary', 's', '--under', 'eda', '-m', '@trial:b16')
+        run('add', 'intro', '소개', '--summary', 's', '--before', 'eda')
+        shown = run('toc')
+        assert shown.startswith('S6E11\n\n1 intro') and '\n  2.1 age' in shown and '1 text, 1 code, 5 lines' in shown
+        assert ' 1 ref, 1 lines' in shown and '[1] ref\n@trial:b16' in run('read', 'age')
+        assert 'age' not in run('toc', '--depth', '1') and run('toc', 'age').splitlines()[-1].startswith('2.1 age')
+        assert '[2] code\n```python\nx = 1\n```' in run('read', 'eda')
+        assert run('read', 'eda', '2') == '```python\nx = 1\n```\n'
+        assert run('search', 'x', '1') == 'eda [2]  살펴보기\n  1: x = 1\n'
+        assert run('edit', 'eda', '--old', 'x = 1', '--new', 'x = 2') == 'eda  blocks changed: 2\n'
+        run('insert', 'eda', '--after', '0', stdin='처음')
+        run('replace', 'eda', '2', stdin='```python\ny = 1\n```')
+        run('insert', 'eda', '-m', '끝')
+        assert run('drop', 'eda', '3') == 'eda  written\n'
+        assert project.content.read('eda').source == '처음\n\n나이\n\n```python\ny = 1\n```'
+        run('update', 'eda', '--title', 'EDA')
+        run('move', 'age', '--after', 'eda')
+        run('write', 'age', '-m', 'new')
+        run('remove', 'intro')
+        assert [(r['number'], r['name'], r['title']) for r in project.content.toc()] == [
+            ('1', 'eda', 'EDA'), ('2', 'age', '나이')]
+        assert run('check') == 'No problems\n'
+        for args, why in ((('read', 'no'), "No section 'no'"), (('read', 'eda', '9'), 'it has 2'),
+                          (('write', 'eda'), 'nothing to write'), (('update', 'eda'), 'Nothing to update'),
+                          (('replace', 'eda', '2', '-m', '```python\nx =\n```'), 'not valid Python')):
+            with pytest.raises(SystemExit, match=why):
+                run(*args)
+
+    def test_an_artifact_from_start_to_end(self, project, write, tmp_path):
+        def run(command, *args, **kw):
+            return write(*args, command=command, **kw)
+
+        files = [tmp_path / '1. 데이터.ipynb', tmp_path / 'b.bin']
+        files[0].write_text('{"v": 1}')
+        files[1].write_bytes(bytes(range(256)))
+        project.content.add('data', '데이터', 's', '처음')
+        assert run('publish', *map(str, files), '--title', '노트북 묶음', '--source', 'section:data',
+                   '--source', '@trial:b16', '-m', '-', stdin='두 챕터') == '@artifact:1/v1\n'
+        files[0].write_text('{"v": 2}')
+        assert run('publish', str(files[0]), '--to', '1') == '@artifact:1/v2\n'
+        first = project.artifacts.get(1, 1)
+        assert (first.title, first.note, first.sources) == ('노트북 묶음', '두 챕터', ['@section:data', '@trial:b16'])
+        project.content.write('data', '다시')
+        assert '노트북 묶음' in run('ls', 'artifacts')
+        shown = run('show', 'artifact:1/v1')
+        assert 'b.bin' in shown and '@section:data' in shown.partition('outdated')[2]
+        assert '다시' in run('show', 'section:data')
+
+        out = tmp_path / 'out'
+        assert run('get', 'artifact:1/v1', '--to', str(out)).splitlines() == [str(out / f.name) for f in files]
+        assert (out / 'b.bin').read_bytes() == bytes(range(256)) and (out / files[0].name).read_text() == '{"v": 1}'
+        with pytest.raises(SystemExit, match='Use --force'):
+            run('get', '1', '--to', str(out))
+        run('get', '1', '--to', str(out), '--force')
+        assert (out / files[0].name).read_text() == '{"v": 2}' and len(list(out.iterdir())) == 2
+        for args, why in ((('get', 'artifact:1', 'no'), 'has no no'), (('get', 'trial:b16'), 'Only the files'),
+                          (('get', 'artifact:7'), 'No artifact 7'), (('publish', str(files[0])), 'needs a title'),
+                          (('publish', str(files[0]), '--title', 't', '--source', 'section:no'), '@section:no')):
+            with pytest.raises(SystemExit, match=why):
+                run(*args)
+        assert len(project.artifacts) == 1
+
+    def test_artifacts_for_the_screen(self, project):
+        pytest.importorskip('pyarrow')
+        wide = pd.DataFrame(np.zeros((150, 40)))
+        ids = wide.set_axis(pd.Index([f'user{i}' for i in range(150)], name='user_id'))
+        steps = wide.set_axis(pd.RangeIndex(7000, 7300, 2, name='step_id'))
+        project.artifacts.publish({'wide': wide, 'none': wide[:0], 'data': {'<b>': 1}, 'ids': ids, 'steps': steps},
+                                  title='t', note='**n**')
+        client = TestClient(create_app(project), base_url=URL)
+        found = client.get('/api/artifacts/1').json()
+        table, empty, data, ids, steps = found['items']
+        assert 'user_id' in ids['html'] and 'user99<' in ids['html']
+        assert 'step_id' in steps['html'] and '7198<' in steps['html'] and '7200<' not in steps['html']
+        assert table['html'].count('<tr') == 101 and table['html'].count('<th>') == 131 and table['shape'] == [150, 40]
+        assert 'error' not in empty and '<b>' in data['text'] and found['html'] == '<p><strong>n</strong></p>\n'
+        assert client.get('/api/artifacts').json()[0]['version'] == 1
+        sent = client.get('/api/artifacts/1/1/files/data')
+        assert sent.headers['content-type'] == 'application/octet-stream' and 'data.json' in sent.headers['content-disposition']
+        for path in ('/api/artifacts/2', '/api/artifacts/1?version=2', '/api/artifacts/1/1/files/no'):
+            assert client.get(path).status_code == 404
+
+    def test_content_loaded_from_a_file(self, project, write, tmp_path):
+        draft = tmp_path / 'draft.md'
+        draft.write_text('# [a] 가\n> s\n\n@trial:b16\n\n## [b] 나\n> s\n', encoding='utf-8')
+        assert write('load', str(draft), command='content', stdin='not read') == '2 sections added: a, b\n'
+        assert write('load', command='content', stdin='# [c] 다\n> s') == '1 sections added: c\n'
+        assert [r['number'] for r in project.content.toc()] == ['1', '1.1', '2']
+        for args, why in (((str(draft),), "already a section 'a'"), ((str(tmp_path / 'no.md'),), 'no.md')):
+            with pytest.raises(SystemExit, match=why):
+                write('load', *args, command='content')
+
+    def test_content_for_the_screen(self, project):
+        project.content.add('eda', 'EDA', 's', '**굵게** @trial:b16 <script>x</script>\n\n@trial:b16\n\n```python\nx\n```')
+        client = TestClient(create_app(project), base_url=URL)
+        text, ref, code = client.get('/api/content/read?name=eda&html=true').json()['blocks']
+        assert '<strong>굵게</strong>' in text['html'] and '<script' not in text['html']
+        assert text['refs'] == ['@trial:b16'] and (ref['kind'], ref['text']) == ('ref', '@trial:b16')
+        assert 'html' not in ref and 'html' not in code
+        assert not any('html' in b for b in client.get('/api/content/read?name=eda').json()['blocks'])
+
+    def test_an_issue_from_start_to_end(self, project, write, tmp_path, capsys):
+        image, table = tmp_path / '그림.png', tmp_path / 'a.csv'
+        image.write_bytes(PNG + b'\r\n--x\r\n')
+        table.write_text('a,b\n')
+        assert write('add', '첫 이슈', '--file', str(image), '--file', str(table),
+                     stdin='@trial:b16\n\n![p](그림.png)\n') == '@issue:1\n'
+        issue = project.issues.get(1)
+        assert (issue.title, issue.files) == ('첫 이슈', ['a.csv', '그림.png'])
+        assert issue.text.startswith('@trial:b16\n\n![p](files/그림.png)')
+        assert project.issues.file(1, '그림.png').read_bytes() == PNG + b'\r\n--x\r\n'
+        write('close', '1', 'supported', '-m', 'it holds', stdin='not read')
+        write('note', '1', '-m', 'after closing')
+        issue = project.issues.get(1)
+        assert issue.status == 'supported' and 'after closing' in issue.text
+        assert 'not read' not in issue.text
+        assert json.loads(write('reopen', '1', '-m', 'new data', '--json')) == {'id': 1}
+        assert project.issues.get(1).status == 'open'
+        client_main(['show', 'issue:1', '--project', str(project.path)])
+        assert f"folder: {(project.path / 'issues/1/files').resolve()}" in capsys.readouterr().out
+
+    def test_a_refused_issue_writes_nothing(self, project, write, tmp_path):
+        project.issues.add('t', 'x')
+        before = project.issues.get(1).text
+        for args, why in [(('add', 't', '-m', '@trial:no'), '@trial:no'), (('add', ' '), 'title'),
+                          (('add', 't', '--file', str(tmp_path / 'no')), 'Cannot attach'),
+                          (('note', '1'), 'nothing to write'), (('note', '9', '-m', 'x'), 'No issue 9'),
+                          (('close', '1', 'supported'), 'conclusion'),
+                          (('reopen', '1', '-m', 'x'), 'already open')]:
+            with pytest.raises(SystemExit, match=why):
+                write(*args)
+        with pytest.raises(SystemExit):
+            write('close', '1', 'done', '-m', 'x')
+        assert len(project.issues) == 1 and project.issues.get(1).text == before
+
+    def test_edit(self, project, write):
+        project.issues.add('t', '- 한글 one\n- two')
+        assert write('edit', '1', '--old', '- 한글 one\n', '--new', '') == '@issue:1\n'
+        assert project.issues.get(1).text == '- two'
+        with pytest.raises(SystemExit, match='found 0 times'):
+            write('edit', '1', '--old', 'three', '--new', 'x')
+
+    def test_env(self, run, answer):
+        assert 'threads' in run('env') and 'pandas: ' in run('env')
+        assert answer('env')['cpu']['threads'] >= 1
+
+    def test_check(self, project, write):
+        project.issues.add('t', '@trial:b16')
+        assert write('check') == 'No problems\n'
+        project.remove_trial('b16')
+        assert '@issue:1  @trial:b16: ' in write('check')
+
+    def test_references_to_a_collector_and_a_predictor_load_no_data(self, path, worked, run):
+        id = worked.issues.add('refs', '@collector:cv/acc @predictor:full/good')
+        run('issue', 'note', str(id), '-m', '@collector:cv/acc @predictor:full/good')
+        assert 'collector' not in run('issue', 'check')
+        for ref in ('@collector:cv/no', '@predictor:full/no'):
+            with pytest.raises(SystemExit, match=ref):
+                run('issue', 'note', str(id), '-m', ref)
+
+    def test_a_missing_module_is_named(self, project, serve):
+        project.datasets.set('train', pd.DataFrame({'f1': range(8), 't': [0, 1] * 4}))
+        e = project.set_experimenter('cv', 'train', sp=KFold(2))
+        e.collectors.set_collector('m', 'mllabs.collector.MetricCollector', 'mllabs.Connector', params={
+            'output_var': None, 'metric_func': {'__callable__': 'sklearn.metrics.accuracy_score'}})
+        with sqlite3.connect(e.collectors.path / 'collectors.db') as conn:
+            conn.execute("UPDATE collectors SET params = replace(params, 'sklearn.metrics', 'no_such_module')")
+        with announced(project.path, serve(Project(project.path)), 'secret'):
+            with pytest.raises(SystemExit, match='no_such_module.*Start mllabd in the folder'):
+                client_main(['status', '--project', str(project.path)])
+            client_main(['errors', '--project', str(project.path)])
+
+    def test_the_server_file(self, project):
+        path = project.path / '__server.json'
+        with announced(project.path, 'u', 't'):
+            if os.name == 'posix':
+                assert path.stat().st_mode & 0o777 == 0o600
+            with announced(project.path, 'u2', 't2'):
+                assert json.loads(path.read_text())['url'] == 'u2'
+        assert not path.exists()
+
+    def test_the_client_does_not_import_the_library(self):
+        code = ("import sys, mllabs_client; "
+                "sys.exit(bool({'mllabs', 'pandas', 'numpy'} & set(sys.modules)))")
+        assert subprocess.run([sys.executable, '-c', code]).returncode == 0

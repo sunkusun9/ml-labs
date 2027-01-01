@@ -6,7 +6,7 @@ Auto-generated from source docstrings via [mkdocstrings](https://mkdocstrings.gi
 
 | Module | Contents |
 |--------|----------|
-| [Project](project.md) | `Project`, `DataStore`, `TrialStore`, `Probes`, `Probe` |
+| [Project](project.md) | `Project`, `DataStore`, `TrialStore`, `Content`, `Findings`, `Finding`, `Probes`, `Probe` |
 | [Pipeline](pipeline.md) | `PipelineBuilder`, `Pipeline`, `ProcessorSpec`, `ColSelector` |
 | [Experimenter](experimenter.md) | `Experimenter`, `DataCache` |
 | [Trials & Predictors](trials.md) | `Trial`, `TrialGroup`, `GridTrials`, `ListTrials`, `Predictor`, `PredictorStore`, `compare_specs` |

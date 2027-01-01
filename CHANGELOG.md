@@ -7,6 +7,68 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `mllabs agent install` copies the prompt of ML Agent and its skills to the
+  folder you work in: `write-findings`, `write-content` and `publish-notebooks`.
+  Running it again brings them up to date and keeps files that you changed (#193)
+- `project.artifacts` keeps what a project hands out, such as notebooks, tables
+  and model files, in numbered versions. Tables are stored as Parquet and nothing
+  is pickled. Each names what it was made from, and tells when the content it
+  came from has changed. Also `mllabs publish` and `mllabs get`, `@artifact:3` and
+  `@section:eda` in text, and a screen in mllabd (#191)
+- `project.content` is one ordered document per project, of text, references to
+  what the project has, and code. Its
+  table of contents, sections and blocks are read, searched and changed one at
+  a time, also with `mllabs content`. `load` adds many sections from one text,
+  all or none. mllabd shows it with the probes and Trials
+  it refers to in place. It is kept next to the project folder, for git (#191)
+- `project.describe()` and `mllabs describe` write the title and description of
+  a project, which mllabd shows too (#191)
+- mllabd shows findings, and the findings that mention what a screen shows (#191)
+- `project.findings` keeps what was learned: a conclusion in one line, its
+  evidence, how sure it is and topic tags. Findings can be listed, searched and
+  rewritten, also with `mllabs finding`, and are referred to as `@finding:3`
+  (#191)
+- The `mllabs` command asks a running mllabd about its project: `status`, `ls`,
+  `show`, `leaderboard` and `errors`, with `--json`. `mllabs issue` writes
+  issues: `add`, `note`, `close`, `reopen` and `check` (#167)
+- mllabd runs jobs in one process that keeps the project open: `mllabs build`,
+  `exp` and `probe run`, with `wait`, `stop`, `restart` and a log of each job.
+  The Jobs screen shows the progress and log as a job runs.
+  Only one mllabd can serve a project at a time (#167)
+- `project.probes.run()` also takes the function as source code (#167)
+- `mllabs env` and the Environment screen show the CPU threads, memory, GPUs
+  and library versions of the computer mllabd runs on (#192)
+- `mllabd ./prj --create` makes the project if the folder has none (#192)
+- An issue takes results from a probe: `{{probe:name/key}}` in its text becomes
+  the table or number, with a reference to the record it came from (#192)
+- `project.issues.edit()` and `mllabs issue edit` replace a piece of an issue's
+  text (#192)
+- `build`, `exp`, `recollect` and `train` say so when GPUs are given and nothing
+  to run asks for one (#192)
+- `mllabs probe run` shows the tables a probe returned (#192)
+- Creating an Experimenter warns when its splitter gives different folds each
+  time it runs, such as one that shuffles without a `random_state` (#167)
+
+### Changed
+
+- `mlboard` is now `mllabd`, and the `board` extra is `server`: install with
+  `pip install ml-labs[server]` and run `mllabd ./prj`. The old names are gone
+  (#167)
+- `project.status()`, `pending_trials`, `mismatched_trials`, `collect_errors`,
+  `uncollected_trials`, `stale_nodes` and `analysis.metric()` read the
+  project's records only. They no longer load a dataset (#167)
+
+### Fixed
+
+- Interrupting a run with several workers stops them at once. It used to wait
+  up to 10 seconds for each (#167)
+- An Experimenter keeps the folds it was created with. They were recomputed
+  each time it was opened, so a splitter without a seed gave other folds and
+  results from different folds could be mixed. An Experimenter written by an
+  earlier version still recomputes them until its data is moved (#167)
+
 ## [0.13.0] - 2026-12-31
 
 The reasoning behind an experiment is kept in the project too: issues for

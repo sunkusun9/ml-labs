@@ -32,6 +32,16 @@ ERROR = 'error'
 
 
 def _source_of(func):
+    if isinstance(func, str):
+        code = textwrap.dedent(func)
+        try:
+            body = ast.parse(code).body
+        except SyntaxError as e:
+            raise ValueError(f"The code of the probe is not valid Python: {e}") from e
+        if len(body) != 1 or not isinstance(body[0], ast.FunctionDef) or body[0].decorator_list:
+            raise ValueError("The code of a probe is one function defined with def, "
+                             "with its imports inside and no decorator")
+        return code
     if not isinstance(func, types.FunctionType) or func.__name__ == '<lambda>':
         raise TypeError(f"A probe is a function defined with def, got {func!r}")
     try:

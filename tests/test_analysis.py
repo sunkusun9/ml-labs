@@ -82,9 +82,10 @@ class TestAggFolds:
 
 
 class TestMetricAnalyzer:
-    def test_project_entry_uses_the_managed_experimenter(self, project, analyzer):
+    def test_project_entry_gives_what_the_experimenter_gives(self, project, analyzer):
         assert isinstance(analyzer, MetricAnalyzer)
-        assert analyzer.experimenter is project.experimenters['cv']
+        held = MetricAnalyzer(project.experimenters['cv'], 'acc')
+        pd.testing.assert_frame_equal(analyzer.leaderboard(), held.leaderboard())
 
     def test_unknown_names(self, project):
         with pytest.raises(KeyError):

@@ -32,6 +32,9 @@ Project(path, cache_maxsize)         경로·데이터·캐시 소유 + 관리 �
   ├─ analysis ──metric(exp, col)──► MetricAnalyzer  수집된 결과를 읽어 요약·비교 (저장 없음)
   │           ──stacking(exp, col)─► StackingAnalyzer  블렌드 채점
   ├─ issues ──Issues──►             가설·결론 기록 (issues/{id}/issue.md). `@kind:name`으로 프로젝트 객체를 가리킴
+  ├─ findings ──Findings──►         알아낸 것 (findings/{id}.md). 방향을 정할 때와 콘텐츠를 쓸 때 본다
+  ├─ content ──Content──►           글과 코드로 된 문서 하나 ({폴더 이름}_content/). 절·블록 단위로 읽고 고친다
+  ├─ artifacts ──Artifacts──►       밖에 내놓는 완성품 (artifacts/{id}/v{n}/). 올리는 일이 publish
   ├─ TrialStore                     Trial 정의 + 실행 이력 (프로젝트 전역 — 결과 비교가 목적)
   ├─ ProjectStore                   이름 목록만 (experimenters / trainers)
   ├─ experimenters{name: Experimenter}   CV 실험 (exp/{name}/) — Trial을 평가
@@ -233,7 +236,8 @@ PipelineBuilder  — 가변. grps 계층, SQLite(pipeline.db), set_grp/set_node
 - **레지스트리**: `experimenters`/`trainers` — `{name: 객체}`. 접근할 때마다 `list_*()`를 훑어 **아직 안 들고 있는 이름만** 연다(`datasets`를 주입해서 — 각자 저장된 이름+버전을 꺼냄). `list_experimenters()`/`list_trainers()`는 이름만 답하는 싼 질문이라 별개로 남는다
   - **`set_*`가 만든 객체가 곧 레지스트리가 돌려주는 객체다** — "안 들고 있는 것만 연다"의 요점이 이것. 한 디렉토리에 살아있는 인스턴스가 둘이면 각자 자기 Collectors와 노드 캐시를 들고 있어서, 노드 모델과 출력 캐시는 다른 쪽이 다시 만들어도 옛것이 남는다
   - 그래서 "다 훑었나" 플래그가 없다 — dict는 **내가 든 것** 하나만 뜻한다. 접근할 때 색인에서 빠진 이름은 버리고, 든 것이 옛것인지는 보지 않는다(다음 작업이 시작할 때 본다 — "작업 lock" 섹션)
-  - **조회 메소드는 든 것이 옛것이면 새로 열어서 답한다**(`_current_experimenter`/`_current_trainer`) — `status`/`pending_trials`/`mismatched_trials`/`stale_nodes`/`uncollected_trials`/`collect_errors`/`get_collector`/`analysis.metric`/`dry_run`. 새로 연 것은 보관하지 않고, 든 객체도 바꾸지 않는다
+  - **기록만 필요한 조회는 Experimenter/Trainer를 열지 않는다**(`_experimenter_records`/`_trainer_records`, "기록 조회" 섹션) — `status`/`pending_trials`/`mismatched_trials`/`stale_nodes`/`uncollected_trials`/`collect_errors`/`analysis.metric`. 매번 디스크에서 새로 읽으므로 든 것이 옛것인지도 상관없다
+  - 객체나 데이터가 필요한 조회(`get_collector`/`analysis.stacking`/`dry_run`)는 든 것이 옛것이면 새로 열어서 답한다(`_current_experimenter`/`_current_trainer`). 새로 연 것은 보관하지 않고, 든 객체도 바꾸지 않는다
 - **`set_experimenter(name, data, data_version=None, pipeline_version=None, exist='error', **kw)` / `set_trainer(...)`**: get-or-create. `exist`는 `set_collector`와 같은 세 모드 — `'error'`(기본, 이미 있으면 `ValueError`), `'skip'`(있으면 그대로 반환), `'replace'`(지우고 무조건 새로 만듦). **`'diff'` 모드는 없다** — `set_grp`/`set_node`의 `'diff'`는 필드 단위 in-place 갱신이라 값싸지만, 여기서 "재생성"은 split 재계산 + provenance 리셋이라(#128) 결과가 같은지 미리 알아보는 것 자체가 다시 만드는 것만큼 비싸다. `sp`/`sp_v`도 ref-spec이 아니라 산 객체라 `==` 비교를 신뢰할 수 없어서 필드 diff가 애초에 성립 안 함
   - `exist='error'`가 기본인 이유는 옛 `add_*`와 호출부 하위호환을 맞추기 위해서가 아니라, 실수로 덮어쓰는 사고를 막는 게 여전히 맞는 기본값이라서다 — `'skip'`/`'replace'`는 명시적 opt-in
   - `'skip'`은 이 프로젝트가 관리하는 이름일 때만 기존 것을 반환한다. 디렉토리는 있는데 색인엔 없는 경우(`stored_at`은 참, `managed`엔 없음)는 "돌려줄 기존 것"이 뭔지 답할 수 없어 그대로 `ValueError` — `'error'`/`'replace'`는 두 경우 다 처리(전자는 거부, 후자는 둘 다 지움)
@@ -262,8 +266,8 @@ PipelineBuilder  — 가변. grps 계층, SQLite(pipeline.db), set_grp/set_node
 - **`chain_trial(src_name, name=None, pipeline_version=None, **overrides)`**: 등록된 Trial 하나에서 파생시켜 바로 등록. `self.trials.get_by_name(src_name)`으로 원본을 찾고(없으면 `KeyError`), `name`이 없으면 `self.trials.next_name(src_name)`으로 채운 뒤 `Trial.chain(...)` → `self.set_trial(...)`로 넘긴다 — freeze gate와 버전 스탬핑이 여느 저작과 똑같이 적용됨. 이름 충돌을 막는 별도 로직은 없다: `next_name`이 이미 등록된 걸 피해가지 않고, `set_trial`의 freeze gate가 유일한 안전망(성공 이력 없는 이름끼리 겹치면 조용히 덮어써진다 — 손으로 지은 이름이 겹칠 때와 같은 리스크)
 - **`error_trials(experimenter=None)`**: Trial 실행 실패를 fold당 dict 하나로 — `trial_name`/`experimenter`/`outer_idx`/`inner_idx`/`pipeline_version`/`data_version` + 평탄화된 `type`/`message`/`traceback`. `Experimenter.error_nodes`의 Trial판이고 **여기 있는 이유는 이력의 주인이 여기라서**(노드 이력은 Experimenter, Trial 이력은 프로젝트). 깨끗하면 `[]`
 - **`status()`**: 프로젝트 현황을 순수 dict로 — `pipeline`(`latest`/`unpublished`), `datasets`(이름별 최신 버전), `experimenters`/`trainers`(이름별 평평한 dict라 `pd.DataFrame(...).T`로 바로 표가 됨). 각 행은 바인딩된 버전과 최신 버전, 노드·Trial·Predictor **개수만** 담는다 — 이름은 아래 목록 메소드들의 몫
-  - 조회만 한다: `unpublished`는 `draft()`와 최신 published를 `_same_definition`으로 비교. 단 fold 그리드가 필요해서 모든 Experimenter/Trainer를 연다
-  - Trial은 `done`/`error`/`partial`/`not_started`/`mismatched` 중 정확히 하나. `error + partial + not_started` = `pending_trials(name)`, `mismatched` = `mismatched_trials(name)` — 판정이 `_pending_folds`와 `_refusal` 하나씩이라 갈라질 수 없다
+  - 조회만 한다: `unpublished`는 `draft()`와 최신 published를 `_same_definition`으로 비교. Experimenter/Trainer를 열지 않는다("기록 조회" 섹션)
+  - Trial은 `done`/`error`/`partial`/`not_started`/`mismatched` 중 정확히 하나. `error + partial + not_started` = `pending_trials(name)`, `mismatched` = `mismatched_trials(name)` — 셋 다 `_trial_states()`를 센다
   - `trials_not_reproducible`은 `done` 중 재현 불가인 수, `trials_uncollected`는 `recollect()`가 채울 Trial 수(`_collect_gaps`, 재현 가능한 것만)
   - Trainer의 노드 수는 `train()`이 만들 노드 기준(`retired` Predictor는 제외)
 - **`pending_trials(experimenter=None)`**: 아직 돌려야 할 등록된 Trial 이름 목록
@@ -291,29 +295,66 @@ PipelineBuilder  — 가변. grps 계층, SQLite(pipeline.db), set_grp/set_node
 - **`remove_trial(name)`**: Trial 하나를 프로젝트에서 완전히 지운다 — 정의(`TrialStore.trials`) + 이력(`experiment_hist`, **모든 experimenter**) + 각 Experimenter가 수집한 데이터와 그 `CollectHist`. Trial은 아티팩트를 안 남기는 대신 흔적이 서로 모르는 store들에 흩어져 있고, **그걸 다 보는 건 Project뿐**이라 여기 있다(단일 store 위의 편의 래퍼가 아니라, 주인 없는 교차 연산에 주인을 준 것)
   - 프로젝트 전역 절반(정의 + 전 experimenter 이력)은 각각 SQL 한 문장이고, Experimenter별 절반은 **`experimenters` 순회** → `Experimenter.remove_trial_result(name)` 위임
   - **대상을 고르는 인자가 없다** — 하나 빼면 프로젝트가 더 이상 정의하지 않는 Trial의 결과가 남고, 그 뒤엔 어느 Experimenter가 아직 들고 있는지 아무도 못 답한다
-  - **레지스트리로 여는 게 요점이다** — 경로로 `Collectors`만 여는 우회는 내가 든 인스턴스가 아니라서, Collector가 메모리에 든 것(미완성 outer의 inner 버퍼, path 없는 `SHAPCollector`의 `_cache`)을 못 지운다. Experimenter를 여는 비용은 `DataFlow.__init__`이 아무것도 안 읽게 된 뒤로(#139) `__exp.db` + `pipeline.pkl` 읽기와 split 재계산뿐
+  - **레지스트리로 여는 게 요점이다** — 경로로 `Collectors`만 여는 우회는 내가 든 인스턴스가 아니라서, Collector가 메모리에 든 것(미완성 outer의 inner 버퍼, path 없는 `SHAPCollector`의 `_cache`)을 못 지운다. Experimenter를 여는 비용은 `DataFlow.__init__`이 아무것도 안 읽게 된 뒤로(#139) `__exp.db` + `pipeline.pkl` + 데이터셋 읽기뿐
   - 특정 Experimenter만 다시 돌리고 싶은 거라면 이게 아니라 `e.remove_trial_result(name)`
 
 ### Issues (`_issues.py`) / 참조 (`_refs.py`)
 가설 → Trial → 결론을 잇는 기록. **`issue.md`가 원본이고 db는 없다** — 판단은 다시 계산할 수 없으므로 db 스키마와 무관한 파일로 두고, 손으로 고쳐도 된다. `prj/`는 전부 `.gitignore` 대상이다.
 
-- `project.issues`: `add(title, body, files)` → 번호 / `note` / `close(id, status, conclusion)` / `reopen(id, reason)` / `get` → `Issue` / `list(status=, ref=)` → dict 리스트 / `file(id, name)` → 경로 / `check()` → 깨진 참조·파일·상태
-- 상태는 `open`/`supported`/`rejected`/`inconclusive`. 노트·결론은 본문 끝에 시각 제목을 달아 이어 붙이고, 앞의 내용은 다시 쓰지 않는다. 머리말 값은 JSON이고 모르는 키는 보존한다
-- **본문의 `@kind:name`이 곧 연결이다** — 별도 링크 테이블이 없고 `list(ref=)`가 파일을 훑는다. 종류: `trial`/`issue`/`data`/`pipeline`/`node`/`exp`/`trainer`/`collector`/`predictor`/`file`/`probe`. 코드 블록·인라인 코드 안은 무시. ASCII 이름이 아니면 `@trial:{이름}`
+- `project.issues`: `add(title, body, files)` → 번호 / `note` / `close(id, status, conclusion)` / `reopen(id, reason)` / `edit(id, old, new)`(정확히 한 번 나오는 부분만 치환, 이미 본문에 있던 참조는 다시 검사하지 않는다) / `get` → `Issue` / `list(status=, ref=)` → dict 리스트 / `file(id, name)` → 경로 / `check()` → 깨진 참조·파일·상태
+- 상태는 `open`/`supported`/`rejected`/`inconclusive`. 노트·결론은 본문 끝에 시각 제목을 달아 이어 붙이고, 앞의 내용은 `edit`로만 바뀐다. 머리말 값은 JSON이고 모르는 키는 보존한다
+- **본문의 `@kind:name`이 곧 연결이다** — 별도 링크 테이블이 없고 `list(ref=)`가 파일을 훑는다. 종류: `trial`/`issue`/`data`/`pipeline`/`node`/`exp`/`trainer`/`collector`/`predictor`/`file`/`probe`/`finding`/`section`/`artifact`. 코드 블록·인라인 코드 안은 무시. ASCII 이름이 아니면 `@trial:{이름}`
 - **쓸 때 검사하고 버전을 박는다**(`ProjectRefs.pin`): `@data:train` → `@data:train/v1`, `@node:std` → `@node:std/v3`(최신 published). 안 박으면 옛 결론이 새 데이터·새 정의에 대한 말이 된다. 나중에 지워진 대상은 본문에 남고 `check()`가 보고한다
 - `Project.resolve('@trial:b16')`: 참조 → 객체. 모든 store를 보는 건 Project뿐이라 여기 있다
+- **`{{probe:이름/키}}`, `{{probe:이름/번호/키}}`는 쓸 때 값으로 바뀐다**(`_value`): 표는 한 줄을 혼자 차지해야 하고 50행까지, 숫자·문자열은 문장 안에. 출처 `@probe:이름/번호`가 같이 적힌다. 볼 때가 아니라 쓸 때 바꾸므로 `issue.md`만으로 읽힌다
 - 첨부(`files={이름: 값}`): 경로·Figure(`savefig`)·DataFrame(CSV). 본문엔 이름만 쓰면 `files/이름` 링크가 되고, 안 쓴 파일은 끝에 붙는다. 이슈 안에서 이름 재사용은 거부
 - 쓰기는 `issues/__lock`을 잡는다 — 노트 하나도 파일 전체를 다시 쓰므로, 안 그러면 동시에 쓴 쪽이 사라진다. 금방 끝나는 일이라 `LOCK_WAIT`(10초)까지 기다린다
+
+### Findings (`_findings.py`)
+알아낸 것 하나가 `findings/{id}.md` 하나 — 결론 한 줄(`conclusion`), `status`, `tags` + 본문(근거, 열린 질문). 이슈는 시간순으로 쌓이고, finding은 **지금 맞다고 보는 것**으로 고쳐 쓴다(이전 내용은 안 남는다).
+
+- `project.findings`: `add(conclusion, text, tags, status)` → 번호 / `update(id, ...)`(준 것만 바꾼다) / `edit(id, old, new)` / `get` → `Finding` / `list(status=, tag=, ref=)`(본문 없이 결론만) / `search(words)`(단어가 다 있는 것과 해당 줄) / `check()`. 삭제 메소드는 없다
+- 상태는 `tentative`/`confirmed`/`overturned`. 뒤의 둘은 결론이나 본문에 참조가 하나는 있어야 하고, 뒤집을 땐 본문을 새로 줘야 한다
+- 저장 형식, 참조 고정, `{{probe:}}`는 이슈와 같은 함수를 쓴다(`_issues.py`의 `probe_value`/`replace_once`/`broken_refs`). 첨부는 없다
+
+### Content (`_content.py`)
+프로젝트당 하나인, 순서 있는 문서. 정의·코드·결과는 프로젝트에 두고 콘텐츠는 참조로 가리킨다 — 한 줄에 혼자 있는 참조는 "여기에 이걸 펼친다", 문장 안의 참조는 언급이다. 목적에 맞는 코드와 표로 완성하는 건 Artifact를 만드는 에이전트의 몫이라 기록을 코드로 바꾸는 규칙을 라이브러리에 두지 않는다. 기록으로 가리킬 수 없는 코드는 직접 쓸 수 있다. 전체를 읽지 않고 필요한 곳만 읽고 고치는 것이 목적이라 모든 메소드가 절이나 블록 단위다.
+
+- `project.content`: `toc(name=, depth=)`/`read(name, block=)` → `Section`·`Block`/`search(words)`(단어가 다 든 블록과 해당 줄)/`check()`, `set_title`/`add`/`update`/`move`/`remove`(목차), `write`/`edit`/`replace`/`insert`/`drop`(내용 — **바뀐 블록 번호를 돌려준다**)
+- 저장은 프로젝트 폴더 **옆**의 `{폴더 이름}_content/`: `content.json`(제목 + 목차 트리)과 절마다 `{name}.md`. git에 남기려고 `prj/` 밖에 두고, 이름에 폴더 이름을 넣어 나란한 두 프로젝트가 같은 콘텐츠를 가리키지 않게 한다. lock은 `{prj}/__lock`이라 콘텐츠 폴더에는 안 생긴다
+- `load(text)`: 글 하나로 여러 절을 끝에 추가한다(`parse_sections`) — `# [이름] 제목`에서 `#`의 수가 깊이, 바로 아래 `> 요약`. 전부 검사한 뒤에 쓰고, 이미 있는 이름은 거부한다
+- 절은 변하지 않는 이름으로, 블록은 절 안의 번호로 가리킨다. 목차 번호는 위치에서 계산한다
+- 블록은 세 종류다(`parse_blocks`): 왼쪽 끝에서 시작하는 ` ```python `이 `code`, 왼쪽 끝에서 시작해 한 줄에 혼자 있는 참조가 `ref`, 그 사이가 `text`. 읽은 형태 그대로 쓴다 — 코드 블록을 코드 없는 글로 `replace`하면 거부한다
+- 쓸 때 이슈처럼 참조를 검사하고 버전을 박으며, 코드는 문법만 검사한다. `{{probe:}}`는 바꾸지 않는다
+
+### Artifacts (`_artifacts.py`)
+프로젝트가 밖에 내놓는 완성품 — 콘텐츠로 만든 노트북 묶음, 임베딩 표, 모델 파일. 올리는 일이 publish다. 이 문서의 다른 곳과 코드(`ArtifactStore`)에서 "아티팩트"는 노드의 `obj.pkl`/`result.pkl`이고 이것과 무관하다.
+
+- `project.artifacts`: `publish(items, title=, to=, note=, sources=)` → `Artifact` / `get(id, version=None)` / `versions(id)` / `list()`(최신 버전만). `to=`는 그 id의 다음 버전이고 이전 버전은 그대로 남는다. 제목만 버전이 아니라 Artifact에 속한다(`artifact.json`). 삭제 메소드는 없다
+- `artifacts/{id}/v{n}/`: `record.json` + `files/`. 임시 폴더에 다 쓴 뒤 lock을 잡고 이름을 바꾸므로 일부만 올라가는 일이 없다
+- 형식은 `_writer`가 정한다: DataFrame은 Parquet, 배열은 `.npy`, 그림은 PNG, 단순 값은 JSON, 경로(문자열도)는 복사. **pickle은 쓰지 않는다** — mllabs 없이도 열려야 해서. 그 밖의 값은 거부
+- `sources`는 참조고 다른 글처럼 버전을 박는다. `@section:`은 버전이 없어서 그 절과 아래 절들의 내용을 `record.json`에 같이 남기고, `outdated`가 지금 내용과 비교한다
+- 라이브러리는 콘텐츠를 파일로 바꾸는 규칙을 갖지 않는다 — 만드는 건 에이전트의 몫이다
+
+`Project.describe(title=, description=)`는 `project.md`에 프로젝트 소개를 쓴다(준 것만 바꾼다). `title`/`description` property로 읽는다. `status()`에는 제목만 나온다.
 
 ### Probes (`_probes.py`)
 Trial이 아닌 빠른 실험의 코드·인자·결과를 프로젝트에 남긴다. 함수는 `def f(prj, **인자)`이고 `{이름: 값}`을 돌려준다.
 
-- `project.probes`: `run(name, func=None, **params)` → `Probe`(실패하면 기록하고 다시 던진다) / `run_many(name, func=None, params=[...])` → 리스트(차례로 실행, 실패해도 계속) / `get(name, number=None)` / `list(name=None)` / `names()`. `func`를 생략하면 최신 기록의 코드를 쓴다
+- `project.probes`: `run(name, func=None, **params)` → `Probe`(실패하면 기록하고 다시 던진다) / `run_many(name, func=None, params=[...])` → 리스트(차례로 실행, 실패해도 계속) / `get(name, number=None)` / `list(name=None)` / `names()`. `func`를 생략하면 최신 기록의 코드를 쓴다. 소스 문자열도 받는다(함수 하나만)
 - `probes/{name}/{n}/`: `code.py` + `record.json`(상태·인자·시각·에러·단순 값) + `files/`(pickle/PNG/복사한 파일). 실행마다 새 번호, 덮어쓰지 않는다. 삭제 메소드는 없다
 - **저장한 코드가 곧 실행한 코드다** — 넘겨받은 함수가 아니라 소스를 빈 네임스페이스에서 `exec`한 것을 부른다. 그래서 바깥 이름은 안 보이고, 돌리기 전에 `symtable`로 찾아 한 번에 거부한다. 직접 만든 `.py`의 import도 거부(코드가 안 남으므로) — 설치 위치(site-packages, editable 설치의 소스 폴더)로 구분
 - 같은 프로세스에서 돌므로 이미 import된 모듈은 다시 로딩되지 않고, 그 모듈의 전역 설정도 공유된다
 - 저장할 수 없는 값 하나 때문에 나머지를 잃지 않는다 — 경고하고 그 값만 `not stored`
 - 참조는 `@probe:name` → `@probe:name/3`(쓸 때의 최신 번호)
+
+### 기록 조회 (`_records.py`)
+데이터 없이 디렉토리의 기록만으로 답하는 조회. `ExperimenterRecords(path, trial_store, datastore)`/`TrainerRecords(path)`는 데이터셋을 드는 자리가 없다(`datastore`는 Collector 레지스트리를 조립할 때만 넘긴다).
+
+- **판정은 `ExperimenterQueries`/`TrainerQueries` 한 곳에 있고 `Experimenter`/`Trainer`도 이걸 상속한다** — `_pending_folds`/`_refusal`/`_collect_gaps`/`stale_nodes`/`collect_errors`/`uncollected_trials`/`error_nodes`, Trainer는 `_nodes_for`/`_reach_of`/`stale_nodes`. 그래서 `pending_trials`와 `exp()`가 갈라질 수 없다. 상속하는 쪽이 내놓을 것은 `_fold_counts`(outer별 inner 수)와 store들뿐
+- `_trial_states()` → `{이름: 'done'|'error'|'partial'|'not_started'|'mismatched'}` — `status`/`pending_trials`/`mismatched_trials`가 이걸 센다. 이력을 한 번에 읽는다
+- fold 수는 저장된 `split_indices`로 센다. 없으면 splitter의 `get_n_splits()`, 데이터가 있어야 셀 수 있는 splitter면 `ValueError`(추측하지 않는다)
+- `collectors`는 처음 쓸 때 조립한다 — 프로젝트 밖 모듈의 metric 함수를 import하므로, 안 쓰는 조회까지 그 모듈을 요구하지 않게
 
 ### 작업 lock (`_lock.py`)
 Experimenter/Trainer 디렉토리를 바꾸는 작업은 한 번에 하나다. 조회는 lock을 안 잡고, 여는 것(`load_*`)은 디스크에 아무것도 안 쓴다.
@@ -323,7 +364,6 @@ Experimenter/Trainer 디렉토리를 바꾸는 작업은 한 번에 하나다. �
   - 잡은 뒤 파일이 지워진 것이면(같은 파일인지 `samestat`) 다시 잡는다
 - **`@operation`**: `set_pipeline`/`_move_data`/`reset_nodes`/`build`/`exp`/`recollect`/`remove_trial_result`, `train`/`remove_predictor`/`purge_retired`/`save`, `Collectors`의 `set_collector`/`remove_collector`/`remove_results`(Experimenter의 `_operation`을 넘겨받는다. 단독 레지스트리는 lock이 없다). `Project.promote`는 Trainer의 `_operation`을 직접 연다
 - **`change_id`**(meta 컬럼): 작업이 시작할 때 NULL로 비우고 끝날 때 새 id를 적는다. lock을 잡은 뒤 자기가 아는 값과 다르거나 NULL이면 `_reopen()` — 객체는 그대로 두고 내용을 전부 다시 읽는다. NULL이 "끝나지 않은 작업"이라서, 작업 도중에 연 객체와 죽은 작업 뒤에 남은 객체도 다시 읽는다
-  - Experimenter는 데이터 바인딩과 splitter가 그대로면 가진 split을 유지한다(seed 없는 splitter는 다시 계산하면 fold가 바뀐다)
 - 여럿에 걸친 작업(`publish_pipeline`/`update_data`/`remove_trial`)은 대상의 lock을 전부 잡은 뒤에 시작한다(`Project._operate_on`). 이미 있는 Trial의 재정의도 모든 Experimenter의 lock이 필요하고, 새 Trial은 필요 없다
 - `removing(path, owner)`: lock을 잡고 디렉토리 내용을 지운다. 색인·이력 삭제도 그 안에서 한다
 - `Project.build`/`exp`/`recollect`/`train`은 lock을 잡은 뒤에 OS 로그를 연다 — 반대로 하면 거부될 호출이 실행 중인 쪽의 `master.log`를 비운다
@@ -428,6 +468,8 @@ trial_seq(id)  -- 오토인크리먼트뿐, next_name()의 전역 카운터
 - 저장/로드: meta/splitter는 **그 Experimenter의 `{exp_path}/__exp.db`**(`_experimenter_store.py`) — `experimenter(name PK, data_name, data_version, title, pipeline_version, splitters BLOB)`. 프로젝트 전역 experimenter db는 없다
   - **`pipeline_version`이 NULL인 경우는 채택 전(`Pipeline.empty()`)뿐이다.** draft는 이제 채택 자체가 안 되고, 프로젝트 안에서는 `set_experimenter`가 곧바로 최신 published(아무것도 빌드 안 했으면 v0)를 채택시켜서 이 상태가 관측되지 않는다 — standalone에서 `set_pipeline` 없이 돌릴 때만 남는다(그때는 Trial 스탬프도 `None`이라 게이트가 공허 통과한다)
   - splitter 객체(`sp, sp_v, splitter_params`)는 ref-직렬화 불가라 컬럼이 아니라 **BLOB**(pickle)
+  - **계산된 `split_indices`도 그 BLOB에 같이 있고, 열 때 그대로 쓴다** — seed 없는 splitter는 다시 계산하면 fold가 바뀌어 옛 결과와 섞인다. `_move_data`는 인덱스와 `data_version`을 한 트랜잭션에 쓴다(인덱스가 그 버전의 행을 가리키므로). BLOB에 없으면 다시 계산한다
+  - 생성자는 split을 두 번 계산해서 다르면 경고한다 — 저장해도 다시 만들 때는 같은 fold가 안 나오므로. `random_state`를 들여다보지 않는 이유는 직접 만든 splitter와 `RandomState` 객체를 놓쳐서
 
 ### DataCache (`_cache.py`)
 - `cachetools.LRUCache` 기반, 용량(bytes) 단위 관리. 크기는 `_get_data_size`가 **`DataWrapper`면 `.data`를 벗겨서** 잰다(pandas/cudf `memory_usage(deep=True)`, polars `estimated_size()`, numpy `nbytes`) — 캐시에 들어가는 건 대부분 wrapper라 벗기지 않으면 전부 `sys.getsizeof` ≈ 48바이트로 잡혀 예산이 안 찬다. `Project`가 소유(`project.cache`)해서 모든 Experimenter/Trainer가 공유
@@ -696,7 +738,7 @@ Collector가 요약하지 않는 이유: 저장된 fold만 보여서 빠진 fold
 Stacking/ProcessCollector의 합치기는 요약이 아니라 메타 모델 입력 조립/앙상블이라 Collector에 있다.
 
 - **`Project.analysis`** (`ProjectAnalysis`, `_entry.py`): 이름을 객체로 바꾸는 얇은 입구. `metric(experimenter, collector)`가 부를 때마다 새 `MetricAnalyzer`를 만든다
-- **`MetricAnalyzer(experimenter, collector)`** (`_metric.py`): Experimenter 객체 + Collector 이름을 받는다 → Project 없이 연 Experimenter에서도 쓴다. `MetricCollector`가 아니면 `TypeError`, 미등록이면 `KeyError`
+- **`MetricAnalyzer(experimenter, collector)`** (`_metric.py`): Experimenter 또는 `ExperimenterRecords` + Collector 이름을 받는다(입구는 후자를 넘긴다) → Project 없이 연 Experimenter에서도 쓴다. `MetricCollector`가 아니면 `TypeError`, 미등록이면 `KeyError`
   - `folds(trials=None)` / `summary(trials=None, inner='mean', outer='mean')` — `trials`는 이름 하나 또는 리스트(정규식 아님)
   - **`compare(base, trials=None, split='test', ascending=False)`**: 기준 Trial과 outer fold별 비교(inner는 먼저 평균) — 점수 + `compare_folds`의 세 컬럼 + `missing_folds`. 빠진 fold가 있는 Trial은 차이를 비우고 맨 아래, 기준에 빠진 fold가 있으면 `ValueError`
   - `leaderboard(params=True)`: 나온 Trial 중 **같은 processor끼리** 값이 다른 params를 `param:{이름}` 컬럼으로 붙인다(`compare_specs`). 다른 processor의 Trial은 자기가 지정한 값만 보인다
@@ -930,6 +972,7 @@ Trial은 기록이다 — 버전이 바뀌어도 지우거나 다시 돌리지 �
   - `resolve_node_adapter(processor, adapter_spec)`: `adapter_spec` 있으면 `resolve_instance(adapter_spec)`, 없으면 `get_adapter(processor)`(processor 클래스명 기반 디폴트 — 문자열이면 `rpartition('.')[-1]`로 bare/`"module.ClassName"` 둘 다 처리, 클래스/인스턴스면 `.__name__`/`.__class__.__name__`)
   - GPU 판정(`need_gpu`)도 이 함수로 resolve — Trial은 `_make_jobs`가, 노드는 `_make_node_jobs`가 job 생성 시점에 이름당 1회 resolve해 `Job.need_gpu`에 박아 넣는다(executor 쪽엔 GPU 판정 캐시가 없다 — job 리스트가 이미 분류돼 있음)
   - **GPU 파라미터 주입도 같은 판정을 쓴다** — 각 어댑터의 `get_params`는 `gpu_id_list`가 있고 `get_gpu_usage(params) != GPU_NO`일 때만 `inject_gpu_id`를 부른다. CPU로 판정된 job도 GPU를 가진 프로세스에서 돌 수 있어서(단일 프로세스, 유휴 GPU 워커) 프로세스에 GPU가 있다는 것만으로는 근거가 안 된다
+  - GPU를 받았는데 `need_gpu`인 job이 하나도 없으면 `_common.note_unused_gpu`가 `logger.info`로 알린다(기본 로거는 `warning`을 화면에 안 보여줘서)
 - **CPU 스레드 분배(`n_threads`)**: `_execute_multi`가 `가용 코어 // 워커 수`(최소 1)를 `ProcessWorker`에 넘기고, `get_params(..., n_threads=)`로 어댑터에 닿는다. LightGBM/XGBoost는 `n_jobs`, CatBoost는 `thread_count`에 넣되 **사용자가 스레드 수를 (별칭으로라도) 지정했으면 안 건드린다**. 워커마다 전 코어를 잡으면 서로 밀어내 수십 배 느려지기 때문. 단일 프로세스는 `None` — 라이브러리 기본값 그대로. `get_fit_params`에는 안 넘어간다
 - **레지스트리** (`adapter/__init__.py`): `MODEL_ADAPTERS`(모델명→인스턴스), `get_adapter(model_or_name)`. `NNAdapter`는 TF를 top-level import하므로 **지연 로드** — `_LAZY_ADAPTERS`(`NNClassifier`/`NNRegressor`)로 first-use 시 인스턴스화·캐시, 모듈 `__getattr__`로 `NNAdapter` 심볼 노출 → `import mllabs`가 TF를 끌어오지 않음
 
@@ -961,7 +1004,7 @@ Trial은 기록이다 — 버전이 바뀌어도 지우거나 다시 돌리지 �
   - `resolve_ref_values(value)`: params 값 재귀 해석 — `{"__callable__": "mod.fn"}`→**호출 안 하고** 그 객체 참조(metric_func 등), `{"__ref__": ..., "__params__": {...}}`→인스턴스화, 문자열/스칼라는 그대로. `set_grp`/`set_node`/`set_collector`의 params에 적용
 - **_project_store.py**: `ProjectStore` — `{project}/project.db`, `experimenters(name PK)`/`trainers(name PK)` **이름 목록만**. 등록/해제는 `Project.set_*`/`remove_*`가 함 — 직접 생성한 Experimenter/Trainer는 어느 색인에도 안 들어간다. 그게 곧 "이 프로젝트 소속인가"라서, "그 경로가 찼는가"(`stored_at`)와는 **다른 질문**이다
 - **_experimenter_store.py**: `ExperimenterStore(path)` — **Experimenter 하나 전용** `{path}/__exp.db`. meta 행 + splitter BLOB + `save_pipeline(pipeline)`/`load_pipeline()`(`_common`에 위임). `fetch`/`load_splitters`/`remove`는 행이 하나뿐이라 `name` 생략 가능
-- **_trainer_store.py**: `TrainerStore(path)` — Trainer판 동형. `{path}/__trainer.db`, `trainer(name PK, data_name, data_version, pipeline_version, splits BLOB)`. Experimenter판과 다른 점 둘: splits 블롭에 **`split_indices`가 같이** 들어감(splitter가 없을 수도 있고, 학습된 fold와 정확히 같아야 해서), `title`이 **없음**(다른 Trainer와 비교할 일이 없어 라벨이 불필요)
+- **_trainer_store.py**: `TrainerStore(path)` — Trainer판 동형. `{path}/__trainer.db`, `trainer(name PK, data_name, data_version, pipeline_version, splits BLOB)`. Experimenter판과 다른 점: splitter가 없을 수 있고(그때 `split_indices`는 `None`), `title`이 **없음**(다른 Trainer와 비교할 일이 없어 라벨이 불필요)
   - **`save(meta)`가 `INSERT OR IGNORE` + `UPDATE`인 이유**(양쪽 store 공통): meta 컬럼만 나열한 `INSERT OR REPLACE`는 같은 행의 BLOB(splitters/splits)을 NULL로 날려버린다
 - **_common.py**: Experimenter/Trainer 공용 — `require_built_pipeline`, `require_published_pipeline`(양쪽 공용 채택 게이트 — draft만 거부), `resolve_common_status`, `save_pipeline(path, pipeline)`/`load_pipeline(path)`(`{path}/pipeline.pkl`, 없으면 `None`), `error_payload`, `utc_now()`(ISO-8601 UTC, 초 단위 — `CollectHist.collect_date`/`node_hist`·`experiment_hist`의 `recorded_at`이 공유하는 시점 포맷)
 - **_describer.py**: desc_spec, desc_pipeline, desc_node, compare_specs
@@ -1044,7 +1087,12 @@ Trial은 기록이다 — 버전이 바뀌어도 지우거나 다시 돌리지 �
                                     # 이 프로젝트가 무엇을 관리하나(멤버십). 나머지는 각자 디렉토리에
   trials.db                         # trials + experiment_hist
   issues/{id}/issue.md              # Issues — 머리말 + 본문 + 노트 + 결론. 첨부는 {id}/files/
+  project.md                        # Project.describe — 제목 + 설명
+  ../{폴더 이름}_content/           # Content — content.json + {절 이름}.md. 프로젝트 폴더 옆(git에 남긴다)
+  findings/{id}.md                  # Findings — 머리말(결론·상태·태그) + 본문
+  artifacts/{id}/v{n}/              # Artifacts — record.json + files/. 제목은 {id}/artifact.json
   probes/{name}/{n}/                # Probes — code.py + record.json + files/
+  jobs/{n}/                         # mllabd의 작업 기록 — job.json + log.txt
   data/                             # DataStore — 이름별 버전 데이터셋. 각자 디렉토리엔 이름+버전만
     data.db                         #   versions(name, version, ...) / columns(name, version, col, ...)
     {name}/v{n}.pkl                 #   버전마다 하나
@@ -1107,20 +1155,30 @@ Trial은 기록이다 — 버전이 바뀌어도 지우거나 다시 돌리지 �
 - **NodeStore는 project 전역이 아니라 Experimenter/Trainer 하나당 하나** — 프로젝트 전역 노드 이력 레지스트리는 없다. `Experimenter.node_store`/`Trainer.node_store`가 생성자에서 자기 base path로 만들어 모든 fold가 공유
 
 ## 패키지 정보
-- PyPI 패키지명: `ml-labs`, Python 패키지: `mllabs/`, `mlboard/`
+- PyPI 패키지명: `ml-labs`, Python 패키지: `mllabs/`, `mllabd/`, 모듈 `mllabs_client.py`
 - `pyproject.toml`: setuptools 기반, Python >=3.10
-- optional deps: `xgboost`, `lightgbm`, `catboost`, `shap`, `polars`, `tensorflow`, `board`, `all`, `dev`
-- 릴리즈: `v*` 태그 push → GitHub Actions (`publish.yml`) → 테스트(3.10/3.11/3.12) → mlboard 화면 빌드 → build → PyPI 자동 배포 (OIDC)
+- optional deps: `xgboost`, `lightgbm`, `catboost`, `shap`, `polars`, `tensorflow`, `parquet`, `server`, `all`, `dev`
+- 릴리즈: `v*` 태그 push → GitHub Actions (`publish.yml`) → 테스트(3.10/3.11/3.12) → mllabd 화면 빌드 → build → PyPI 자동 배포 (OIDC)
 
-## mlboard (프로젝트를 브라우저로 보는 앱)
-`mlboard ./prj`(`python -m mlboard`). 이슈만 쓸 수 있고 나머지는 읽기만 한다. `mllabs`는 이 패키지를 모른다.
+## mllabd (프로젝트 서버)
+`mllabd ./prj`(`python -m mllabd`). 조회와 이슈 쓰기는 서버가 직접 하고, 실행은 작업 프로세스에 맡긴다. `mllabs`는 이 패키지를 모른다. 한 프로젝트에 서버는 하나다(`jobs/__lock`).
 
-- `app.py`: FastAPI. `open_project`가 `project.db`를 확인한 뒤 `Project`를 연다(`Project(path)`는 없는 경로를 만들어 버리므로). Experimenter를 열면 데이터셋을 읽으므로 어느 화면도 열지 않는다
-  - 핸들러는 전부 `async def` — `Project`를 한 스레드에서만 쓰기 위해서다
+- **`jobs.py`**(서버 쪽)/**`process.py`**(작업 프로세스): 프로젝트를 연 채로 유지되는 프로세스 하나가 작업을 하나씩 차례로 실행한다. 종류는 `build`/`exp`/`probe` — 전용 명령이 없는 일은 전부 probe로 한다(함수가 열려 있는 `prj`를 받는다)
+  - 첫 작업 때 띄우고, 죽거나 `restart()`면 다음 작업이 새로 띄운다. 고친 코드는 재시작해야 반영된다
+  - 기록은 `jobs/{n}/job.json` + `log.txt`. 상태는 `queued`/`running`/`done`/`failed`/`stopped`(사용자가 멈춤)/`interrupted`(서버가 끝남). 서버가 시작할 때 남아 있는 앞의 둘은 `interrupted`로 바꾼다
+  - 중단은 SIGINT, `STOP_WAIT`초 안에 안 끝나면 프로세스 그룹째 kill(워커까지). 새 세션(`setsid`)이라 터미널의 Ctrl+C는 서버만 받는다. 파이프가 닫히면 스스로 끝나므로 서버가 죽어도 남지 않는다
+  - `JobLogger`를 `DefaultLogger`의 공유 인스턴스로 끼운다 — probe 안에서 부른 `prj.exp()`도 진행 상황이 보인다
+  - 실행은 토큰이 있어야 한다(Origin만으로는 안 된다 — 같은 컴퓨터의 다른 사용자가 꾸며낼 수 있어서)
+
+- `app.py`: FastAPI. `open_project`가 `project.db`를 확인한 뒤 `Project`를 연다(`Project(path)`는 없는 경로를 만들어 버리므로, 새로 만드는 건 `mllabd DIR --create`뿐). Experimenter를 열면 데이터셋을 읽으므로 어느 화면도 열지 않는다
+  - 핸들러는 전부 `async def` — `Project`를 한 스레드에서만 쓰기 위해서다. `/api/env`(`environment.py`)만 `def`다: `Project`를 안 쓰고 `nvidia-smi`를 기다린다
   - `127.0.0.1`에서만 듣고, 다른 Host와 다른 Origin의 쓰기를 거부한다. 본문의 HTML은 실행하지 않고, 래스터 이미지가 아닌 첨부는 내려받게만 한다
-- `records.py`: Trial·Experimenter·파이프라인·데이터셋·Trainer 조회. 각 store만 읽는다(`project.experimenters`/`status()`/`analysis`는 Experimenter를 열므로 쓰지 않는다). fold 수는 저장된 splitter의 `get_n_splits()`로 세고, 데이터가 있어야 셀 수 있는 splitter면 이력에 나온 fold 수로 대신한다
-- `frontend/`: React + Vite + Mantine(JSX, 해시 라우팅), 화면 언어는 영어. `npm run build`가 `mlboard/static/`에 쓴다 — git에는 없고 패키지에는 들어가므로, 소스로 쓸 땐 한 번 빌드해야 한다
-- 테스트는 `tests/test_mlboard.py`(API). 화면은 CI에서 빌드만 확인한다
+- `records.py`: Trial·Experimenter·파이프라인·데이터셋·Trainer 조회. 각 store와 `ExperimenterRecords`만 읽는다(`project.experimenters`는 데이터를 읽으므로 쓰지 않는다). `leaderboard`(와 `project.status()`)만 Collector를 조립하고 나머지는 안 한다 — metric 함수의 모듈이 서버에 없어도 화면은 나와야 한다. `show()`는 참조 하나를 조회로 바꾼다(`Project.resolve`는 Experimenter를 열어서 안 쓴다)
+- `__main__.py`: 떠 있는 동안 `{prj}/__server.json`(주소·토큰·pid, 0600)을 둔다. 토큰이 틀리면 401 — 남은 파일이 다른 프로젝트의 서버를 가리켜도 그 답을 쓰지 않게. 읽기는 토큰 없이도 된다(브라우저). 쓰기는 맞는 토큰(명령)이나 같은 Origin(브라우저)이 있어야 한다
+- **`mllabs_client.py`**(명령 `mllabs`): 서버에 묻고, 이슈를 쓰고, 작업을 맡기는 터미널 명령. 조회는 모든 종류가 `ls`/`show`를 쓰고, `issue`/`finding` 아래에는 거기에만 있는 동작만 둔다. 표준 라이브러리만 쓰고 `mllabs`를 import하지 않으며(시작이 느려지므로 패키지 밖의 모듈), 프로젝트를 직접 열지 않는다. `--json`은 서버의 답 그대로, 실패는 stderr와 종료 코드 1
+- **`agent/`**: ML Agent의 프롬프트(`agents/ml-agent.md`)와 스킬(`skills/`). `mllabs agent install`이 작업 폴더의 `.claude/`로 복사한다 — 원본은 여기고, 이 저장소의 `.claude/`에 설치된 사본은 git에 없다. 설치한 내용의 해시를 `mllabs-agent.json`에 남겨서, 그 뒤에 사용자가 고친 파일은 `--force` 없이는 덮어쓰지 않는다. 명령을 바꾸면 여기 적힌 명령도 고친다(`tests/test_agent_files.py`가 이름만 확인한다)
+- `frontend/`: React + Vite + Mantine(JSX, 해시 라우팅), 화면 언어는 영어. `npm run build`가 `mllabd/static/`에 쓴다 — git에는 없고 패키지에는 들어가므로, 소스로 쓸 땐 한 번 빌드해야 한다
+- 테스트는 `tests/test_mllabd.py`(API와 `mllabs` 명령), `tests/test_jobs.py`(작업 프로세스). 화면은 CI에서 빌드만 확인한다
 
 ## mllabs.nn 패키지
 - `NNClassifier`, `NNRegressor`: sklearn-compatible TF/Keras 기반 추정기

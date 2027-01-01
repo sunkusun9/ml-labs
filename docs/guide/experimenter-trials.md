@@ -23,6 +23,8 @@ e = project.set_experimenter(
 
 The name is the identity: it is the directory under `exp/` and the key under which every fold outcome is filed in the `TrialStore`.
 
+The folds are computed once, when the Experimenter is created, and stored with it: reopening gives the same ones. A splitter that shuffles without an integer `random_state` gives other folds each time it runs, so creating the Experimenter again would not reproduce them. Creating one with such a splitter warns.
+
 !!! warning "A taken name raises by default"
     Constructing an Experimenter recomputes the splits and writes fresh state, so doing that over an existing one restarts it rather than resuming. `set_experimenter` therefore refuses a taken name unless told otherwise: `exist='skip'` returns the existing one (safe to re-run in a notebook cell), `exist='replace'` deletes it and starts over. An existing one can also be reached directly:
 
@@ -47,7 +49,7 @@ e.set_pipeline(p.build())
 e.pipeline_version
 ```
 
-`set_pipeline` takes an already-built `Pipeline` object, not a version number. Moving from one version to another diffs them and deletes exactly the node artifacts the change invalidated — see [State Model](../concepts/state-model.md). Trials are left alone.
+`set_pipeline` takes an already-built `Pipeline` object, not a version number. Moving from one version to another diffs them and deletes exactly the node files the change invalidated — see [State Model](../concepts/state-model.md). Trials are left alone.
 
 The adopted Pipeline is saved into the run's own directory, so reopening restores it without a `Project`.
 
@@ -118,7 +120,7 @@ Keep hand-written names clear of that `{prefix}{number}` form: a minted name doe
 !!! warning "A Trial's name is its identity"
     `TrialStore` is project-wide and keyed by name, so a name is what history, results and every run's reference to it all hang on. Give a new configuration a new name.
 
-A name that already ran successfully somewhere is frozen — `set_trial` raises rather than redefine it. The history is keyed by name and a Trial leaves no artifact, so a redefinition would silently leave the old results describing a definition that never produced them. Change one by giving it a new name, or `project.remove_trial(name)` to give up the results with it.
+A name that already ran successfully somewhere is frozen — `set_trial` raises rather than redefine it. The history is keyed by name and the model of a Trial is not kept, so a redefinition would silently leave the old results describing a definition that never produced them. Change one by giving it a new name, or `project.remove_trial(name)` to give up the results with it.
 
 ### Deriving one Trial from another
 
