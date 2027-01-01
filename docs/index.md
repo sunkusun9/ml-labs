@@ -40,9 +40,9 @@ Three ideas run through all of it:
 
 **Definitions are declarations, not objects.** A node names its processor as `"module.ClassName"`, its inputs as a DSL string, its parameters as plain data. Nothing is imported or instantiated until the moment it runs — so a pipeline is serializable, and importing `mllabs` never drags in TensorFlow.
 
-**A run owns its state.** An Experimenter or Trainer keeps its splitter, its adopted Pipeline and its artifacts in its own directory, and reopens from that path — `Experimenter.load_experimenter(path, datastore)` needs no `Project`. The data is the exception: a run records only which dataset and version it is bound to, and reads it from a versioned `DataStore`.
+**A run owns its state.** An Experimenter or Trainer keeps its splitter, its adopted Pipeline and its fitted nodes in its own directory, and reopens from that path — `Experimenter.load_experimenter(path, datastore)` needs no `Project`. The data is the exception: a run records only which dataset and version it is bound to, and reads it from a versioned `DataStore`.
 
-**Identity is by value.** There are no content hashes or generation counters. Whether a node's artifact is stale is decided by comparing two Pipeline versions field by field.
+**Identity is by value.** There are no content hashes or generation counters. Whether a fitted node is stale is decided by comparing two Pipeline versions field by field.
 
 ## Where to go next
 

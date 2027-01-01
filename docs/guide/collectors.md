@@ -90,7 +90,7 @@ project.recollect('cv5', collectors=['acc'], trials=['lgb1'], n_jobs=2)
 - Only [reproducible](experimenter-trials.md#moving-to-another-version) Trials are filled in, whatever pipeline version they were defined against. If a node or column a Trial reads has changed since it ran, the new results would not belong with the old ones, so it is skipped, or refused if you name it.
 
 !!! warning "The re-run is a new model"
-    A Trial leaves no artifact, so its model is fitted again. If that fit is not reproducible — no fixed seed, some GPU training — what is filled in comes from a different model than the results collected earlier.
+    The model of a Trial is not kept, so it is fitted again. If that fit is not reproducible — no fixed seed, some GPU training — what is filled in comes from a different model than the results collected earlier.
 
 ## CollectHist — what each Collector did
 

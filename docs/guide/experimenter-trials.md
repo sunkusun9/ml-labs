@@ -49,7 +49,7 @@ e.set_pipeline(p.build())
 e.pipeline_version
 ```
 
-`set_pipeline` takes an already-built `Pipeline` object, not a version number. Moving from one version to another diffs them and deletes exactly the node artifacts the change invalidated — see [State Model](../concepts/state-model.md). Trials are left alone.
+`set_pipeline` takes an already-built `Pipeline` object, not a version number. Moving from one version to another diffs them and deletes exactly the node files the change invalidated — see [State Model](../concepts/state-model.md). Trials are left alone.
 
 The adopted Pipeline is saved into the run's own directory, so reopening restores it without a `Project`.
 
@@ -120,7 +120,7 @@ Keep hand-written names clear of that `{prefix}{number}` form: a minted name doe
 !!! warning "A Trial's name is its identity"
     `TrialStore` is project-wide and keyed by name, so a name is what history, results and every run's reference to it all hang on. Give a new configuration a new name.
 
-A name that already ran successfully somewhere is frozen — `set_trial` raises rather than redefine it. The history is keyed by name and a Trial leaves no artifact, so a redefinition would silently leave the old results describing a definition that never produced them. Change one by giving it a new name, or `project.remove_trial(name)` to give up the results with it.
+A name that already ran successfully somewhere is frozen — `set_trial` raises rather than redefine it. The history is keyed by name and the model of a Trial is not kept, so a redefinition would silently leave the old results describing a definition that never produced them. Change one by giving it a new name, or `project.remove_trial(name)` to give up the results with it.
 
 ### Deriving one Trial from another
 

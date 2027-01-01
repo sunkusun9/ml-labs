@@ -12,7 +12,7 @@ from markdown_it import MarkdownIt
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from mllabs import Project
-from mllabs._refs import find_refs, format_ref, parse_ref, replace_links
+from mllabs._refs import ProjectRefs, find_refs, format_ref, parse_ref, replace_links, split_version
 
 from . import records
 from .environment import environment
@@ -23,6 +23,8 @@ STATIC = Path(__file__).parent / 'static'
 HOSTS = ['127.0.0.1', 'localhost']
 SHOWN_IMAGES = {'image/png', 'image/jpeg', 'image/gif', 'image/webp'}
 TABLE_ROWS = 100
+TABLE_COLUMNS = 30
+TEXT_BYTES = 100_000
 CONTENT_WRITES = {
     'add': (('title', 'summary', 'text', 'under', 'after', 'before'), ('title', 'summary')),
     'update': (('title', 'summary'), ()),
@@ -112,6 +114,45 @@ def _finding(project, id):
             **_mentions(project, 'finding', str(id))}
 
 
+def _table_head(path):
+    from pandas import RangeIndex
+    from pyarrow import Table
+    from pyarrow.parquet import ParquetFile
+    with ParquetFile(path) as stored:
+        schema = stored.schema_arrow
+        index = (schema.pandas_metadata or {}).get('index_columns', [])
+        columns = [c for c in schema.names if c not in index][:TABLE_COLUMNS]
+        batch = next(stored.iter_batches(TABLE_ROWS, columns=columns + [i for i in index if isinstance(i, str)]), None)
+    if batch is None:
+        return Table.from_batches([], schema).to_pandas()[:0]
+    head = batch.to_pandas()
+    if len(index) == 1 and isinstance(index[0], dict):
+        kept = index[0]
+        head.index = RangeIndex(kept['start'], kept['stop'], kept['step'], name=kept['name'])[:len(head)]
+    return head
+
+
+def _artifact_item(artifact, item):
+    path = artifact.file(item['name'])
+    shown = {**item, 'path': str(path.resolve())}
+    if item['kind'] == 'data' and item['size'] <= TEXT_BYTES:
+        shown['text'] = path.read_text(encoding='utf-8')
+    elif item['kind'] == 'table':
+        try:
+            shown['html'] = _table_head(path).to_html(border=0)
+        except Exception as e:
+            shown['error'] = f'{type(e).__name__}: {e}'
+    return shown
+
+
+def _artifact(project, id, version=None):
+    artifact = project.artifacts.get(id, version)
+    return {**artifact._summary(), 'versions': project.artifacts.versions(id),
+            'html': _markdown.render(artifact.note),
+            'items': [_artifact_item(artifact, i) for i in artifact._meta['items']],
+            **_mentions(project, 'artifact', f'{id}/v{artifact.version}')}
+
+
 def _show(project, ref):
     kind, target = parse_ref(ref if ref.startswith('@') else '@' + ref)
     if kind == 'issue' and target.isdigit():
@@ -128,6 +169,18 @@ def _show(project, ref):
         found = _probe(project, name, int(number) if number else None)
         for value in found['values']:
             value.pop('html', None)
+    elif kind in ('artifact', 'section'):
+        kind, target = ProjectRefs(project).pin(kind, target)
+        if kind == 'section':
+            section = project.content.read(target)
+            found = {'number': section.number, 'title': section.title, 'summary': section.summary,
+                     'text': section.source}
+        else:
+            id, version = split_version(target)
+            found = _artifact(project, int(id), version)
+            found.pop('html')
+            for item in found['items']:
+                item.pop('html', None)
     else:
         found = records.show(project, kind, target)
     return {'ref': format_ref(kind, target), **found, **_mentions(project, kind, target)}
@@ -320,6 +373,25 @@ def create_app(project, token=None):
         known, required = CONTENT_WRITES[action]
         fields = _fields(body, ('name', *known), 'name', *required)
         return {'name': fields['name'], 'changed': getattr(project.content, action)(**fields)}
+
+    @app.get('/api/artifacts')
+    async def artifact_list():
+        return project.artifacts.list()[::-1]
+
+    @app.post('/api/artifacts')
+    async def artifact_publish(title: str = Form(None), to: int = Form(None), note: str = Form(''),
+                               source: list[str] = Form([]), files: list[UploadFile] = File([])):
+        artifact = await _received(files, lambda paths: project.artifacts.publish(
+            paths, title=title, to=to, note=note, sources=source))
+        return {'ref': artifact.ref, **artifact._summary()}
+
+    @app.get('/api/artifacts/{id}')
+    async def artifact(id: int, version: int = None):
+        return _artifact(project, id, version)
+
+    @app.get('/api/artifacts/{id}/{version}/files/{name}')
+    async def artifact_file(id: int, version: int, name: str):
+        return _send(project.artifacts.get(id, version).file(name))
 
     @app.get('/api/env')
     def env():

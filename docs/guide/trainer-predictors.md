@@ -94,7 +94,7 @@ t.train([pred], n_jobs=2, logger=logger)
 
 `train()` runs the Pipeline nodes those Predictors read — in topological order — and then the Predictors themselves. Only what is not already built on disk runs, so calling it again after adding a Predictor trains just that one.
 
-Registration is an **upsert**, so a second call is additive: previously trained Predictors keep their definitions and their artifacts.
+Registration is an **upsert**, so a second call is additive: previously trained Predictors keep their definitions and their files.
 
 ```python
 other = Predictor.from_trial(project.trials.get_by_name('xgb1'), experimenter=e.name)
@@ -130,14 +130,14 @@ t.predictor_status('lgb_final')     # 'trained'
 t.predictor_statuses()              # {name: status}
 ```
 
-Three of the four could be read off disk, but `retired` could not: retiring drops the artifacts and leaves the history rows standing, which is exactly what a reset leaves behind. Without the status recorded, a retired Predictor looks like one waiting to be trained, and `train()` would build it back into existence.
+Three of the four could be read off disk, but `retired` could not: retiring drops the files and leaves the history rows standing, which is exactly what a reset leaves behind. Without the status recorded, a retired Predictor looks like one waiting to be trained, and `train()` would build it back into existence.
 
 ## Two stores, on purpose
 
 | | |
 |---|---|
-| `trainers/{name}/` | Pipeline node artifacts and their history |
-| `trainers/{name}/__predictors/` | Predictor artifacts, their history, and the definitions |
+| `trainers/{name}/` | Pipeline node files and their history |
+| `trainers/{name}/__predictors/` | Predictor files, their history, and the definitions |
 
 Separating them tells a node from a Predictor structurally rather than by which history table happened to record it. It is also forced: both are `NodeStore`s, and two in one directory would collide on the `__node_hist.db` filename.
 
@@ -179,7 +179,7 @@ See [Inferencer](../serving/inferencer.md) for serving.
 
 ## Resetting, and retiring
 
-Two things drop a Predictor's artifact, and they are not the same thing.
+Two things drop a Predictor's file, and they are not the same thing.
 
 **Resetting** is asking for a rebuild:
 
@@ -206,14 +206,14 @@ t.stale_nodes(candidate)            # nodes that would be reset
 t.retiring_predictors(candidate)    # Predictors that would end
 ```
 
-Both run the traversal `set_pipeline` acts on, so a preview cannot disagree with the effect. Afterwards there is nothing left to ask — the artifacts are gone, and the staleness went into deciding to delete them.
+Both run the traversal `set_pipeline` acts on, so a preview cannot disagree with the effect. Afterwards there is nothing left to ask — the files are gone, and the staleness went into deciding to delete them.
 
-A Predictor that comes through the switch is **restamped** onto the adopted version: its artifact survived, which means the nodes it reads are defined identically in both versions, so it would train to the same model there. A retired one keeps naming the version it actually trained against, that being the only true thing left to say about it.
+A Predictor that comes through the switch is **restamped** onto the adopted version: its file survived, which means the nodes it reads are defined identically in both versions, so it would train to the same model there. A retired one keeps naming the version it actually trained against, that being the only true thing left to say about it.
 
 Retiring leaves the definition and the history standing, as the record of what was there. Clear them when you want to:
 
 ```python
-t.remove_predictor('lgb_final')     # definition, artifacts, history
+t.remove_predictor('lgb_final')     # definition, files, history
 t.purge_retired()                   # every retired one; returns the names
 ```
 

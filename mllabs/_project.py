@@ -23,6 +23,7 @@ from ._trial_store import TrialStore
 from ._project_store import ProjectStore
 from ._common import error_payload
 from ._content import Content
+from ._artifacts import Artifacts
 from ._findings import Findings
 from ._issues import LOCK_WAIT, Issues, _format, _parse_head
 from ._lock import OperationLock, removing
@@ -81,6 +82,7 @@ class Project:
         self.findings = Findings(self)
         self.content = Content(self)
         self.probes = Probes(self)
+        self.artifacts = Artifacts(self)
         self._pipeline = None
         self._experimenters = {}
         self._trainers = {}

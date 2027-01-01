@@ -18,6 +18,7 @@ pip install ml-labs[shap]       # SHAP value analysis
 pip install ml-labs[polars]      # Polars DataFrame support
 pip install ml-labs[tensorflow]  # Neural network estimators (NNClassifier, NNRegressor)
 pip install ml-labs[pynvml]      # GPU detection via NVML
+pip install ml-labs[parquet]     # Publishing pandas tables as artifacts
 pip install ml-labs[server]      # mllabd, a server to read a project and write its issues in the browser
 pip install ml-labs[all]         # All optional dependencies
 ```
@@ -53,7 +54,7 @@ Project ─────────── directory layout + TrialStore, cache
         └─ to_inferencer() ──► Inferencer     standalone at serve time
 ```
 
-Each run keeps its splitter, its adopted Pipeline and its artifacts in its own
+Each run keeps its splitter, its adopted Pipeline and its fitted nodes in its own
 directory, and reopens from that path without a `Project`. Only the data lives
 elsewhere: a run records which dataset and version it uses, and reads it from
 the project's `DataStore`.

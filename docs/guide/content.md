@@ -1,6 +1,6 @@
 # Content
 
-The content of a project is one ordered document. It tells what was done and points to it: the definitions, code and results stay in the project, and the content refers to them. A notebook, slides or a report is made from it, with the code and figures that suit each.
+The content of a project is one ordered document. It tells what was done and points to it: the definitions, code and results stay in the project, and the content refers to them. A notebook, slides or a report is made from it, with the code and figures that suit each, and published as an [artifact](artifacts.md).
 
 It is made to be changed without reading all of it: look at the table of contents, read the section you need, and change only the piece that has to change.
 

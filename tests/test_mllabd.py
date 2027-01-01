@@ -7,6 +7,7 @@ import sys
 import threading
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import pytest
 from sklearn.model_selection import KFold
@@ -374,6 +375,7 @@ class TestClientCommand:
         worked.issues.add('Other', '')
         worked.probes.run('p', probe)
         worked.findings.add('Shallow wins', '@trial:good', tags=['model'])
+        worked.artifacts.publish({'a': 1}, title='t')
         e = worked.experimenters['cv']
         e.collectors.hist.record('acc', 'good', 0, 0, status='error', info={
             'phase': 'collect', 'type': 'E', 'message': 'm', 'traceback': 'T'})
@@ -549,6 +551,60 @@ class TestClientCommand:
                           (('replace', 'eda', '2', '-m', '```python\nx =\n```'), 'not valid Python')):
             with pytest.raises(SystemExit, match=why):
                 run(*args)
+
+    def test_an_artifact_from_start_to_end(self, project, write, tmp_path):
+        def run(command, *args, **kw):
+            return write(*args, command=command, **kw)
+
+        files = [tmp_path / '1. 데이터.ipynb', tmp_path / 'b.bin']
+        files[0].write_text('{"v": 1}')
+        files[1].write_bytes(bytes(range(256)))
+        project.content.add('data', '데이터', 's', '처음')
+        assert run('publish', *map(str, files), '--title', '노트북 묶음', '--source', 'section:data',
+                   '--source', '@trial:b16', '-m', '-', stdin='두 챕터') == '@artifact:1/v1\n'
+        files[0].write_text('{"v": 2}')
+        assert run('publish', str(files[0]), '--to', '1') == '@artifact:1/v2\n'
+        first = project.artifacts.get(1, 1)
+        assert (first.title, first.note, first.sources) == ('노트북 묶음', '두 챕터', ['@section:data', '@trial:b16'])
+        project.content.write('data', '다시')
+        assert '노트북 묶음' in run('ls', 'artifacts')
+        shown = run('show', 'artifact:1/v1')
+        assert 'b.bin' in shown and '@section:data' in shown.partition('outdated')[2]
+        assert '다시' in run('show', 'section:data')
+
+        out = tmp_path / 'out'
+        assert run('get', 'artifact:1/v1', '--to', str(out)).splitlines() == [str(out / f.name) for f in files]
+        assert (out / 'b.bin').read_bytes() == bytes(range(256)) and (out / files[0].name).read_text() == '{"v": 1}'
+        with pytest.raises(SystemExit, match='Use --force'):
+            run('get', '1', '--to', str(out))
+        run('get', '1', '--to', str(out), '--force')
+        assert (out / files[0].name).read_text() == '{"v": 2}' and len(list(out.iterdir())) == 2
+        for args, why in ((('get', 'artifact:1', 'no'), 'has no no'), (('get', 'trial:b16'), 'Only the files'),
+                          (('get', 'artifact:7'), 'No artifact 7'), (('publish', str(files[0])), 'needs a title'),
+                          (('publish', str(files[0]), '--title', 't', '--source', 'section:no'), '@section:no')):
+            with pytest.raises(SystemExit, match=why):
+                run(*args)
+        assert len(project.artifacts) == 1
+
+    def test_artifacts_for_the_screen(self, project):
+        pytest.importorskip('pyarrow')
+        wide = pd.DataFrame(np.zeros((150, 40)))
+        ids = wide.set_axis(pd.Index([f'user{i}' for i in range(150)], name='user_id'))
+        steps = wide.set_axis(pd.RangeIndex(7000, 7300, 2, name='step_id'))
+        project.artifacts.publish({'wide': wide, 'none': wide[:0], 'data': {'<b>': 1}, 'ids': ids, 'steps': steps},
+                                  title='t', note='**n**')
+        client = TestClient(create_app(project), base_url=URL)
+        found = client.get('/api/artifacts/1').json()
+        table, empty, data, ids, steps = found['items']
+        assert 'user_id' in ids['html'] and 'user99<' in ids['html']
+        assert 'step_id' in steps['html'] and '7198<' in steps['html'] and '7200<' not in steps['html']
+        assert table['html'].count('<tr') == 101 and table['html'].count('<th>') == 131 and table['shape'] == [150, 40]
+        assert 'error' not in empty and '<b>' in data['text'] and found['html'] == '<p><strong>n</strong></p>\n'
+        assert client.get('/api/artifacts').json()[0]['version'] == 1
+        sent = client.get('/api/artifacts/1/1/files/data')
+        assert sent.headers['content-type'] == 'application/octet-stream' and 'data.json' in sent.headers['content-disposition']
+        for path in ('/api/artifacts/2', '/api/artifacts/1?version=2', '/api/artifacts/1/1/files/no'):
+            assert client.get(path).status_code == 404
 
     def test_content_loaded_from_a_file(self, project, write, tmp_path):
         draft = tmp_path / 'draft.md'

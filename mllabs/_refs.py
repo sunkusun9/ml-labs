@@ -3,7 +3,7 @@ import re
 from .collector import CollectorStore
 
 KINDS = ('trial', 'issue', 'data', 'pipeline', 'node', 'exp', 'trainer',
-         'collector', 'predictor', 'file', 'probe', 'finding')
+         'collector', 'predictor', 'file', 'probe', 'finding', 'section', 'artifact')
 
 _CODE = (r'(?P<code>^[ ]{0,3}(?P<fence>`{3,}|~{3,})[^\n]*\n.*?(?:^[ ]{0,3}(?P=fence)[`~]*[ \t]*$|\Z)'
          r'|(?<!`)(?P<tick>`+)(?!`)(?:(?!\n[ \t]*\n).)+?(?<!`)(?P=tick)(?!`))')
@@ -116,7 +116,7 @@ def ref_matches(ref, query):
     kind, target = query
     if ref[0] == kind == 'probe':
         return ref[1].partition('/')[0] == target
-    if ref[0] != kind or kind not in ('data', 'node'):
+    if ref[0] != kind or kind not in ('data', 'node', 'artifact'):
         return False
     return split_version(target)[1] is None and split_version(ref[1])[0] == target
 
@@ -145,6 +145,11 @@ class ProjectRefs:
                 raise KeyError(f"No probe record {target!r}, expected 'name/number'")
             record = self._project.probes.get(name, int(number) if sep else None)
             return kind, f'{name}/{record.number}'
+        if kind == 'artifact':
+            id, version = split_version(target)
+            if not re.fullmatch(r'[1-9][0-9]*', id):
+                raise KeyError(f"No artifact {target!r}, expected 'id' or 'id/v1'")
+            return kind, f'{id}/v{self._project.artifacts.get(int(id), version).version}'
         self._require(kind, target)
         return kind, target
 
@@ -158,6 +163,10 @@ class ProjectRefs:
             return project.issues.get(int(target))
         if kind == 'finding':
             return project.findings.get(int(target))
+        if kind == 'section':
+            return project.content.read(target)
+        if kind == 'artifact':
+            return project.artifacts.get(int(name), version)
         if kind == 'data':
             return project.datasets.get(name, version)
         if kind == 'pipeline':
@@ -194,6 +203,8 @@ class ProjectRefs:
             found = target.isdigit() and int(target) in project.issues
         elif kind == 'finding':
             found = target.isdigit() and int(target) in project.findings
+        elif kind == 'section':
+            found = any(r['name'] == target for r in project.content.toc())
         elif kind == 'pipeline':
             found = re.fullmatch(r'v\d+', target) and int(target[1:]) in self._versions()
         elif kind == 'exp':

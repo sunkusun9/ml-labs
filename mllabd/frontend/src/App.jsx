@@ -4,6 +4,7 @@ import { useDisclosure } from '@mantine/hooks'
 import { useApi } from './api.js'
 import { Loaded, Markdown, PageTitle, Problem } from './common.jsx'
 import { IssueList, IssueNew, IssuePage } from './Issues.jsx'
+import { ArtifactList, ArtifactPage } from './Artifacts.jsx'
 import { ContentPage } from './Content.jsx'
 import { DatasetList, DatasetPage } from './Datasets.jsx'
 import { EnvironmentPage } from './Environment.jsx'
@@ -16,7 +17,7 @@ import { TrainerList, TrainerPage } from './Trainers.jsx'
 import { TrialList, TrialPage } from './Trials.jsx'
 
 const SECTIONS = [
-  ['issues', 'Issues'], ['findings', 'Findings'], ['content', 'Content'], ['jobs', 'Jobs'], ['probes', 'Probes'], ['trials', 'Trials'],
+  ['issues', 'Issues'], ['findings', 'Findings'], ['content', 'Content'], ['artifacts', 'Artifacts'], ['jobs', 'Jobs'], ['probes', 'Probes'], ['trials', 'Trials'],
   ['experimenters', 'Experimenters'], ['trainers', 'Trainers'],
   ['pipeline', 'Pipeline'], ['datasets', 'Datasets'], ['environment', 'Environment'],
 ]
@@ -66,6 +67,8 @@ function Page({ parts: [section, first, second], query }) {
   if (section === 'findings' && first) return <FindingPage key={first} id={first} />
   if (section === 'findings') return <FindingList />
   if (section === 'content') return <ContentPage name={first} block={second} />
+  if (section === 'artifacts' && first) return <ArtifactPage key={first} id={first} version={second} />
+  if (section === 'artifacts') return <ArtifactList />
   if (section === 'jobs' && first) return <JobPage key={first} number={first} />
   if (section === 'jobs') return <JobList />
   if (section === 'probes' && second) return <ProbePage name={first} number={second} />

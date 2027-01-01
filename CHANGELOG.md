@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `project.artifacts` keeps what a project hands out, such as notebooks, tables
+  and model files, in numbered versions. Tables are stored as Parquet and nothing
+  is pickled. Each names what it was made from, and tells when the content it
+  came from has changed. Also `mllabs publish` and `mllabs get`, `@artifact:3` and
+  `@section:eda` in text, and a screen in mllabd (#191)
 - `project.content` is one ordered document per project, of text, references to
   what the project has, and code. Its
   table of contents, sections and blocks are read, searched and changed one at

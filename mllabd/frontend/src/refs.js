@@ -22,6 +22,8 @@ export function refHref(ref) {
     case 'issue': return pathTo('issues', target)
     case 'finding': return pathTo('findings', target)
     case 'probe': return item ? pathTo('probes', owner, item) : pathTo('probes', owner)
+    case 'section': return pathTo('content', target)
+    case 'artifact': return version ? pathTo('artifacts', name, `v${version}`) : pathTo('artifacts', name)
     case 'trial': return pathTo('trials', target)
     case 'exp':
     case 'collector': return pathTo('experimenters', owner)

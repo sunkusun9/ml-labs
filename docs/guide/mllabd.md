@@ -14,6 +14,7 @@ Then open `http://127.0.0.1:8765`. The folder defaults to `./prj`, and `--port` 
 | Issues | the list, each issue with its files, and the issues that mention it | new issues, notes, conclusions, reopening, attached files |
 | Findings | the [findings](findings.md) by status, tag or word, each with its evidence | nothing |
 | Content | the [content](content.md) by section, with a word search; the probes and Trials it refers to are shown in place | nothing |
+| Artifacts | the [artifacts](artifacts.md) and their versions, with tables, figures and files to download, and which of their sections changed since | nothing |
 | Jobs | what the `mllabs` command was told to run, with the progress and log of each job as it runs | nothing |
 | Probes | every record with its code, arguments, results and error | nothing |
 | Trials | the Trials of one Experimenter with their scores and status; each Trial with its definition, folds, errors and the Trainers it was promoted to | nothing |
@@ -96,6 +97,14 @@ mllabs content load draft.md                   # many sections at once
 mllabs content edit eda_age --old "mean()" --new "median()"
 mllabs content replace eda_age 2 < block.md    # also insert, drop, write, update, move, remove
 mllabs content check
+```
+
+[Artifacts](artifacts.md) are published from files and copied out again:
+
+```
+mllabs publish 1_data.ipynb 2_models.ipynb --title "Notebooks by chapter" --source section:data
+mllabs publish 1_data.ipynb --to 2             # the next version of artifact 2
+mllabs get artifact:2 --to shared/             # --force replaces files that are there
 ```
 
 And it runs things:

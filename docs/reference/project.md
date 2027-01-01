@@ -12,6 +12,14 @@
     options:
       show_if_no_docstring: true
 
+::: mllabs.Artifacts
+    options:
+      show_if_no_docstring: true
+
+::: mllabs.Artifact
+    options:
+      show_if_no_docstring: true
+
 ::: mllabs.Findings
     options:
       show_if_no_docstring: true

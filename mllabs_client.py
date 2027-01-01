@@ -2,10 +2,12 @@ import argparse
 import json
 import os
 import secrets
+import shutil
 import signal
 import sys
 import time
 import unicodedata
+from contextlib import contextmanager
 from pathlib import Path
 from urllib import error, parse, request
 
@@ -14,7 +16,7 @@ TIMEOUT = 60
 LISTS = {
     'trials': '/api/trials', 'issues': '/api/issues', 'findings': '/api/findings', 'probes': '/api/probes',
     'experimenters': '/api/experimenters', 'datasets': '/api/datasets',
-    'pipelines': '/api/pipeline', 'trainers': '/api/trainers', 'jobs': '/api/jobs',
+    'pipelines': '/api/pipeline', 'trainers': '/api/trainers', 'jobs': '/api/jobs', 'artifacts': '/api/artifacts',
 }
 POLL = 0.5
 LOG_LINES = 100
@@ -28,7 +30,8 @@ class ClientError(Exception):
 
 def _multipart(fields, files):
     boundary = secrets.token_hex(16)
-    parts = [(f'name="{name}"', value.encode()) for name, value in fields.items()]
+    parts = [(f'name="{name}"', str(v).encode()) for name, value in fields.items()
+             for v in (value if isinstance(value, list) else [value])]
     for path in map(Path, files):
         try:
             content = path.read_bytes()
@@ -69,16 +72,30 @@ class Server:
         return self._ask(request.Request(f'{self.url}{path}', data=body, method='POST',
                                          headers={'Content-Type': kind}))
 
+    def save(self, path, to):
+        part = to.with_name(to.name + '.part')
+        try:
+            with self._open(request.Request(f'{self.url}{path}')) as answer, open(part, 'wb') as f:
+                shutil.copyfileobj(answer, f)
+            part.replace(to)
+        finally:
+            part.unlink(missing_ok=True)
+
     def order(self, path, body=None):
         return self._ask(request.Request(
             f'{self.url}{path}', data=json.dumps(body or {}).encode(), method='POST',
             headers={'Content-Type': 'application/json'}))
 
     def _ask(self, asked):
+        with self._open(asked) as answer:
+            return json.load(answer)
+
+    @contextmanager
+    def _open(self, asked):
         asked.add_header('Authorization', f'Bearer {self.token}')
         try:
             with self._opener.open(asked, timeout=TIMEOUT) as answer:
-                return json.load(answer)
+                yield answer
         except error.HTTPError as e:
             if e.code == 401:
                 raise self._not_running() from None
@@ -227,9 +244,13 @@ def _print_list(kind, found):
         rows = found
         if kind == 'probes':
             rows = [{**p, 'params': _short(p['params']), 'values': _short(p['values'])} for p in found]
+        elif kind == 'artifacts':
+            rows = [{**a, 'version': f"v{a['version']}", 'files': _short([i['name'] for i in a['items']])}
+                    for a in found]
         columns = {'issues': ['id', 'status', 'title', 'created'],
                    'findings': ['id', 'status', 'conclusion', 'tags'],
                    'probes': ['name', 'number', 'status', 'started_at', 'params', 'values'],
+                   'artifacts': ['id', 'version', 'title', 'created', 'files', 'outdated'],
                    'jobs': ['number', 'status', 'title', 'started_at', 'finished_at'],
                    'datasets': ['name', 'version', 'n_rows', 'columns', 'created_at', 'note']}[kind]
     _table(rows, columns) if rows else print(f'No {kind}')
@@ -332,6 +353,35 @@ def _write_finding(server, args):
         return server.order('/api/findings', {**body, 'text': _text(args)})
     text = None if args.message is None else _text(args)
     return server.order(f'/api/findings/{args.id}', {**body, 'text': text})
+
+
+def _publish(server, args):
+    fields = {'title': args.title, 'to': args.to, 'note': args.message and _text(args),
+              'source': [s if s.startswith('@') else '@' + s for s in args.source]}
+    return server.post('/api/artifacts', {k: v for k, v in fields.items() if v is not None}, args.files)
+
+
+def _get(server, args):
+    ref = args.ref.lstrip('@')
+    artifact = server.get('/api/show', ref=ref if ':' in ref else f'artifact:{ref}')
+    if not artifact['ref'].startswith('@artifact:'):
+        raise ClientError('Only the files of an artifact can be taken out, e.g. artifact:3')
+    items = artifact['items']
+    unknown = set(args.name) - {i['name'] for i in items}
+    if unknown:
+        raise ClientError(f"{artifact['ref']} has no {', '.join(sorted(unknown))}")
+    folder = Path(args.to)
+    found = [(i, folder / Path(i['file']).name) for i in items if not args.name or i['name'] in args.name]
+    there = [str(path) for _, path in found if path.exists()]
+    if there and not args.force:
+        raise ClientError(f"{', '.join(there)} exists. Use --force to replace it.")
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        for item, path in found:
+            server.save(f"/api/artifacts/{artifact['id']}/{artifact['version']}/files/{parse.quote(item['name'])}", path)
+    except OSError as e:
+        raise ClientError(f'Cannot write to {folder}: {e}') from None
+    return {'ref': artifact['ref'], 'files': [str(path) for _, path in found]}
 
 
 def _print_search(found):
@@ -563,7 +613,8 @@ def _parser():
     ls.add_argument('--tag', help='findings: only those with this tag')
     show = add('show', 'show one thing in full')
     show.add_argument('ref', help='trial:b16, issue:3, finding:3, probe:name, exp:cv, node:std, data:train, '
-                                  'pipeline:v2, trainer:final, collector:cv/auc, predictor:final/b16, job:3')
+                                  'pipeline:v2, trainer:final, collector:cv/auc, predictor:final/b16, '
+                                  'section:eda, artifact:3, job:3')
     board = add('leaderboard', "rank an Experimenter's Trials by a metric")
     board.add_argument('experimenter', nargs='?', help='may be left out if there is only one')
     board.add_argument('collector', nargs='?', help='a MetricCollector, may be left out if there is only one')
@@ -646,6 +697,19 @@ def _parser():
     describe.add_argument('-m', '--message', metavar='TEXT',
                           help='the description, - for standard input; without it, it is kept')
 
+    publish = add('publish', 'put finished files in the project as an artifact')
+    publish.add_argument('files', nargs='+', metavar='file')
+    publish.add_argument('--title', metavar='TEXT', help='what it is; needed for a new artifact')
+    publish.add_argument('--to', type=int, metavar='ID', help='make the next version of this artifact')
+    publish.add_argument('-m', '--message', metavar='TEXT', help='a note, - for standard input')
+    publish.add_argument('--source', action='append', default=[], metavar='REF',
+                         help='what it was made from, e.g. section:eda or trainer:final, repeatable')
+    take = add('get', 'copy the files of an artifact to a folder')
+    take.add_argument('ref', help='artifact:3, or artifact:3/v1 for an earlier version')
+    take.add_argument('name', nargs='*', help='only these files')
+    take.add_argument('--to', default='.', metavar='DIR', help='folder to put them in (default: this one)')
+    take.add_argument('--force', action='store_true', help='replace files that are there')
+
     named = argparse.ArgumentParser(add_help=False)
     named.add_argument('name', help='name of the section')
     blocked = argparse.ArgumentParser(add_help=False)
@@ -723,6 +787,10 @@ def _run(args):
     elif args.command == 'errors':
         found = server.get('/api/errors', experimenter=args.experimenter)
         show = lambda found: _print_errors(found, args.traceback)
+    elif args.command == 'publish':
+        found, show = _publish(server, args), lambda found: print(found['ref'])
+    elif args.command == 'get':
+        found, show = _get(server, args), lambda found: print('\n'.join(found['files']))
     elif args.command == 'describe' and args.title is None and args.message is None:
         found = server.get('/api/project')
         show = lambda found: print(f"{found['name']}\n\n{found['description'] or 'No description'}")
