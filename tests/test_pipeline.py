@@ -91,14 +91,15 @@ class TestSetGrp:
         p.set_grp('g1', processor=DummyStage, method='transform',
                   edges={'X': '{x1}'})
         p.set_node('n1', grp='g1')
-        r = p.set_grp('g1', processor=AnotherProcessor, exist='replace')
+        r = p.set_grp('g1', processor=AnotherProcessor, method='transform',
+                      edges={'X': '{x1}'}, exist='replace')
         assert 'n1' in r['affected_nodes']
 
     def test_replace_affected_nodes_without_group_edges(self, p):
         # Bug: group has no edges, node has own edges → affected_nodes incorrectly empty
         p.set_grp('g1', processor=DummyStage, method='transform')
         p.set_node('n1', grp='g1', edges={'X': '{x1}'})
-        r = p.set_grp('g1', processor=AnotherProcessor, exist='replace')
+        r = p.set_grp('g1', processor=AnotherProcessor, method='transform', exist='replace')
         assert 'n1' in r['affected_nodes']
 
     def test_replace_affected_nodes_child_grp_when_parent_has_no_edges(self, p):
@@ -913,21 +914,7 @@ class TestCopyNodes:
         assert None in cp.nodes
 
 
-class TestParamsEqual:
-    """params/adapter hold plain data or ref specs only, so comparison is ``==``."""
-
-    def test_identical_ref_specs_equal(self):
-        from mllabs._pipeline import _params_equal
-        spec = {'__ref__': 'mllabs.ColSelector', '__params__': {'dsl_string': '*'}}
-        assert _params_equal({'a': dict(spec)}, {'a': dict(spec)})
-
-    def test_different_ref_specs_not_equal(self):
-        from mllabs._pipeline import _params_equal
-        assert not _params_equal(
-            {'a': {'__ref__': 'mllabs.ColSelector', '__params__': {'dsl_string': '*'}}},
-            {'a': {'__ref__': 'mllabs.ColSelector', '__params__': {'dsl_string': '^c_'}}},
-        )
-
+class TestDiffComparesSpecs:
     def test_set_grp_diff_skips_on_same_adapter_spec(self, p):
         spec = {'__ref__': 'mllabs.adapter._default.DefaultAdapter',
                 '__params__': {'eval_mode': 'valid'}}
@@ -959,23 +946,6 @@ class TestParamsEqual:
         r = p.set_grp('g1', processor=DummyStage, method='transform',
                       edges={'X': '{x1}'}, params={'n': 100}, exist='diff')
         assert r['result'] == 'update'
-
-
-class TestGetParents:
-    def test_node_parents(self, p):
-        p.set_grp('gp')
-        p.set_grp('par', parent='gp')
-        p.set_grp('child', parent='par', processor=DummyStage,
-                  method='transform', edges={'X': '{x1}'})
-        p.set_node('n1', grp='child')
-        result = p.get_parents('n1')
-        assert result == ['child', 'par', 'gp']
-
-    def test_datasource(self, p):
-        assert p.get_parents(None) == []
-
-    def test_not_found(self, p):
-        assert p.get_parents('no_exist') == []
 
 
 class TestAdapterAttrsCacheInvalidation:
@@ -1137,7 +1107,7 @@ class TestCheckDataCompatibility:
         with pytest.raises(ValueError, match='missing_col'):
             e.build()
 
-    def test_trainer_select_head_raises_on_missing_column(self, tmp_path, sample_data):
+    def test_trainer_train_raises_on_missing_column(self, tmp_path, sample_data):
         from mllabs._trainer import Trainer
         from mllabs._cache import DataCache
         from mllabs import DataStore
@@ -1150,8 +1120,9 @@ class TestCheckDataCompatibility:
         ds.set('train', sample_data)
         t = Trainer(name='t1', datastore=ds, data='train', path=tmp_path / 'trainer',
                     splitter=None, splitter_params={}, cache=DataCache())
+        t.set_pipeline(pl.build())
         with pytest.raises(ValueError, match='missing_col'):
-            t.set_pipeline(pl.build())
+            t.train()
 
 
 class TestDraft:
@@ -1423,7 +1394,6 @@ class TestDefinitionsAreQueried:
 
         assert chain.get_node_spec('b').edges == {'X': '{x1} + a:(*)'}
         assert chain.nodes['a'].output_edges == ['b'] and 'c' in chain.nodes
-        assert chain.get_parents('b') == ['sub', 'base']
         assert chain.get_node_names('^[ab]$') == ['a', 'b']
         assert chain.set_node('d', grp='sub')['result'] == 'new'
         assert chain.set_node('b', grp='sub', edges={'X': 'a:(*)'})['affected_nodes'] == ['c']
@@ -1611,20 +1581,6 @@ class TestBuiltPipelineQueries:
         from mllabs._data_wrapper import wrap
         with pytest.raises(ValueError, match='missing columns'):
             chain.check_data_compatibility(wrap(pd.DataFrame({'x1': [1]})))
-
-    def test_subset_pulls_ancestors(self, chain):
-        sub = chain.subset(['h1'])
-        assert set(sub.get_node_names()) == {None, 's1', 's2', 'h1'}
-
-    def test_subset_drops_unrelated(self, chain):
-        sub = chain.subset(['s1'])
-        assert set(sub.get_node_names()) == {None, 's1'}
-        assert sub.nodes['s1'].output_edges == []
-
-    def test_subset_is_independent(self, chain):
-        sub = chain.subset(['h1'])
-        sub.nodes['s1'].edges['X'] = '{mutated}'
-        assert chain.nodes['s1'].edges['X'] == '{x1}'
 
 
 class TestDiffFromDataSourceChange:

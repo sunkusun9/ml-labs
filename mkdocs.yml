@@ -36,6 +36,7 @@ nav:
     - guide/analysis.md
     - guide/code.md
     - guide/probes.md
+    - guide/issues.md
     - guide/findings.md
     - guide/content.md
     - guide/artifacts.md

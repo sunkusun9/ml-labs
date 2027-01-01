@@ -34,7 +34,7 @@ project.artifacts.publish(['1_data.ipynb', '2_models.ipynb'], title='Notebooks b
 | NumPy array | `.npy` | the array |
 | Matplotlib figure or axes | PNG | the path of the image |
 | a path, as `Path` or text | a copy of the file | the path of the copy |
-| numbers, lists and dicts of plain data | JSON | the value |
+| numbers, lists and dicts of plain data | JSON, with NaN and infinity as `null` | the value |
 
 These can be opened without mllabs. Nothing is pickled, so save any other object to a file first and publish the file. pandas needs pyarrow for Parquet: `pip install ml-labs[parquet]`.
 

@@ -77,6 +77,9 @@ class CollectorEntity:
             data_version=data_version,
         )
 
+    def location(self, root):
+        return Path(self.path) if self.path is not None else Path(root) / self.name
+
     def __eq__(self, other):
         return (isinstance(other, CollectorEntity)
                 and all(getattr(self, s) == getattr(other, s) for s in self.__slots__))

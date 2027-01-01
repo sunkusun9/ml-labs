@@ -210,6 +210,38 @@ def f(): return 'é'; from project.other.v1 import scaled
         with pytest.raises(KeyError, match='no code named'):
             code.set('user', 'from project.nothing import f\n')
 
+    def test_a_version_next_to_a_name_is_refused(self, tmp_path):
+        code = CodeStore(tmp_path / 'code')
+        code.set('util', UTIL)
+        with pytest.raises(ValueError, match='mixes versions'):
+            code.set('user', 'from project.util import v1, scaled\n')
+
+    def test_code_that_cannot_be_compiled(self, tmp_path):
+        code = CodeStore(tmp_path / 'code')
+        with pytest.raises(ValueError, match='not valid Python'):
+            code.set('util', 'x = 1\nreturn x\n')
+        assert code.names() == []
+
+    def test_a_script_named_project(self, tmp_path):
+        script = '''
+from mllabs import CodeStore
+print(__name__)
+store = CodeStore('code')
+store.set('util', 'ONE = 1\\n')
+print(store.load('util').ONE)
+'''
+        (tmp_path / 'project.py').write_text(script)
+        assert _run_python(tmp_path, script) == ['__main__', '1']
+
+    def test_a_package_named_project_without_project_code(self, tmp_path):
+        (tmp_path / 'project.py').write_text('ONE = 1\n')
+        assert _run_python(tmp_path, '''
+from mllabs import CodeStore
+store = CodeStore('code')
+import project
+print(project.ONE)
+''') == ['1']
+
     def test_remove_version(self, tmp_path):
         code = CodeStore(tmp_path / 'code')
         code.set('util', UTIL)
@@ -242,6 +274,28 @@ class TestDefinitions:
             prj.pipeline.set_node('x', 'pre', processor='project.nope.X')
         with pytest.raises(KeyError, match='no version 9'):
             prj.set_trial(Trial('x', 'project.model.v9.Tree', EDGES))
+
+    @pytest.mark.parametrize('name', ['project.shift', 'project.Shift.Shift',
+                                      'project.shift.Shift.Inner', 'project.shift.v1'])
+    def test_names_of_no_class(self, prj, name):
+        with pytest.raises(ValueError, match='does not name a class or function'):
+            prj.pipeline.set_grp('new', processor=name, method='transform')
+        with pytest.raises(ValueError, match='does not name a class or function'):
+            prj.set_trial(Trial('new', 'project.model.Tree', EDGES,
+                                params={'f': {'__callable__': name}}))
+
+    def test_trials_by_processor(self, prj):
+        prj.set_trial(_trial())
+        prj.code.set('model', MODEL + '\n')
+        prj.set_trial(_trial('t2'))
+        prj.set_trial(Trial('other', 'project.shift.Shift', EDGES))
+
+        def named(processor):
+            return [t.name for t in prj.trials.list_trials(processor=processor)]
+
+        assert named('project.model.Tree') == ['t1', 't2']
+        assert named('project.model.v1.Tree') == ['t1']
+        assert named('project.model.Other') == []
 
     def test_new_code_rebuilds_the_node(self, prj):
         prj.build('cv')
@@ -434,6 +488,19 @@ first.to_pickle('out.pkl')
         assert out == []
         assert pd.read_pickle(tmp_path / 'out.pkl').equals(inf.process(data.drop(columns='target')))
 
+    def test_a_string_that_looks_like_project_code(self, prj):
+        prj.code.set('model', MODEL.replace('    pass', '''
+    def __init__(self, log_dir=None):
+        super().__init__()
+        self.log_dir = log_dir
+'''))
+        prj.set_trainer('final', 'train')
+        prj.train('final', [Predictor('p', 'project.model.Tree', EDGES,
+                                      params={'log_dir': 'logs/myproject.util.v7'})])
+        inf = prj.trainers['final'].to_inferencer()
+        assert sorted(inf.code.files) == [('model', 2), ('shift', 1), ('util', 1)]
+        assert {u['kind'] for u in prj.code_uses('util')} == {'code'}
+
     def test_nothing_to_carry(self, tmp_path, data):
         prj = Project(tmp_path / 'plain')
         prj.datasets.set('train', data)
@@ -456,6 +523,20 @@ class TestProbes:
         prj.code.set('util', UTIL.replace('*', '+'))
         assert prj.probes.run('scale', by=3)['x'] == 6
         assert prj.probes.run('scale', scale, by=3)['x'] == 5
+
+    @pytest.mark.parametrize('call', ["prj.code.load('util')", "prj.code.load('util', None)",
+                                      "prj.code.load(name='util')"])
+    def test_loading_without_a_version_is_refused(self, prj, call):
+        with pytest.raises(ValueError, match='from project import util'):
+            prj.probes.run('scale', f'def scale(prj):\n    return {call}.scaled(2, 3)\n')
+        assert prj.probes.names() == []
+
+    @pytest.mark.parametrize('call', ["prj.code.load('util', 1)",
+                                      "prj.code.load('util', version=1)"])
+    def test_loading_a_version_is_a_use(self, prj, call):
+        probe = prj.probes.run('scale', f'def scale(prj):\n    return {call}.scaled(2, 3)\n')
+        assert probe['result'] == 6
+        assert ('probe', ('scale', 1)) in {(u['kind'], u['name']) for u in prj.code_uses('util', 1)}
 
 
 class TestUses:
@@ -480,6 +561,15 @@ class TestUses:
         assert prj.code_uses('model', 2) == []
         with pytest.raises(KeyError):
             prj.code_uses('nope')
+
+    def test_asking_does_not_bring_back_a_deleted_folder(self, prj):
+        prj.set_trainer('final', 'train')
+        folders = [prj.exp_path('cv'), prj.trainer_path('final')]
+        for folder in folders:
+            shutil.rmtree(folder)
+        assert {u['kind'] for u in prj.code_uses()} == {'grp', 'pipeline', 'code'}
+        assert prj.data_bindings() == {}
+        assert not any(folder.exists() for folder in folders)
 
     def test_a_used_version_cannot_be_removed(self, prj):
         prj.set_trial(_trial())

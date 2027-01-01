@@ -50,7 +50,8 @@ Three ideas run through all of it:
 - [User Guide](guide/project-pipeline.md) — building a pipeline, running experiments, training, collecting results
 - [edges DSL](guide/edges-dsl.md) — the syntax that wires nodes together
 - [mllabd](guide/mllabd.md) — reading a project in the browser or the terminal, and running its work
-- [Findings](guide/findings.md), [Content](guide/content.md) and [Artifacts](guide/artifacts.md) — keeping what was learned, telling it, and handing out the result
+- [Your own code](guide/code.md) — keeping your classes and functions in the project, in versions
+- [Issues](guide/issues.md), [Probes](guide/probes.md), [Findings](guide/findings.md), [Content](guide/content.md) and [Artifacts](guide/artifacts.md) — planning, quick experiments, keeping what was learned, telling it, and handing out the result
 - [ML Agent](guide/agent.md) — an AI agent that works in a project with you
 - [API Reference](reference/index.md)
 
@@ -65,5 +66,6 @@ Optional dependencies:
 ```bash
 pip install ml-labs[xgboost]
 pip install ml-labs[lightgbm]
+pip install ml-labs[server]      # mllabd
 pip install ml-labs[all]
 ```

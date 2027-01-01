@@ -1,7 +1,9 @@
 import { Anchor, Group, Image, Paper, Stack, Table, Text, Title } from '@mantine/core'
 import { useApi } from './api.js'
-import { Loaded, Markdown, Mentions, PageTitle, Problem, size, When } from './common.jsx'
+import { Loaded, Markdown, Mentions, PageTitle, Problem, When } from './common.jsx'
+import { size } from './format.js'
 import { pathTo, refHref } from './refs.js'
+import { Sized } from './Sized.jsx'
 import { Source } from './Source.jsx'
 
 export function ArtifactList() {
@@ -41,21 +43,18 @@ function Item({ item, base }) {
           : <Text fw={600} className="wrap">{item.name}</Text>}
         <Group gap="sm">
           <Text size="sm" c="dimmed" className="number">
-            {item.shape && `${item.shape.join(' × ')}, `}{size(item.size)}
+            {item.shape && !item.html && `${item.shape.join(' × ')}, `}{size(item.size)}
           </Text>
           <Anchor href={href} download={item.file} size="sm">Download</Anchor>
         </Group>
       </Group>
       {item.error && <Problem>{item.error}</Problem>}
-      {item.kind === 'figure' && <Image src={href} alt={item.name} w="auto" maw="100%" mt="sm" />}
+      {item.kind === 'figure' && !item.error && <Image src={href} alt={item.name} w="auto" maw="100%" mt="sm" />}
       {item.text && <Stack mt="sm"><Source text={item.text} language="json" className="scroll" /></Stack>}
       {item.html && (
-        <>
-          <div className="markdown scroll" dangerouslySetInnerHTML={{ __html: item.html }} />
-          {(item.shape[0] > 100 || item.shape[1] > 30) && (
-            <Text size="sm" c="dimmed">At most the first 100 rows and 30 columns are shown</Text>
-          )}
-        </>
+        <Sized url={`${base}/table/${encodeURIComponent(item.name)}`} first={item} rows={item.shape[0]} columns={item.shape[1]}>
+          {({ html }) => <div className="markdown scroll" dangerouslySetInnerHTML={{ __html: html }} />}
+        </Sized>
       )}
     </Paper>
   )

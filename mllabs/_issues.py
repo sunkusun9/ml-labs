@@ -1,53 +1,27 @@
 import base64
-import json
 import mimetypes
-import re
 import shutil
 import warnings
 from functools import partial
 from pathlib import Path
 
 from ._common import utc_now
-from ._lock import OperationLock
+from ._files import FILE_NAME_RE, numbered, write_text
+from ._lock import LOCK_WAIT, OperationLock
 from ._refs import (ProjectRefs, find_refs, format_ref, parse_ref, ref_matches,
                     replace_links, replace_refs, replace_values)
+from ._text_records import (closed_code, one_line, parse_head, probe_value, replace_once,
+                            text_problems, with_head)
 
 OPEN = 'open'
 CLOSED_STATUSES = ('supported', 'rejected', 'inconclusive')
 STATUSES = (OPEN,) + CLOSED_STATUSES
 
 LARGE_FILE = 10 * 1024 ** 2
-LOCK_WAIT = 10
-TABLE_ROWS = 50
-
-_FILE_NAME_RE = re.compile(r'^[^\s./\\()<>\[\]{}][^\s/\\()<>\[\]{}]*$')
-_HEAD_RE = re.compile(r'\A---\n(.*?)^---[ \t]*(?:\n|\Z)', re.S | re.M)
 
 
 def _is_image(name):
     return (mimetypes.guess_type(name)[0] or '').startswith('image/')
-
-
-def _parse_head(text):
-    match = _HEAD_RE.match(text)
-    if match is None:
-        return {}, text
-    meta = {}
-    for line in match[1].splitlines():
-        key, sep, value = line.partition(':')
-        if not sep:
-            continue
-        value = value.strip()
-        try:
-            meta[key.strip()] = json.loads(value)
-        except ValueError:
-            meta[key.strip()] = value
-    return meta, text[match.end():].strip('\n')
-
-
-def _format(meta, body):
-    head = '\n'.join(f'{k}: {json.dumps(v, ensure_ascii=False)}' for k, v in meta.items())
-    return f'---\n{head}\n---\n\n{body}\n'
 
 
 def _attachment_writer(name, value):
@@ -70,83 +44,12 @@ def _attachment_writer(name, value):
     )
 
 
-def _cell(value):
-    if isinstance(value, tuple):
-        return ' / '.join(_cell(v) for v in value)
-    if value is None:
-        return ''
-    if hasattr(value, 'item'):
-        value = value.item()
-    if isinstance(value, float) and abs(value) < 1e6:
-        value = f'{value:.6g}'
-    return ' '.join(str(value).split()).replace('|', '\\|')
-
-
-def _is_table(value):
-    return hasattr(value, 'to_frame') or hasattr(value, 'iter_rows') or hasattr(value, 'itertuples')
-
-
-def _markdown_table(value):
-    if hasattr(value, 'to_frame'):
-        value = value.to_frame()
-    header = list(value.columns)
-    if hasattr(value, 'iter_rows'):
-        rows = list(value.iter_rows())
-    else:
-        index = value.index
-        numbered = index.names == [None] and list(index) == list(range(len(index)))
-        rows = list(value.itertuples(index=not numbered, name=None))
-        if not numbered:
-            header.insert(0, tuple(n for n in index.names if n is not None))
-    lines = [header, ['---'] * len(header), *rows]
-    return '\n'.join('| ' + ' | '.join(map(_cell, line)) + ' |' for line in lines)
-
-
-def probe_value(refs, raw, name, key, alone):
-    probe = refs.resolve(format_ref('probe', name))
-    source = format_ref('probe', f'{probe.name}/{probe.number}')
-    value = probe[key]
-    if _is_table(value):
-        if not alone:
-            raise ValueError(f"{raw} is a table, so it needs a line of its own")
-        if len(value) > TABLE_ROWS:
-            raise ValueError(f"{raw} has {len(value)} rows, more than the {TABLE_ROWS} a text "
-                             f"takes. Return a shorter table from the probe.")
-        return f'\n{_markdown_table(value)}\n\nFrom {source}, `{key}`\n'
-    if value is None or not isinstance(value, (str, int, float)):
-        kind = probe._meta['values'][key]['kind']
-        raise ValueError(f"{raw} is not a table or a single value"
-                         + ('' if kind == 'plain' else f", it is a {kind}"))
-    return f'{_cell(value)} ({source})'
-
-
-def replace_once(text, old, new, where):
-    if not isinstance(old, str) or not old or not isinstance(new, str):
-        raise ValueError("Editing needs the text to replace and the text to put there")
-    found = text.count(old)
-    if found != 1:
-        raise ValueError(f"The text to replace is found {found} times in {where}. "
-                         + ("Give more of the text around it." if found else "Nothing was changed."))
-    return text.replace(old, new)
-
-
-def broken_refs(refs, found):
-    problems = []
-    for kind, target in found:
-        ref = format_ref(kind, target)
-        try:
-            refs.pin(*parse_ref(ref))
-        except (KeyError, ValueError) as e:
-            problems.append({'target': ref, 'problem': str(e.args[0])})
-    return problems
-
-
 class Issue:
 
     def __init__(self, id, path):
         self.id = id
         self.path = Path(path)
-        self.meta, self.text = _parse_head((self.path / 'issue.md').read_text(encoding='utf-8'))
+        self.meta, self.text = parse_head((self.path / 'issue.md').read_text(encoding='utf-8-sig'))
 
     @property
     def title(self):
@@ -201,13 +104,12 @@ class Issues:
         return self._lock.hold('write', 'project.issues', wait=LOCK_WAIT)
 
     def add(self, title, body='', files=None):
-        if not isinstance(title, str) or not title.strip() or '\n' in title:
-            raise ValueError("An issue needs a one-line title")
+        title = one_line(title, "The title of an issue")
         writers = self._writers(files)
-        title = replace_refs(title.strip(), self._refs.pin)
+        title = replace_refs(title, self._refs.pin)
         body = self._text(body, writers, [])
         with self._writing():
-            id = max(self._ids(), default=0) + 1
+            id = max(numbered(self.path), default=0) + 1
             path = self.path / str(id)
             path.mkdir()
             try:
@@ -226,7 +128,7 @@ class Issues:
         with self._writing(id):
             issue = self.get(id)
             text = self._text(replace_once(issue.text, old, new, f'issue {id}'), {}, issue.files, id,
-                              written=issue._refs())
+                              before=issue)
             self._save(issue.path, issue.meta, text)
 
     def close(self, id, status, conclusion, files=None):
@@ -274,7 +176,7 @@ class Issues:
             if issue.status not in STATUSES:
                 problems.append({'id': issue.id, 'target': 'status',
                                  'problem': f'unknown status {issue.status!r}'})
-            problems += [{'id': issue.id, **p} for p in broken_refs(self._refs, issue._refs())]
+            problems += [{'id': issue.id, **p} for p in text_problems(self._refs, issue)]
             files = issue.files
 
             def missing(name, raw):
@@ -305,7 +207,7 @@ class Issues:
     def _writers(files):
         writers = {}
         for name, value in (files or {}).items():
-            if not isinstance(name, str) or not _FILE_NAME_RE.match(name):
+            if not isinstance(name, str) or not FILE_NAME_RE.match(name):
                 raise ValueError(
                     f"Invalid file name {name!r}: no spaces, brackets or path "
                     f"separators, and no leading dot"
@@ -313,14 +215,13 @@ class Issues:
             writers[name] = _attachment_writer(name, value)
         return writers
 
-    def _text(self, text, writers, existing, id=None, written=()):
+    def _text(self, text, writers, existing, id=None, before=None):
         taken = sorted(set(writers) & set(existing))
         if taken:
             raise ValueError(f"Issue {id} already has a file named {', '.join(taken)}")
+        closed_code(text, before.text if before else '')
 
         def pin(kind, target):
-            if (kind, target) in written:
-                return kind, target
             if kind == 'file' and id is not None and target in {f'{id}/{n}' for n in writers}:
                 return kind, target
             return self._refs.pin(kind, target)
@@ -333,7 +234,8 @@ class Issues:
             used.add(name)
             return f'files/{name}'
 
-        text = replace_links(replace_refs(text.strip(), pin), link)
+        text = replace_refs(text.strip(), pin, known=before._refs() if before else ())
+        text = replace_links(text, link)
         text = replace_values(text, partial(probe_value, self._refs)).strip()
         rest = [f"{'!' if _is_image(n) else ''}[{n}](files/{n})" for n in writers if n not in used]
         return '\n\n'.join(([text] if text else []) + rest)
@@ -363,15 +265,10 @@ class Issues:
     @staticmethod
     def _save(path, meta, body):
         meta = {k: v for k, v in meta.items() if v is not None}
-        tmp = path / 'issue.md.tmp'
-        tmp.write_text(_format(meta, body), encoding='utf-8')
-        tmp.replace(path / 'issue.md')
+        write_text(path / 'issue.md', with_head(meta, body))
 
     def _ids(self):
-        if not self.path.is_dir():
-            return []
-        return sorted(int(p.name) for p in self.path.iterdir()
-                      if re.fullmatch(r'[1-9][0-9]*', p.name) and (p / 'issue.md').is_file())
+        return numbered(self.path, holding='issue.md')
 
     def __contains__(self, id):
         return id in self._ids()

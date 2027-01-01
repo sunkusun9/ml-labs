@@ -1,31 +1,35 @@
 import { useEffect, useState } from 'react'
 import { Button, Group, Image, Modal, Stack, Text } from '@mantine/core'
 import { useApi } from './api.js'
-import { Loaded, Markdown, size } from './common.jsx'
+import { Loaded, Markdown } from './common.jsx'
+import { size } from './format.js'
+import { Sized } from './Sized.jsx'
 import { languageOf, Source } from './Source.jsx'
 
 const FILE = /^\/api\/(issues\/\d+|probes\/[^/]+\/\d+|artifacts\/\d+\/\d+)\/files\/[^/]+$/
 const NO_REFS = []
 
-function Csv({ file: f }) {
-  const [names, ...rows] = f.rows
-  if (!names) return <Text c="dimmed">The file is empty</Text>
-  const more = [f.n_rows > rows.length && `${rows.length} rows`, f.n_columns > names.length && `${names.length} columns`].filter(Boolean)
+function CsvRows({ rows: [names, ...rows] }) {
   return (
-    <>
-      <Text size="sm" c="dimmed">
-        {!f.cut && `${f.n_rows} rows and ${f.n_columns} columns`}
-        {more.length > 0 && `${f.cut ? 'The' : ', the'} table has the first ${more.join(' and ')}`}
-      </Text>
-      <div className="markdown values">
-        <table>
-          <thead><tr>{names.map((name, i) => <th key={i}>{name}</th>)}</tr></thead>
-          <tbody>
-            {rows.map((row, i) => <tr key={i}>{row.map((cell, j) => <td key={j}>{cell}</td>)}</tr>)}
-          </tbody>
-        </table>
-      </div>
-    </>
+    <div className="markdown values">
+      <table>
+        <thead><tr>{names.map((name, i) => <th key={i}>{name}</th>)}</tr></thead>
+        <tbody>
+          {rows.map((row, i) => <tr key={i}>{row.map((cell, j) => <td key={j}>{cell}</td>)}</tr>)}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
+function Csv({ file: f, href }) {
+  if (!f.rows.length) return <Text c="dimmed">The file is empty</Text>
+  return (
+    <div>
+      <Sized url={`${href}/view`} first={f} rows={f.n_rows} columns={f.n_columns} cut={f.cut}>
+        {({ rows }) => <CsvRows rows={rows} />}
+      </Sized>
+    </div>
   )
 }
 
@@ -61,7 +65,7 @@ function Body({ file: f, href }) {
   switch (f.kind) {
     case 'image': return <Image src={href} alt={f.name} w="auto" maw="100%" />
     case 'notebook': return <Notebook file={f} />
-    case 'table': return <Csv file={f} />
+    case 'table': return <Csv file={f} href={href} />
     case 'markdown': return <Markdown html={f.html} refs={NO_REFS} />
     case 'text': return f.text ? <Source text={f.text} language={languageOf(f.name)} /> : <Text c="dimmed">The file is empty</Text>
     default: return <Text>This file is not text, so it can only be downloaded.</Text>

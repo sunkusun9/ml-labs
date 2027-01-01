@@ -43,8 +43,8 @@ jobs:
         with:
           node-version: "24"
 
-      - name: Build the pages
-        run: npm ci && npm run build
+      - name: Test and build the pages
+        run: npm ci && npm test && npm run build
         working-directory: mllabd/frontend
 
   windows-lock:

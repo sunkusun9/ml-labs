@@ -45,11 +45,6 @@ class ExecuteTracker:
         self._on_update('collect', node_name=node_name, outer_idx=outer_idx,
                         inner_idx=inner_idx, outcomes=outcomes)
 
-    def block(self, node_name, outer_idx, inner_idx):
-        self.records[(node_name, outer_idx, inner_idx)] = {'status': 'blocked'}
-        self._on_update('block', node_name=node_name,
-                        outer_idx=outer_idx, inner_idx=inner_idx)
-
     def _on_update(self, event, **kwargs):
         pass
 
@@ -63,26 +58,6 @@ class ExecuteTracker:
     @property
     def n_error(self):
         return sum(1 for r in self.records.values() if r['status'] == 'error')
-
-    @property
-    def n_blocked(self):
-        return sum(1 for r in self.records.values() if r['status'] == 'blocked')
-
-    def get_errors(self):
-        return {k: r['error'] for k, r in self.records.items() if r['status'] == 'error'}
-
-    def node_summary(self, node_name):
-        counts = {'done': 0, 'error': 0, 'blocked': 0}
-        for (n, *_), r in self.records.items():
-            if n == node_name:
-                counts[r['status']] += 1
-        return counts
-
-    def summary(self):
-        return [
-            {'node': k[0], 'outer_idx': k[1], 'inner_idx': k[2], **r}
-            for k, r in self.records.items()
-        ]
 
 
 class LoggerExecuteTracker(ExecuteTracker):
@@ -117,10 +92,7 @@ class LoggerExecuteTracker(ExecuteTracker):
 
         elif event in ('done', 'error'):
             self.logger.end_progress(kwargs['worker_idx'] + 1)
-            self.logger.update_progress(0, self.n_done + self.n_error + self.n_blocked)
-
-        elif event == 'block':
-            self.logger.update_progress(0, self.n_done + self.n_error + self.n_blocked)
+            self.logger.update_progress(0, self.n_done + self.n_error)
 
     def close(self):
         self.logger.remove_session(0)
@@ -137,8 +109,52 @@ def _info_without_status(info):
     return {k: v for k, v in info.items() if k != 'status'}
 
 
-class TrialHistTracker(ExecuteTracker):
-    """Records Trial execution history while delegating display to another tracker.
+class RecordingTracker(ExecuteTracker):
+    """Records each job's outcome while delegating display to another tracker.
+
+    Subclasses say where a record goes (``_record``).
+    """
+
+    def __init__(self, tracker, pipeline_version=None, data_version=None):
+        super().__init__(tracker.total, len(tracker.workers))
+        self._tracker = tracker
+        self._versions = {'pipeline_version': pipeline_version, 'data_version': data_version}
+
+    def _record(self, node_name, outer_idx, inner_idx, status, info):
+        raise NotImplementedError
+
+    def start(self, worker_idx, node_name, outer_idx, inner_idx):
+        super().start(worker_idx, node_name, outer_idx, inner_idx)
+        self._tracker.start(worker_idx, node_name, outer_idx, inner_idx)
+
+    def progress(self, worker_idx, current, total, metrics=None):
+        super().progress(worker_idx, current, total, metrics)
+        self._tracker.progress(worker_idx, current, total, metrics)
+
+    def done(self, worker_idx, node_name, outer_idx, inner_idx, info):
+        super().done(worker_idx, node_name, outer_idx, inner_idx, info)
+        self._record(node_name, outer_idx, inner_idx, 'built', info)
+        self._tracker.done(worker_idx, node_name, outer_idx, inner_idx, info)
+
+    def error(self, worker_idx, node_name, outer_idx, inner_idx, error_info):
+        super().error(worker_idx, node_name, outer_idx, inner_idx, error_info)
+        self._record(node_name, outer_idx, inner_idx, 'error', error_info)
+        self._tracker.error(worker_idx, node_name, outer_idx, inner_idx, error_info)
+
+    def message(self, worker_idx, msg, typ='info'):
+        super().message(worker_idx, msg, typ)
+        self._tracker.message(worker_idx, msg, typ)
+
+    def collect(self, node_name, outer_idx, inner_idx, outcomes):
+        super().collect(node_name, outer_idx, inner_idx, outcomes)
+        self._tracker.collect(node_name, outer_idx, inner_idx, outcomes)
+
+    def close(self):
+        self._tracker.close()
+
+
+class TrialHistTracker(RecordingTracker):
+    """Records Trial execution history.
 
     Wrapping the tracker puts the recording where the outcome actually is:
     ``done``/``error`` fire once per (trial, fold) with the real result, in the
@@ -165,52 +181,21 @@ class TrialHistTracker(ExecuteTracker):
 
     def __init__(self, tracker, store, experimenter, pipeline_version, collect_hist=None,
                  data_version=None):
-        super().__init__(tracker.total, len(tracker.workers))
-        self._tracker = tracker
+        super().__init__(tracker, pipeline_version, data_version)
         self._store = store
         self._experimenter = experimenter
-        self._pipeline_version = pipeline_version
-        self._data_version = data_version
         self._collect_hist = collect_hist
         self.uncollected = []
 
-    def _record(self, node_name, outer_idx, inner_idx, status, info=None):
-        self._store.record(
-            node_name, self._experimenter, outer_idx, inner_idx,
-            pipeline_version=self._pipeline_version, data_version=self._data_version,
-            status=status, info=_info_without_status(info),
-        )
-
-    def start(self, worker_idx, node_name, outer_idx, inner_idx):
-        super().start(worker_idx, node_name, outer_idx, inner_idx)
-        self._tracker.start(worker_idx, node_name, outer_idx, inner_idx)
-
-    def progress(self, worker_idx, current, total, metrics=None):
-        super().progress(worker_idx, current, total, metrics)
-        self._tracker.progress(worker_idx, current, total, metrics)
-
-    def done(self, worker_idx, node_name, outer_idx, inner_idx, info):
-        super().done(worker_idx, node_name, outer_idx, inner_idx, info)
-        self._record(node_name, outer_idx, inner_idx, 'built', info)
-        self._tracker.done(worker_idx, node_name, outer_idx, inner_idx, info)
-
-    def error(self, worker_idx, node_name, outer_idx, inner_idx, error_info):
-        super().error(worker_idx, node_name, outer_idx, inner_idx, error_info)
-        self._record(node_name, outer_idx, inner_idx, 'error', error_info)
-        self._tracker.error(worker_idx, node_name, outer_idx, inner_idx, error_info)
-
-    def message(self, worker_idx, msg, typ='info'):
-        super().message(worker_idx, msg, typ)
-        self._tracker.message(worker_idx, msg, typ)
+    def _record(self, node_name, outer_idx, inner_idx, status, info):
+        self._store.record(node_name, self._experimenter, outer_idx, inner_idx, **self._versions,
+                           status=status, info=_info_without_status(info))
 
     def collect(self, node_name, outer_idx, inner_idx, outcomes):
-        super().collect(node_name, outer_idx, inner_idx, outcomes)
         if self._collect_hist is not None and outcomes:
             self._collect_hist.record_all([
                 dict(collector_name=outcome['collector'], node_name=node_name,
-                     outer_idx=outer_idx, inner_idx=inner_idx,
-                     pipeline_version=self._pipeline_version,
-                     data_version=self._data_version,
+                     outer_idx=outer_idx, inner_idx=inner_idx, **self._versions,
                      status=outcome['status'], elapsed=outcome.get('elapsed'),
                      info=outcome.get('info'))
                 for outcome in outcomes
@@ -218,14 +203,7 @@ class TrialHistTracker(ExecuteTracker):
         self.uncollected.extend(
             (outcome['status'], outcome['collector'], node_name, outer_idx, inner_idx)
             for outcome in outcomes if outcome['status'] != 'collected')
-        self._tracker.collect(node_name, outer_idx, inner_idx, outcomes)
-
-    def block(self, node_name, outer_idx, inner_idx):
-        super().block(node_name, outer_idx, inner_idx)
-        self._tracker.block(node_name, outer_idx, inner_idx)
-
-    def close(self):
-        self._tracker.close()
+        super().collect(node_name, outer_idx, inner_idx, outcomes)
 
 
 class RecollectTracker(TrialHistTracker):
@@ -234,21 +212,19 @@ class RecollectTracker(TrialHistTracker):
                          collect_hist=collect_hist, data_version=data_version)
         self._collectors = list(collectors)
 
-    def _record(self, node_name, outer_idx, inner_idx, status, info=None):
+    def _record(self, node_name, outer_idx, inner_idx, status, info):
         if status != 'error':
             return
         self._collect_hist.record_all([
             dict(collector_name=name, node_name=node_name,
-                 outer_idx=outer_idx, inner_idx=inner_idx,
-                 pipeline_version=self._pipeline_version,
-                 data_version=self._data_version,
+                 outer_idx=outer_idx, inner_idx=inner_idx, **self._versions,
                  status='error', info={'phase': 'run', **error_payload(info)})
             for name in self._collectors
         ])
 
 
-class NodeInfoTracker(ExecuteTracker):
-    """Records node execution history while delegating display to another tracker.
+class NodeInfoTracker(RecordingTracker):
+    """Records node execution history.
 
     Node-side counterpart to :class:`TrialHistTracker` — same reasoning
     (``done``/``error`` fire once per (node, fold) with the real result, in
@@ -267,48 +243,9 @@ class NodeInfoTracker(ExecuteTracker):
     """
 
     def __init__(self, tracker, store, pipeline_version=None, data_version=None):
-        super().__init__(tracker.total, len(tracker.workers))
-        self._tracker = tracker
+        super().__init__(tracker, pipeline_version, data_version)
         self._store = store
-        self._pipeline_version = pipeline_version
-        self._data_version = data_version
 
-    def _record(self, node_name, outer_idx, inner_idx, status, info=None):
-        self._store.record(
-            node_name, outer_idx, inner_idx,
-            pipeline_version=self._pipeline_version, data_version=self._data_version,
-            status=status, info=_info_without_status(info),
-        )
-
-    def start(self, worker_idx, node_name, outer_idx, inner_idx):
-        super().start(worker_idx, node_name, outer_idx, inner_idx)
-        self._tracker.start(worker_idx, node_name, outer_idx, inner_idx)
-
-    def progress(self, worker_idx, current, total, metrics=None):
-        super().progress(worker_idx, current, total, metrics)
-        self._tracker.progress(worker_idx, current, total, metrics)
-
-    def done(self, worker_idx, node_name, outer_idx, inner_idx, info):
-        super().done(worker_idx, node_name, outer_idx, inner_idx, info)
-        self._record(node_name, outer_idx, inner_idx, 'built', info)
-        self._tracker.done(worker_idx, node_name, outer_idx, inner_idx, info)
-
-    def error(self, worker_idx, node_name, outer_idx, inner_idx, error_info):
-        super().error(worker_idx, node_name, outer_idx, inner_idx, error_info)
-        self._record(node_name, outer_idx, inner_idx, 'error', error_info)
-        self._tracker.error(worker_idx, node_name, outer_idx, inner_idx, error_info)
-
-    def message(self, worker_idx, msg, typ='info'):
-        super().message(worker_idx, msg, typ)
-        self._tracker.message(worker_idx, msg, typ)
-
-    def collect(self, node_name, outer_idx, inner_idx, outcomes):
-        super().collect(node_name, outer_idx, inner_idx, outcomes)
-        self._tracker.collect(node_name, outer_idx, inner_idx, outcomes)
-
-    def block(self, node_name, outer_idx, inner_idx):
-        super().block(node_name, outer_idx, inner_idx)
-        self._tracker.block(node_name, outer_idx, inner_idx)
-
-    def close(self):
-        self._tracker.close()
+    def _record(self, node_name, outer_idx, inner_idx, status, info):
+        self._store.record(node_name, outer_idx, inner_idx, **self._versions,
+                           status=status, info=_info_without_status(info))

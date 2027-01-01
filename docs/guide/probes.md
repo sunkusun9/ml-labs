@@ -104,4 +104,4 @@ sa = project.analysis.stacking('cv5', 'oof')
 sa.score(roc_auc_score, {'te': 'te'}, extra={'te': r['oof']}, base='lgb')
 ```
 
-In an issue, `@probe:te_check` refers to the latest record and is written with its number, `@probe:te_check/1`, so later runs do not change what the text is about.
+In an [issue](issues.md#references), `@probe:te_check` refers to the latest record and is written with its number, `@probe:te_check/1`, so later runs do not change what the text is about. `{{probe:te_check/auc}}` is [replaced by the result](issues.md#results-in-the-text).

@@ -1,8 +1,7 @@
 import json
-import sqlite3
 from pathlib import Path
 
-from .._common import open_db, utc_now
+from .._common import delete_hist, open_db, select_hist, utc_now
 
 _SCHEMA_SQL = """
     CREATE TABLE IF NOT EXISTS collect_hist (
@@ -19,8 +18,6 @@ _SCHEMA_SQL = """
         PRIMARY KEY (collector_name, node_name, outer_idx, inner_idx)
     );
 """
-
-_KEY_COLUMNS = ('collector_name', 'node_name', 'outer_idx', 'inner_idx')
 
 
 class CollectHist:
@@ -69,28 +66,10 @@ class CollectHist:
 
     def get_hist(self, collector_name=None, node_name=None,
                  status=None, pipeline_version=None, data_version=None):
-        where, params = [], []
-        for column, value in (('collector_name', collector_name),
-                              ('node_name', node_name),
-                              ('status', status),
-                              ('pipeline_version', pipeline_version),
-                              ('data_version', data_version)):
-            if value is not None:
-                where.append(f"{column} = ?")
-                params.append(value)
-        sql = "SELECT * FROM collect_hist"
-        if where:
-            sql += " WHERE " + " AND ".join(where)
-        sql += " ORDER BY collector_name, node_name, outer_idx, inner_idx"
-        with open_db(self.db_path) as conn:
-            conn.row_factory = sqlite3.Row
-            rows = conn.execute(sql, params).fetchall()
-        result = []
-        for r in rows:
-            row = dict(r)
-            row['info'] = json.loads(row['info']) if row['info'] else None
-            result.append(row)
-        return result
+        return select_hist(
+            self.db_path, 'collect_hist', ('collector_name', 'node_name', 'outer_idx', 'inner_idx'),
+            collector_name=collector_name, node_name=node_name, status=status,
+            pipeline_version=pipeline_version, data_version=data_version)
 
     def get_status(self, collector_name, node_name=None):
         return {
@@ -108,18 +87,8 @@ class CollectHist:
         return self.get_hist(collector_name=collector_name, status='error')
 
     def remove_hist(self, collector_name=None, node_name=None, outer_idx=None):
-        where, params = [], []
-        for column, value in (('collector_name', collector_name),
-                              ('node_name', node_name),
-                              ('outer_idx', outer_idx)):
-            if value is not None:
-                where.append(f"{column} = ?")
-                params.append(value)
-        sql = "DELETE FROM collect_hist"
-        if where:
-            sql += " WHERE " + " AND ".join(where)
-        with open_db(self.db_path) as conn:
-            conn.execute(sql, params)
+        delete_hist(self.db_path, 'collect_hist', collector_name=collector_name,
+                    node_name=node_name, outer_idx=outer_idx)
 
     def __repr__(self):
         return f"<CollectHist {self.db_path}>"

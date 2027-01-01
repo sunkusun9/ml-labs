@@ -28,7 +28,7 @@ project.set_collector('cv5', 'hits', 'project.metric.MyMetric', connector,
 | Trial | a Trial with results keeps its version. Use a new name for the new code |
 | Trial group | its Trials keep what they have. New Trials take what the group says then |
 | Collector | keeps its version. `exist='replace'` moves it and drops its results |
-| Trainer | adopting a Pipeline with the new code retires the Predictors that read the node |
+| Trainer | adopting a Pipeline with the new code removes the Predictors that read the node |
 | Probe | the record keeps the version, and running the stored code again uses that one |
 
 A [Connector](collectors.md#connector-what-a-collector-attaches-to) is the exception. `Connector(processor='project.model.Tree')` matches every version, so a Collector also gets the Trials of newer code. Name a version to match only that one.
@@ -39,6 +39,8 @@ To get a class in a notebook, for example for a splitter, load the module:
 MySplit = project.code.load('split').MySplit
 project.set_experimenter('cv', 'train', sp=MySplit(5))
 ```
+
+Inside a probe, write `from project import split` instead. `load()` without a version is refused there, because the record would not say which version ran.
 
 ## What a module may import
 
@@ -89,4 +91,4 @@ An [Inferencer](../serving/inferencer.md) carries the code it uses in its file.
 
 - Two projects open in one process may have the same name and version with different code. Using it raises an `ImportError`, so open them in separate processes.
 - scikit-learn starts processes of its own for `n_jobs`, as in `GridSearchCV(n_jobs=4)`, and those cannot import code of a project. Use `n_jobs` of `exp()` or `build()` instead, or run scikit-learn in threads inside your class: `with joblib.parallel_config(backend='threading')`.
-- `project` as the first part of a module name belongs to this. A package of your own with that name cannot be used in definitions of a project.
+- `project` as the first part of a module name belongs to this. A module or package of your own with that name cannot be used in definitions, and cannot be imported while a project that has code is open. Import it before that and project code fails instead, so give yours another name.

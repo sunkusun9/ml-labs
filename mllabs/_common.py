@@ -1,18 +1,66 @@
 """Shared helpers between Experimenter and Trainer."""
+import json
 import os
 import pickle as pkl
+import re
 import sqlite3
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
 PIPELINE_FILE = 'pipeline.pkl'
+_NAME_RE = re.compile(r'[a-z][a-z0-9_]{0,99}')
+
+
+def check_name(name, kind):
+    if not isinstance(name, str) or not _NAME_RE.fullmatch(name):
+        raise ValueError(
+            f"Invalid {kind} name {name!r}: use lowercase letters, digits and "
+            f"underscores, starting with a letter, 100 characters at most"
+        )
+
+
+def as_names(names):
+    return [names] if isinstance(names, str) else list(names)
+
+
+@contextmanager
+def unchanged_on_error(definitions):
+    before = [(d, {slot: getattr(d, slot) for slot in d.__slots__}) for d in definitions]
+    try:
+        yield
+    except BaseException:
+        for definition, values in before:
+            for slot, value in values.items():
+                setattr(definition, slot, value)
+        raise
 
 
 @contextmanager
 def open_db(path):
     with closing(sqlite3.connect(str(path))) as conn, conn:
         yield conn
+
+
+def _where(filters):
+    given = {column: value for column, value in filters.items() if value is not None}
+    sql = ' WHERE ' + ' AND '.join(f'{column} = ?' for column in given) if given else ''
+    return sql, list(given.values())
+
+
+def select_hist(db_path, table, order, **filters):
+    where, params = _where(filters)
+    with open_db(db_path) as conn:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute(
+            f"SELECT * FROM {table}{where} ORDER BY {', '.join(order)}", params).fetchall()
+    return [{**dict(r), 'info': json.loads(r['info']) if r['info'] else None} for r in rows]
+
+
+def delete_hist(db_path, table, **filters):
+    where, params = _where(filters)
+    with open_db(db_path) as conn:
+        conn.execute(f"DELETE FROM {table}{where}", params)
 
 
 def utc_now():

@@ -62,6 +62,8 @@ A bare term refers to the **DataSource**. A `name:(...)` block refers to that no
 
 Only `+` may join top-level segments. `-` and `&` have to sit inside a namespace or a parenthesised group, because subtracting one node's output from another's is rarely what anyone means.
 
+A column that several segments of one key take from the same source is used once, at its first place: `'{a, b} + {b, c}'` gives `a`, `b`, `c`.
+
 !!! note "Name DataSource columns explicitly"
     For DataSource-origin terms, prefer an explicit `{a, b}` set literal over `*` or a pattern. The raw frame usually carries columns the pipeline should not see — ids, targets, sample weights — and `*@numeric` at that level will happily pull them in.
 
@@ -91,7 +93,7 @@ Register your own with the `col_selector` decorator; every selector has the sign
 
 ## Inheritance
 
-When a node belongs to a group, an edge value starting with `+` or `-` **extends** the resolved parent value; anything else replaces it, and an absent key inherits the parent's as-is.
+When a node belongs to a group, an edge value starting with `+` or `-` **extends** the resolved parent value; anything else replaces it, and an absent key inherits the parent's as-is. A slice such as `-1:` is a value of its own, so it replaces.
 
 ```python
 p.set_grp('lda', processor='sklearn.discriminant_analysis.LinearDiscriminantAnalysis',

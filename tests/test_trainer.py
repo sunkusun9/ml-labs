@@ -202,7 +202,7 @@ class TestSelection:
         pipeline.set_node('scaler', grp='scale', edges={'X': '{f1}'}, exist='replace')
         latest = pipeline.build()
         assert latest.version != first.version
-        assert pipeline._store.get_status(first.version) == 'published'
+        assert pipeline._store.load_version(first.version).status == 'published'
 
         trainer = _make_trainer(pipeline, sample_data, sp_v)
         trainer.set_pipeline(pipeline._store.load_version(first.version))
@@ -394,12 +394,8 @@ class TestTrain:
         assert _build_ids(trainer, 'dt') == before
         assert trainer.predictor_defs.get_by_name('dt').desc == 'renamed'
 
-    def test_node_edit_rebuilds_the_node_and_retires_the_predictor(
+    def test_node_edit_rebuilds_the_node_and_removes_the_predictor(
             self, pipeline, sample_data, sp_v):
-        """The two halves of a version switch part company here. The node is
-        reset — its definition changed, and rebuilding it is what the new
-        version asks for. The Predictor reading it is retired: the inputs that
-        produced its model are gone, so there is nothing to rebuild it to."""
         trainer = _make_trainer(pipeline, sample_data, sp_v)
         trainer.set_pipeline(pipeline.build())
         trainer.train(_predictors())
@@ -410,28 +406,14 @@ class TestTrain:
                          params={'with_std': False})
         trainer.set_pipeline(pipeline.build())
         assert trainer.get_status('scaler') is None
-        assert trainer.get_status('dt') is None
-        assert trainer.predictor_status('dt') == 'retired'
+        assert trainer.predictor_status('dt') is None
+        assert trainer.predictors == []
 
         trainer.train()
         assert _build_ids(trainer, 'scaler') != before   # node came back
-        assert trainer.get_status('dt') is None          # the Predictor did not
+        assert trainer.predictors == []                  # the Predictor did not
 
-    def test_a_retired_predictor_is_refused_by_name(self, pipeline, sample_data, sp_v):
-        """Resuming skips it silently; naming it says the caller believes it is
-        still trainable, and that is worth an error rather than a no-op."""
-        trainer = _make_trainer(pipeline, sample_data, sp_v)
-        trainer.set_pipeline(pipeline.build())
-        trainer.train(_predictors())
-
-        pipeline.set_grp('scale', processor='sklearn.preprocessing.StandardScaler',
-                         method='transform', edges={'X': '{f1, f2, f3}'},
-                         params={'with_std': False})
-        trainer.set_pipeline(pipeline.build())
-        with pytest.raises(ValueError, match='retired'):
-            trainer.train([_dt()])
-
-    def test_retiring_predictors_previews_the_same_names(
+    def test_stale_predictors_previews_the_same_names(
             self, pipeline, sample_data, sp_v):
         """Asked before adopting, answered by the code adoption acts on."""
         trainer = _make_trainer(pipeline, sample_data, sp_v)
@@ -442,13 +424,12 @@ class TestTrain:
                          method='transform', edges={'X': '{f1, f2, f3}'},
                          params={'with_std': False})
         nxt = pipeline.build()
-        assert trainer.retiring_predictors(nxt) == ['dt']
+        assert trainer.stale_predictors(nxt) == ['dt']
         trainer.set_pipeline(nxt)
-        assert trainer.predictor_status('dt') == 'retired'
-        # Nothing is retired twice, and there is nothing left to retire.
-        assert trainer.retiring_predictors(nxt) == []
+        assert trainer.predictors == []
+        assert trainer.stale_predictors(nxt) == []
 
-    def test_reset_nodes_initialises_rather_than_retires(
+    def test_reset_nodes_initialises_rather_than_removes(
             self, pipeline, sample_data, sp_v):
         """Asking for a rebuild leaves the definition alone, so the Predictor
         would train to the same model — it goes back to init and does."""
@@ -462,21 +443,6 @@ class TestTrain:
         trainer.train()
         assert trainer.predictor_status('dt') == 'trained'
         assert _build_ids(trainer, 'dt') != before
-
-    def test_purge_retired_clears_the_tombstones(self, pipeline, sample_data, sp_v):
-        trainer = _make_trainer(pipeline, sample_data, sp_v)
-        trainer.set_pipeline(pipeline.build())
-        trainer.train(_predictors())
-
-        pipeline.set_grp('scale', processor='sklearn.preprocessing.StandardScaler',
-                         method='transform', edges={'X': '{f1, f2, f3}'},
-                         params={'with_std': False})
-        trainer.set_pipeline(pipeline.build())
-        assert trainer.predictor_defs.get_by_name('dt') is not None   # tombstone stands
-
-        assert trainer.purge_retired() == ['dt']
-        assert trainer.predictor_defs.get_by_name('dt') is None
-        assert trainer.predictor_store.get_hist(node_name='dt') == []
 
     def test_unrelated_node_edit_leaves_the_predictor_alone(self, pipeline, sample_data, sp_v):
         pipeline.set_grp('other', processor='sklearn.preprocessing.StandardScaler',
@@ -493,6 +459,74 @@ class TestTrain:
         trainer.set_pipeline(pipeline.build())
         trainer.train()
         assert _build_ids(trainer, 'dt') == before
+
+
+class TestNodesNoPredictorReads:
+    """Training without Predictors builds every node, so nodes that no
+    registered Predictor reads can have artifacts too."""
+
+    def _other(self, pipeline, **params):
+        pipeline.set_grp('others', processor='sklearn.preprocessing.StandardScaler',
+                         method='transform', edges={'X': '{f1}'}, params=params)
+
+    def _trained(self, pipeline, sample_data, sp_v):
+        self._other(pipeline)
+        pipeline.set_node('other', grp='others')
+        pipeline.set_grp('lower', processor='sklearn.preprocessing.MinMaxScaler',
+                         method='transform', edges={'X': 'other:(*)'})
+        pipeline.set_node('below', grp='lower')
+        trainer = _make_trainer(pipeline, sample_data, sp_v)
+        trainer.set_pipeline(pipeline.build())
+        trainer.train()
+        trainer.train([_dt()])
+        assert trainer.selected_nodes == ['scaler']
+        assert trainer.get_status('below') == 'built'
+        return trainer
+
+    def _assert_only_others_dropped(self, trainer):
+        assert trainer.get_status('other') is None
+        assert trainer.get_status('below') is None
+        assert trainer.get_status('scaler') == 'built'
+        assert trainer.predictor_status('dt') == 'trained'
+
+    def test_adopting_a_new_definition_drops_them(self, pipeline, sample_data, sp_v):
+        trainer = self._trained(pipeline, sample_data, sp_v)
+        self._other(pipeline, with_mean=False)
+        changed = pipeline.build()
+        assert trainer.stale_nodes(changed) == ['below', 'other']
+        trainer.set_pipeline(changed)
+        self._assert_only_others_dropped(trainer)
+
+        reader = Predictor('reader', DT, {'X': 'other:(*)', 'y': '{target}'})
+        trainer.train([reader])
+        for flow in trainer._flows:
+            assert flow._processor('other').obj.with_mean is False
+
+    def test_a_node_removed_from_the_pipeline_is_dropped(self, pipeline, sample_data, sp_v):
+        trainer = self._trained(pipeline, sample_data, sp_v)
+        pipeline.remove_node('below')
+        trainer.set_pipeline(pipeline.build())
+        assert trainer.get_status('below') is None
+        assert trainer.get_status('other') == 'built'
+
+    def test_a_new_node_is_not_reported(self, pipeline, sample_data, sp_v):
+        trainer = self._trained(pipeline, sample_data, sp_v)
+        pipeline.set_node('added', grp='others')
+        assert trainer.stale_nodes(pipeline.build()) == []
+
+    def test_moving_the_data_drops_them(self, pipeline, sample_data, sp_v):
+        pipeline.set_grp('scale', processor='sklearn.preprocessing.StandardScaler',
+                         method='transform', edges={'X': '{f2, f3}'})
+        trainer = self._trained(pipeline, sample_data, sp_v)
+        version = trainer.datastore.set('train', sample_data.assign(f1=sample_data['f1'] + 1))
+        assert trainer.data_stale(version)['nodes'] == ['below', 'other']
+        trainer._move_data(version)
+        self._assert_only_others_dropped(trainer)
+
+    def test_reset_nodes_drops_them(self, pipeline, sample_data, sp_v):
+        trainer = self._trained(pipeline, sample_data, sp_v)
+        trainer.reset_nodes(['other'])
+        self._assert_only_others_dropped(trainer)
 
 
 class TestPredictorVersion:
@@ -547,26 +581,6 @@ class TestPredictorVersion:
         assert trainer.pipeline_version == 2
         assert trainer.predictor_status('dt') == 'trained'
         assert trainer.predictor_defs.get_by_name('dt').pipeline_version == 2
-
-    def test_a_retired_predictor_keeps_the_version_it_trained_under(
-            self, pipeline, sample_data, sp_v):
-        """The opposite case: its inputs did change, so the version it was
-        actually trained against is the only true thing left to say."""
-        trainer = _make_trainer(pipeline, sample_data, sp_v)
-        trainer.set_pipeline(pipeline.build())
-        trainer.train(_predictors())
-        assert trainer.predictor_defs.get_by_name('dt').pipeline_version == 1
-
-        pipeline.set_grp('scale', processor='sklearn.preprocessing.StandardScaler',
-                         method='transform', edges={'X': '{f1, f2, f3}'},
-                         params={'with_std': False})
-        trainer.set_pipeline(pipeline.build())
-        assert trainer.pipeline_version == 2
-        assert trainer.predictor_status('dt') == 'retired'
-        assert trainer.predictor_defs.get_by_name('dt').pipeline_version == 1
-
-        # A stranded version no longer blocks the healthy work around it.
-        trainer.train()
 
 
 class TestPredictorStorage:

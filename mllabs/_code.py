@@ -4,6 +4,7 @@ import importlib
 import importlib.util
 import json
 import keyword
+import pickletools
 import re
 import site
 import sys
@@ -15,16 +16,17 @@ from pathlib import Path
 from urllib.parse import urlparse
 from urllib.request import url2pathname
 
-from ._lock import OperationLock
+from ._files import numbered, write_text
+from ._lock import LOCK_WAIT, OperationLock
 
 PACKAGE = 'project'
-LOCK_WAIT = 10
 
 _NAME_RE = re.compile(r'[a-z][a-z0-9_]*')
 _VERSION_RE = re.compile(r'v([1-9][0-9]*)')
 _MODULE_RE = re.compile(r'project\.([a-z][a-z0-9_]*)(?:\.v([1-9][0-9]*))?')
 _REF_RE = re.compile(r'project\.([a-z][a-z0-9_]*)(?:\.v([1-9][0-9]*))?\.(\w+)')
-_USED_RE = re.compile(rb'project\.([a-z][a-z0-9_]*)\.v([1-9][0-9]*)')
+_USED_RE = re.compile(r'project\.([a-z][a-z0-9_]*)\.v([1-9][0-9]*)(?:[. ]\w+)?')
+_REF_KEYS = ('__ref__', '__callable__')
 
 _mounted = weakref.WeakSet()
 
@@ -96,6 +98,30 @@ def project_imports(code):
     return found
 
 
+def store_loads(code):
+    """``(name, version)`` expressions of each ``<project>.code.load()`` in *code*."""
+    for node in ast.walk(ast.parse(code)):
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr == 'load' and isinstance(node.func.value, ast.Attribute)
+                and node.func.value.attr == 'code'):
+            given = dict(zip(('name', 'version'), node.args))
+            given.update((k.arg, k.value) for k in node.keywords)
+            unpacked = None in given or any(isinstance(a, ast.Starred) for a in node.args)
+            if not unpacked:
+                yield given.get('name'), given.get('version', ast.Constant(None))
+
+
+def loaded_code(code):
+    """``{(name, version)}`` of the loads in *code* that write both out."""
+    return {(n.value, v.value) for n, v in store_loads(code)
+            if isinstance(n, ast.Constant) and isinstance(v, ast.Constant) and v.value is not None}
+
+
+def unversioned_loads(code):
+    return [ast.unparse(n) for n, v in store_loads(code)
+            if n is not None and isinstance(v, ast.Constant) and v.value is None]
+
+
 def _pinned_import(node, store, own):
     def latest(name):
         if name == own:
@@ -137,6 +163,9 @@ def _pinned_import(node, store, own):
         for v in versions:
             store.get(m[1], int(v[1]))
         return None
+    if any(versions):
+        raise ValueError(f"'{ast.unparse(node)}' mixes versions of the module with names "
+                         f"inside it. Import them separately")
     return ast.unparse(ast.ImportFrom(f'{node.module}.v{latest(m[1])}', node.names, 0))
 
 
@@ -161,9 +190,12 @@ def pin_imports(code, store, own=None):
 # ----------------------------------------------------------------------
 
 def _pin_ref(ref, store, move):
-    m = _REF_RE.fullmatch(ref)
-    if m is None:
+    if not ref.startswith(f'{PACKAGE}.'):
         return ref
+    m = _REF_RE.fullmatch(ref)
+    if m is None or m[2] is None and _VERSION_RE.fullmatch(m[3]):
+        raise ValueError(f"{ref!r} does not name a class or function of the project's code. "
+                         f"Write {PACKAGE}.<name>.<class or function>")
     name, version, attr = m.groups()
     if version is None or name in move:
         version = store.latest(name)
@@ -180,7 +212,7 @@ def pin_params(value, store, move=()):
     if store is None:
         return value
     if isinstance(value, dict):
-        return {k: _pin_ref(v, store, move) if k in ('__ref__', '__callable__') and isinstance(v, str)
+        return {k: _pin_ref(v, store, move) if k in _REF_KEYS and isinstance(v, str)
                 else pin_params(v, store, move) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
         return type(value)(pin_params(v, store, move) for v in value)
@@ -209,10 +241,36 @@ def same_ref(wanted, ref):
     return bool(w and r and w[2] is None and (w[1], w[3]) == (r[1], r[3]))
 
 
-def used_code(*values):
-    """``{(name, version)}`` named anywhere in *values*, which may be pickled bytes."""
-    return {(m[1].decode(), int(m[2])) for v in values if v is not None
-            for m in _USED_RE.finditer(v if isinstance(v, bytes) else repr(v).encode())}
+def any_version_glob(ref):
+    """An SQLite ``GLOB`` pattern for what *ref* names in every version, or ``None``."""
+    m = _REF_RE.fullmatch(ref)
+    return f'{PACKAGE}.{m[1]}.v[1-9]*.{m[3]}' if m and m[2] is None else None
+
+
+def _names_in(spec, is_name=True):
+    if isinstance(spec, str):
+        if is_name:
+            yield spec
+    elif isinstance(spec, dict):
+        for k, v in spec.items():
+            yield from _names_in(v, k in _REF_KEYS)
+    elif isinstance(spec, (list, tuple)):
+        for v in spec:
+            yield from _names_in(v, False)
+
+
+def _versions_in(names):
+    return {(m[1], int(m[2])) for m in map(_USED_RE.fullmatch, names) if m}
+
+
+def used_code(*specs):
+    """``{(name, version)}`` named by *specs*: processors, adapters, params."""
+    return _versions_in(name for spec in specs for name in _names_in(spec))
+
+
+def pickled_code(data):
+    """``{(name, version)}`` named in the pickle *data*, read without loading it."""
+    return _versions_in(arg for _, arg, _ in pickletools.genops(data) if isinstance(arg, str))
 
 
 # ----------------------------------------------------------------------
@@ -261,8 +319,11 @@ class CodeBundle(_Source):
             files.update(_find(name, version)[1])
         return cls(files) if files else None
 
+    def names(self):
+        return sorted({n for n, _ in self.files})
+
     def _has(self, name):
-        return any(n == name for n, _ in self.files)
+        return name in self.names()
 
     def _read(self, name, version):
         return self.files.get((name, version))
@@ -297,9 +358,7 @@ class CodeStore(_Source):
             version += 1
             path = self._file(name, version)
             path.parent.mkdir(exist_ok=True)
-            tmp = path.with_suffix('.tmp')
-            tmp.write_bytes(code.encode())
-            tmp.replace(path)
+            write_text(path, code)
         self._mount()
         return version
 
@@ -314,6 +373,7 @@ class CodeStore(_Source):
                             f"got {source!r}")
         code = code.replace('\r\n', '\n').replace('\r', '\n')
         try:
+            compile(code, name, 'exec', dont_inherit=True)
             local = local_imports(code)
         except SyntaxError as e:
             raise ValueError(f"Code '{name}' is not valid Python: {e}") from e
@@ -347,11 +407,7 @@ class CodeStore(_Source):
                       if _NAME_RE.fullmatch(p.name) and self.versions(p.name))
 
     def versions(self, name):
-        path = self.path / name
-        if not _NAME_RE.fullmatch(name) or not path.is_dir():
-            return []
-        found = (_VERSION_RE.fullmatch(p.stem) for p in path.iterdir() if p.suffix == '.py')
-        return sorted(int(m[1]) for m in found if m)
+        return numbered(self.path / name, 'v', '.py') if _NAME_RE.fullmatch(name) else []
 
     def latest(self, name):
         versions = self.versions(name)
@@ -473,6 +529,8 @@ class _StoredCodeFinder:
 
     @staticmethod
     def find_spec(fullname, path=None, target=None):
+        if fullname == PACKAGE:
+            return _package_spec(fullname) if any(s.names() for s in list(_mounted)) else None
         m = _MODULE_RE.fullmatch(fullname)
         if m is None:
             return None

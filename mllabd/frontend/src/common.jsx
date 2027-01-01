@@ -1,31 +1,26 @@
 import { useMemo } from 'react'
 import { Alert, Anchor, Badge, Group, Loader, Stack, Table, Text, Title } from '@mantine/core'
 import { useApi } from './api.js'
-import { pathTo, refHref } from './refs.js'
+import { localTime } from './format.js'
+import { pathTo, refHref, refPattern } from './refs.js'
 
 const STATUS_COLORS = {
   open: 'blue', supported: 'green', rejected: 'red', inconclusive: 'gray',
-  running: 'blue', done: 'green', error: 'red', partial: 'yellow', 'not run': 'gray',
-  'not built': 'gray', empty: 'yellow',
-  built: 'green', trained: 'green', init: 'gray', retired: 'gray',
+  running: 'blue', done: 'green', error: 'red', partial: 'yellow', not_started: 'gray',
+  mismatched: 'orange', not_built: 'gray', empty: 'yellow',
+  built: 'green', trained: 'green', init: 'gray',
   confirmed: 'green', tentative: 'yellow', overturned: 'red',
   queued: 'gray', failed: 'red', stopped: 'yellow', interrupted: 'yellow',
 }
 
-function localTime(at) {
-  return new Date(at).toLocaleString('sv-SE', { dateStyle: 'short', timeStyle: 'short' })
-}
-
 function prepare(html, refs) {
-  const known = refs.filter((r) => /^@[a-z]+:./.test(r)).sort((a, b) => b.length - a.length)
-    .map((r) => r.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
   const page = new DOMParser().parseFromString(html, 'text/html')
   for (const heading of page.querySelectorAll('h2')) {
     heading.textContent = heading.textContent.replace(
       /\((\d{4}-\d\d-\d\dT[\d:]+\+00:00)\)$/, (_, at) => `· ${localTime(at)}`)
   }
-  if (!known.length) return page.body.innerHTML
-  const pattern = new RegExp(`(${known.join('|')})`)
+  const pattern = refPattern(refs)
+  if (!pattern) return page.body.innerHTML
   const walker = page.createTreeWalker(page.body, NodeFilter.SHOW_TEXT)
   const texts = []
   while (walker.nextNode()) {
@@ -54,7 +49,7 @@ export function Markdown({ html, refs }) {
 export function Status({ value }) {
   return (
     <Badge color={STATUS_COLORS[value] ?? 'gray'} variant="light" tt="none" radius="sm" w={108}>
-      {value}
+      {value.replace('_', ' ')}
     </Badge>
   )
 }
@@ -136,19 +131,6 @@ export function specFields(spec) {
 }
 
 export const shortName = (processor) => processor?.split('.').pop()
-
-export function size(bytes) {
-  const units = ['B', 'KB', 'MB', 'GB']
-  let i = 0
-  while (bytes >= 1000 && i < units.length - 1) {
-    bytes /= 1000
-    i += 1
-  }
-  return `${i && bytes < 10 ? bytes.toFixed(1) : Math.round(bytes)} ${units[i]}`
-}
-
-export const seconds =(elapsed) => (
-  elapsed == null ? '' : `${elapsed < 10 ? elapsed.toFixed(2) : Math.round(elapsed)} s`)
 
 export function Mentions({ issues, findings }) {
   return (

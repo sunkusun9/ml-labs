@@ -53,7 +53,10 @@ def main(argv=None):
         with OperationLock(project.path / 'jobs').hold('serve', f'The project at {project.path.resolve()}'):
             app = create_app(project, token)
             config = uvicorn.Config(app, host='127.0.0.1', port=args.port, log_level='warning')
-            sock = config.bind_socket()
+            try:
+                sock = config.bind_socket()
+            except SystemExit:
+                sys.exit(f'mllabd cannot use port {args.port}. Give another one, or take a free one with --port 0')
             sock.listen()
             url = f'http://127.0.0.1:{sock.getsockname()[1]}'
             with announced(project.path, url, token):

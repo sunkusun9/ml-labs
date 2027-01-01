@@ -1,4 +1,5 @@
 import functools
+import inspect
 import json
 import os
 import shutil
@@ -12,6 +13,7 @@ from ._common import utc_now
 from ._logger import resolve_logger
 
 LOCK_FILE = '__lock'
+LOCK_WAIT = 10
 
 if os.name == 'nt':
     import msvcrt
@@ -121,9 +123,12 @@ def removing(path, owner):
 
 
 def operation(method):
+    signature = inspect.signature(method)
+
     @functools.wraps(method)
     def locked(self, *args, **kwargs):
-        with self._operation(method.__name__, kwargs.get('logger')):
+        given = signature.bind(self, *args, **kwargs).arguments
+        with self._operation(method.__name__, given.get('logger')):
             return method(self, *args, **kwargs)
     return locked
 
@@ -142,7 +147,7 @@ class OperationMixin:
             if not self._is_current():
                 self._reopen()
                 resolve_logger(logger).info(f"{owner} was changed elsewhere, reopened")
-            self._store.set(self.name, 'change_id', None)
+            self._store.set('change_id', None)
             try:
                 yield
             finally:
@@ -154,4 +159,4 @@ class OperationMixin:
 
     def _mark_changed(self):
         self._change_id = uuid.uuid4().hex
-        self._store.set(self.name, 'change_id', self._change_id)
+        self._store.set('change_id', self._change_id)

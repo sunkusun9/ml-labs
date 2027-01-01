@@ -29,7 +29,7 @@ If an upstream node is in `error`, everything downstream fails without any expli
 | `exp(trial_names)` | `init → built` for Trials |
 | `train(predictors)` | `init → built` for nodes, then Predictors |
 | `reset_nodes(nodes)` | any → `init`, deleting the files |
-| `set_pipeline(newer)` | stale nodes → `init`; the Predictors reading them → `retired` |
+| `set_pipeline(newer)` | stale nodes → `init`; the Predictors reading them are removed |
 
 There is no `finalized` state and no open/closed session. `build()` and `exp()` can be called at any time, and files persist until you delete them with `reset_nodes()`.
 
@@ -47,20 +47,17 @@ The consequence is worth stating plainly: **a fold already marked `'built'` is s
 e.remove_trial_result('lgb')      # this Experimenter's results and history
 ```
 
-For Predictors, which have no such guard, remove the file with `reset_nodes`.
+For Predictors, `train()` refuses another definition under a trained name; drop the model with `reset_nodes` first.
 
-### A Predictor carries its own status
+### The states of a Predictor
 
-Nodes and Trials are read from disk and history; a Predictor is not, because one of its states leaves no trace there.
+They are read from its files and history too, under other names:
 
 | | |
 |---|---|
 | `init` | registered, with at least one split still to train |
 | `trained` | every split built — what `to_inferencer()` can ship |
-| `retired` | ended by a version switch. Terminal |
 | `error` | at least one split failed |
-
-Retiring drops the files and leaves the history rows standing, which is exactly what a reset leaves behind — so disk cannot tell the two apart, and without the status recorded `train()` would build a retired Predictor back into existence.
 
 ## Staleness — comparing two Pipelines
 
@@ -75,9 +72,9 @@ The diff is skipped entirely when what is being replaced is the **empty** Pipeli
 ### Trials and Predictors diverge here
 
 - **Trials keep their records.** A Trial leaves no file, and its `experiment_hist` row documents the pipeline version it actually ran against, which stays true after a newer version is adopted. If it reads something that changed, it is marked not reproducible, for good; see [Moving to another version](../guide/experimenter-trials.md#moving-to-another-version). Re-running is a separate, explicit act.
-- **Predictors are retired.** A Predictor reading a stale node loses the inputs that produced its model, so adopting cannot leave it standing — and cannot rebuild it either. It is retired: terminal, skipped by `train()`, and refused if named. Ask `t.retiring_predictors(candidate)` beforehand; afterwards there is nothing left to ask.
+- **Predictors are removed.** A Predictor reading a stale node or a changed column loses the inputs that produced its model, so adopting cannot leave it standing — and cannot rebuild it either. Its definition, model and history are deleted. Ask `t.stale_predictors(candidate)` beforehand; afterwards there is nothing left to ask.
 
-Retiring is not the same motion as `reset_nodes()`. A reset leaves the definitions untouched, so a Predictor caught by that cascade would train to exactly the model it had — it returns to `init` and the next `train()` makes it again. Same files deleted, opposite meaning.
+Removing is not the same motion as `reset_nodes()`. A reset leaves the definitions untouched, so a Predictor caught by that cascade would train to exactly the model it had — it returns to `init` and the next `train()` makes it again.
 
 ## Related
 

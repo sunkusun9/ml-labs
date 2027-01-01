@@ -3,7 +3,9 @@ import {
   Anchor, Code, Group, Image, Loader, Modal, Paper, SegmentedControl, Stack, Table, Text, Title,
 } from '@mantine/core'
 import { useApi } from './api.js'
-import { Loaded, Mentions, PageTitle, Problem, seconds, Status, When } from './common.jsx'
+import { Loaded, Mentions, PageTitle, Problem, Status, When } from './common.jsx'
+import { seconds } from './format.js'
+import { Sized } from './Sized.jsx'
 import { Source } from './Source.jsx'
 import { VISUALS } from './visuals.js'
 
@@ -45,7 +47,7 @@ function Results({ probe: p, onOpen }) {
 function Opened({ probe: p, name }) {
   const base = probeApi(p.name, p.number)
   const value = useApi(`${base}/value?key=${encodeURIComponent(name)}`)
-  return <Loaded from={value}>{(v) => <Stack gap="xs"><RowCount of={v} /><ValueBody base={base} value={v} /></Stack>}</Loaded>
+  return <Loaded from={value}>{(v) => <ValueBody base={base} value={v} />}</Loaded>
 }
 
 function ResultWindow({ of, onClose }) {
@@ -107,21 +109,10 @@ export function ProbeList({ name }) {
 
 export const probeApi = (name, number) => `/api/probes/${encodeURIComponent(name)}/${encodeURIComponent(number)}`
 
-export function RowCount({ of: v }) {
-  if (v.rows == null) return null
-  return (
-    <Text size="sm" c="dimmed">
-      {v.rows} rows{v.columns > 30 && ` and ${v.columns} columns`}
-      {(v.rows > 100 || v.columns > 30) && `, the table has the first ${
-        [v.rows > 100 && '100 rows', v.columns > 30 && '30 columns'].filter(Boolean).join(' and ')}`}
-    </Text>
-  )
-}
-
 function Value({ base, value: v }) {
   return (
     <Paper withBorder p="md">
-      <Group justify="space-between" mb="xs"><Text fw={600}>{v.key}</Text><RowCount of={v} /></Group>
+      <Text fw={600} mb="xs">{v.key}</Text>
       <ValueBody base={base} value={v} />
     </Paper>
   )
@@ -137,7 +128,10 @@ function TableOrChart({ base, value: v }) {
           {v.view && !VISUALS[v.view.kind] && (
             <Text size="sm" c="dimmed">This result asks for the chart {v.view.kind}, which this mllabd does not have</Text>
           )}
-          <div className="markdown scroll" dangerouslySetInnerHTML={{ __html: v.html }} />
+          <Sized url={`${base}/value?key=${encodeURIComponent(v.key)}`} first={v} rows={v.rows} columns={v.columns}>
+            {({ html, error }) => (error ? <Problem>{error}</Problem>
+              : <div className="markdown scroll" dangerouslySetInnerHTML={{ __html: html }} />)}
+          </Sized>
         </>
       ) : (
         <Suspense fallback={<Loader size="sm" />}>

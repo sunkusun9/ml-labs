@@ -2,7 +2,7 @@
 
 A finding is one thing the project has shown, such as "Row sampling does not help shallow trees". Look at the findings to choose what to do next, or when writing about the project.
 
-An issue grows in order of time: a plan, notes, a conclusion. A finding says what is held true now, so it is rewritten when something new is learned.
+An [issue](issues.md) grows in order of time: a plan, notes, a conclusion. A finding says what is held true now, so it is rewritten when something new is learned.
 
 ```python
 id = project.findings.add(
@@ -12,7 +12,7 @@ id = project.findings.add(
 ```
 
 - The conclusion is one line. The text holds the evidence and the open questions.
-- References such as `@probe:name` and `@trial:name` are checked and written with their number or version, as in an issue. `{{probe:name/key}}` is replaced by the result of the probe.
+- [References](issues.md#references) such as `@probe:name` and `@trial:name` are checked and written with their number or version. `{{probe:name/key}}` in the text is [replaced by the result](issues.md#results-in-the-text) of the last run of the probe that succeeded.
 - Elsewhere, `@finding:3` refers to a finding.
 
 ## Status

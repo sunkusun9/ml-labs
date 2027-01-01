@@ -83,8 +83,103 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `project.status()`, `pending_trials`, `mismatched_trials`, `collect_errors`,
   `uncollected_trials`, `stale_nodes` and `analysis.metric()` read the
   project's records only. They no longer load a dataset (#167)
+- `project.collect_errors()` works where the module of a metric function cannot be
+  imported, unless you name Collectors (#204)
+- mllabd and `mllabs ls trials` give a Trial the same state as `project.status()`.
+  A Trial that `exp()` would refuse is `mismatched`, and `not run` is now
+  `not_started` (#204)
+- **Breaking:** a node name is made of the letters A-Z and a-z, digits and `_`,
+  and does not start with a digit. Edges could not refer to any other name, as in
+  `my-node:(*)` (#204)
+- **Breaking:** the name of a Trial, Predictor, Experimenter, Trainer or Collector
+  is made of lowercase letters, digits and `_`, starts with a letter and has 100
+  characters at most, like that of a dataset. It is used as a folder name, so
+  removing the results of `a` also removed those of `a/b`. Trials and Predictors
+  with other names cannot be read from an older project (#204)
+- A column that several segments of an edge take from the same source is used once,
+  as in `{a, b} + {b}`. It went to the model twice (#204)
+- `set_grp()` refuses a change that leaves a node below without a processor, method
+  or edges. Such a node failed only when it was built (#204)
+- `set_grp()` and `set_node()` refuse an unknown `exist`. A misspelled one replaced
+  the definition (#204)
+- `Experimenter.build(nodes=[...])` raises `KeyError` for a node that the Pipeline
+  does not have, instead of building nothing (#204)
+- **Breaking:** adopting a Pipeline in a Trainer removes the Predictors that read a
+  changed node or column: definition, model and history. They were kept as
+  `retired`, and one of them made `to_inferencer()` fail. The name can be used
+  again at once. `stale_predictors()` replaces `retiring_predictors()`, and
+  `publish_pipeline()` reports them under `'removed'` (#204)
+- **Breaking:** `reset_nodes()`, `remove_predictor()`, `remove_trial_result()` and
+  `remove_collector()` raise `KeyError` for a name that does not exist. A misspelled
+  one did nothing (#204)
+- **Breaking:** `Trainer.process()` raises when a Predictor is not trained in every
+  split. It was left out, so splits could give different columns (#204)
+- A Trainer adopts a Pipeline without looking at its data, as an Experimenter does,
+  and `train()` checks it. After a column was renamed, neither the Pipeline nor the
+  data could be moved first (#204)
+- `Experimenter.get_status()` gives `'inconsistent'` for a node built in some folds,
+  as a Trainer does. It said `'built'` (#204)
+- `{{probe:name/key}}` takes the last run of the probe that succeeded. It failed when
+  the last run had an error (#204)
+- Issues and findings refuse a text with a code block that is not closed, as the
+  content does. In an issue it took in the notes after it, and their references were
+  not found. `check()` reports one written by hand (#204)
+- An artifact stores NaN and infinity in plain data as `null`. What was written was
+  not valid JSON (#204)
+- mllabd shows the first 30 rows and 30 columns of a table, and more when you choose
+  it above the table. A table with 3,000 columns took seconds and held up the server
+  (#204)
+- An Experimenter or Trainer whose folder was deleted by hand is left out and named
+  in `project.status()['missing']`. `status()` and most screens of mllabd failed
+  (#204)
+- `mllabs ls --status` refuses a status that does not exist and names those that do.
+  It listed nothing (#204)
+- A job refuses NaN and infinity as an argument. The list of jobs could not be shown
+  after one (#204)
 
 ### Fixed
+
+- An error in one screen of mllabd no longer empties the whole page (#204)
+- mllabd shows a Trial that stopped after 2 of 4 folds as `2/4 folds` and without a
+  mean. It was `2/2 folds` with the mean of the two (#204)
+- `mllabs publish` and attached files are sent and stored in pieces. Whole files were
+  held in memory (#204)
+- `mllabs get` says so when it cannot write a file, instead of that no server is
+  running (#204)
+- `--json` of `mllabs wait`, `build`, `exp` and `probe run` has the log of the job
+  (#204)
+- mllabd explains a port that is in use, shows the rest of an artifact when one of
+  its files was deleted, and stops asking for a job that does not exist (#204)
+- `@trial:{b16}s` keeps its braces. It became `@trial:b16s`, which names another
+  Trial or none (#204)
+- Values of a probe never share a file. With the names `value2` and `a b` one
+  replaced the other, and of `1` and `'1'` only one was kept (#204)
+- `edit` and `update` check only the references that are new. Text such as
+  `@bob:x`, by hand or from a table of a probe, made every change fail (#204)
+- `issues.add()` works after one was killed half way (#204)
+- A title or conclusion is no longer cut off at a line separator such as U+2028, a
+  line that starts with inline code in three backticks does not start a code block,
+  and `edit` finds text with Windows line ends (#204)
+- Issues, findings and content that were saved with a byte order mark are read, and
+  so is `tags: eda, age` written by hand (#204)
+- Names of probes and files that end with a line break are refused, and so is
+  `@issue:01`, which could not be found as `@issue:1` (#204)
+- A probe value that cannot be stored leaves no half-written file (#204)
+
+- A Collector stores the results of every outer fold when the outer folds have
+  different numbers of inner folds. Some were lost, or stored before they were
+  complete (#204)
+- `update_data()` changes nothing when the splitter cannot split the new data. The
+  nodes were already deleted (#204)
+- The errors of a node go away when its definition changes, it is removed or it is
+  reset (#204)
+- The status of a Predictor is right after `train()` was interrupted (#204)
+- `exp()`, `recollect()`, `reset_nodes()`, `error_nodes()` and `collect_errors()` take
+  one name as a string. Some read it letter by letter (#204)
+- Trials and Predictors that `set_trials()` or `train()` refuses stay as you gave
+  them. They kept the version of the refused call (#204)
+- `train()` registers nothing when a Predictor reads a node that does not exist.
+  `project.status()` failed after that (#204)
 
 - Interrupting a run with several workers stops them at once. It used to wait
   up to 10 seconds for each (#167)
@@ -92,6 +187,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   each time it was opened, so a splitter without a seed gave other folds and
   results from different folds could be mixed. An Experimenter written by an
   earlier version still recomputes them until its data is moved (#167)
+- `project.set_experimenter()` and `set_trainer()` change nothing when they fail,
+  for example on an unknown version or a splitter that raises. With
+  `exist='replace'` the old one was already deleted, and without it the name
+  could stay taken (#204)
+- A Trainer drops the artifacts of every node that a new Pipeline version, new
+  data or `reset_nodes()` reaches. Nodes that no registered Predictor reads were
+  left out, so a Predictor added later could be trained on the output of an old
+  definition. `stale_nodes()` and `data_stale()` report these nodes too (#204)
+- `project.data_bindings()` and `remove_data_version()` do not make the folder of
+  an Experimenter or Trainer again after it was deleted by hand (#204)
+- Params are kept and compared as you give them, in nodes, groups, Trials, Trial
+  groups, Predictors and Collectors (#204)
+  - A finished Trial or a trained Predictor with a tuple or NaN in its params can
+    be registered again. It was refused as a different definition
+  - A node with NaN in its params no longer gets a new version, and loses its
+    artifacts, at every build
+  - Changing `1` to `1.0` or `True` is a change. It was ignored
+  - Integer keys stay integers, as in `class_weight={0: 1, 1: 5}`. They became
+    strings and the model failed
+  - A `__ref__` inside a tuple is resolved, as in the `transformers` of a
+    `ColumnTransformer`
+  - A live object inside the `__params__` of a `__ref__`, or in the params of a
+    Trial or Predictor, is refused when it is defined
+- `set_datasource()` refuses a column name that is not a string. It became one, and
+  no data matched it (#204)
+- An edge in a node, Trial or Trial group that is a slice from the end, such as
+  `-1:`, replaces the value of the group. It was taken as `-` and something to
+  remove (#204)
+- Registering the same node or group again without a `desc` keeps the stored one
+  (#204)
+- `rename_grp()` and `remove_grp()` refuse the internal group `__datasource__`.
+  Renaming it broke the pipeline (#204)
+- Building a Pipeline takes time in proportion to its size. A deep one where nodes
+  read several others could take very long (#204)
+- A Collector that fails under several workers logs its error and traceback, as
+  it does in a single process. Only its history had them (#204)
+
+### Removed
+
+- `mllabs.col.get_origin_var`, which nothing used or documented (#204)
+- `Pipeline.subset()` and `PipelineBuilder.get_parents()`, which nothing used
+  (#204)
+- The `retired` state of a Predictor and `Trainer.purge_retired()` (#204)
 
 ## [0.13.0] - 2026-12-31
 

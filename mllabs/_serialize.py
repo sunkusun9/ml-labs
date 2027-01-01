@@ -1,13 +1,28 @@
 import importlib
 import json
 
-try:
-    import numpy as _np
-    _NP_INT = (_np.integer,)
-    _NP_FLOAT = (_np.floating,)
-except ImportError:
-    _NP_INT = ()
-    _NP_FLOAT = ()
+import numpy as np
+
+
+def as_plain(value):
+    if type(value).__module__ == 'numpy' and getattr(value, 'shape', None) == ():
+        value = value.item()
+    try:
+        plain = json.loads(json.dumps(value))
+    except (TypeError, ValueError, RecursionError):
+        return False, None
+    return repr(plain) == repr(value), plain
+
+
+def same_value(a, b):
+    a, b = (v.item() if isinstance(v, np.generic) else v for v in (a, b))
+    if type(a) is not type(b):
+        return False
+    if isinstance(a, dict):
+        return len(a) == len(b) and all(k in b and same_value(v, b[k]) for k, v in a.items())
+    if isinstance(a, (list, tuple)):
+        return len(a) == len(b) and all(map(same_value, a, b))
+    return a == b or (a != a and b != b)
 
 
 def _obj_to_ref(obj):
@@ -62,8 +77,8 @@ def resolve_ref_values(value):
         if '__ref__' in value:
             return _resolve_ref_dict(value)
         return {k: resolve_ref_values(v) for k, v in value.items()}
-    if isinstance(value, list):
-        return [resolve_ref_values(v) for v in value]
+    if type(value) in (list, tuple):
+        return type(value)(resolve_ref_values(v) for v in value)
     return value
 
 
@@ -83,12 +98,6 @@ def resolve_instance(spec):
     return spec
 
 
-def resolve_adapter(adapter):
-    """Resolve an adapter spec (string ref / ``__ref__`` dict / instance) to an
-    adapter instance. See :func:`resolve_instance`."""
-    return resolve_instance(adapter)
-
-
 def serialize_value(v):
     """Reduce any Python value to a JSON-serializable form.
 
@@ -97,27 +106,28 @@ def serialize_value(v):
       - numpy integer/float          → int/float
       - list                         → list (elements recursed)
       - tuple                        → {"__type__": "tuple", "__items__": [...]}
-      - dict                         → dict (values recursed)
+      - dict                         → dict (values recursed), or
+                                       {"__type__": "dict", "__items__": [[k, v], ...]}
+                                       when a key is not a string
       - type (class)                 → {"__type__": "class",    "__ref__": "mod.Cls"}
       - importable callable          → {"__type__": "callable", "__ref__": "mod.fn"}
       - instance w/ get_params       → {"__type__": "instance", "__ref__": "...", "__params__": {...}}
       - instance w/ __dict__         → same, using __dict__
       - lambda / local function      → ValueError
     """
-    if v is None or isinstance(v, bool):
-        return v
-    if isinstance(v, _NP_INT):
-        return int(v)
-    if isinstance(v, _NP_FLOAT):
-        return float(v)
-    if isinstance(v, (int, float, str)):
+    if isinstance(v, np.generic):
+        v = v.item()
+    if v is None or isinstance(v, (bool, int, float, str)):
         return v
     if isinstance(v, tuple):
         return {"__type__": "tuple", "__items__": [serialize_value(x) for x in v]}
     if isinstance(v, list):
         return [serialize_value(x) for x in v]
     if isinstance(v, dict):
-        return {k: serialize_value(val) for k, val in v.items()}
+        if all(isinstance(k, str) for k in v) and '__type__' not in v:
+            return {k: serialize_value(val) for k, val in v.items()}
+        return {"__type__": "dict",
+                "__items__": [[serialize_value(k), serialize_value(val)] for k, val in v.items()]}
     if isinstance(v, type):
         return {"__type__": "class", "__ref__": _obj_to_ref(v)}
     if callable(v):
@@ -160,6 +170,8 @@ def deserialize_value(d):
         return {k: deserialize_value(v) for k, v in d.items()}
     if typ == "tuple":
         return tuple(deserialize_value(x) for x in d["__items__"])
+    if typ == "dict":
+        return {deserialize_value(k): deserialize_value(v) for k, v in d["__items__"]}
     if typ == "class":
         return _ref_to_obj(d["__ref__"])
     if typ == "callable":

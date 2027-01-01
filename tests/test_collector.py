@@ -754,15 +754,11 @@ class TestCollectorWithExperimenter:
         pd.testing.assert_series_equal(result_orig, result_loaded)
 
     def test_experimenter_reset_nodes_does_not_clear_collectors(self, built_exp):
-        """Collectors are no longer owned by Experimenter — they live in the
-        project's separate Collectors registry — so Experimenter.reset_nodes
-        (NodeStore + cache only) has no way to cascade into one. Clearing a
-        Collector's own state is a separate, explicit reset_nodes call on it."""
         mc = built_exp.e.collectors.set_collector(
             'acc', 'mllabs.MetricCollector', 'mllabs._connector.Connector', params={'output_var': None, 'metric_func': {'__callable__': 'test_collector.accuracy_metric'}})
         _run(built_exp, collectors=[mc.name])
         assert mc.has_node('dt')
-        built_exp.e.reset_nodes(['dt'])
+        built_exp.e.reset_nodes(['scaler'])
         assert mc.has_node('dt')
         mc.reset_nodes(['dt'])
         assert not mc.has_node('dt')
@@ -1145,6 +1141,14 @@ class TestCollectHist:
         rows = collectors.hist.get_hist(collector_name='broken')
         assert rows and all(r['status'] == 'error' for r in rows)
         assert 'collect error' in rows[0]['info']['traceback']
+
+    @pytest.mark.parametrize('n_jobs', [1, 2])
+    def test_a_collect_error_reaches_the_logger(self, built_exp, n_jobs):
+        from mllabs._logger import ProgressSessionLogger
+        built_exp.e.collectors.set_collector('broken', 'mock.BrokenCollector', 'mllabs._connector.Connector')
+        logger = ProgressSessionLogger(level=['progress'])
+        built_exp.e.exp([_register(built_exp.trial, built_exp.e)], n_jobs=n_jobs, logger=logger)
+        assert any('[Collector:broken] collect failed on dt' in w for w in logger.warning_list)
 
     def test_a_named_subset_is_recorded_too(self, built_exp):
         """Narrowing to a list is a choice about this call, not about where the

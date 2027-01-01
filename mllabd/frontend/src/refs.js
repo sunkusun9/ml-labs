@@ -8,6 +8,32 @@ export function pathTo(...parts) {
   return `#/${parts.map(encodeURIComponent).join('/')}`
 }
 
+function decoded(part) {
+  try {
+    return decodeURIComponent(part)
+  } catch {
+    return part
+  }
+}
+
+export function readRoute(hash) {
+  const [path, query] = (hash.slice(1) || '/issues').split('?')
+  return {
+    parts: path.split('/').filter(Boolean).map(decoded),
+    query: new URLSearchParams(query),
+  }
+}
+
+export function refPattern(refs) {
+  const known = refs.filter((r) => /^@[a-z]+:./.test(r)).flatMap((r) => {
+    const { kind, target } = readRef(r)
+    return [`@${kind}:{${target}}`, `@${kind}:${target}`]
+  })
+  if (!known.length) return null
+  const texts = known.sort((a, b) => b.length - a.length).map((r) => r.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+  return new RegExp(`(${texts.join('|')})`)
+}
+
 export function readRef(ref) {
   const [, kind, braced, plain] = ref.match(/^@([a-z]+):(?:\{(.+)\}|(.+))$/)
   const target = braced ?? plain

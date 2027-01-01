@@ -6,8 +6,9 @@ import {
 import { useSessionStorage } from '@mantine/hooks'
 import { useApi } from './api.js'
 import {
-  Fields, Loaded, MentionsOf, PageTitle, seconds, shortName, specFields, Status, When,
+  Fields, Loaded, MentionsOf, PageTitle, shortName, specFields, Status, When,
 } from './common.jsx'
+import { builtOf, meansOf, seconds } from './format.js'
 import { pathTo, refOf } from './refs.js'
 
 const score = (value) => (value == null ? '' : value.toFixed(5))
@@ -59,7 +60,7 @@ export function TrialList({ experimenter }) {
             : metrics.length ? { column: `score:${metrics[0]}`, down: true } : { column: 'name', down: false }
           const words = search.toLowerCase().split(/\s+/).filter(Boolean)
           const shown = all
-            .filter((t) => !ran || !e || t.state !== 'not run')
+            .filter((t) => !ran || !e || t.ran)
             .filter((t) => {
               const text = [t.name, t.processor, t.grp, t.desc].join(' ').toLowerCase()
               return words.every((w) => text.includes(w))
@@ -121,7 +122,7 @@ export function TrialList({ experimenter }) {
                           <Table.Td>
                             <Group gap="xs" wrap="nowrap">
                               <Status value={t.state} />
-                              {t.state !== 'done' && t.state !== 'not run' && <Text size="xs" c="dimmed" className="nowrap">{t.folds}/{folds}</Text>}
+                              {t.state !== 'done' && t.ran && <Text size="xs" c="dimmed" className="nowrap">{t.folds}/{folds}</Text>}
                               {t.reproducible === false && <Badge variant="outline" color="gray" tt="none" radius="sm">not reproducible</Badge>}
                             </Group>
                           </Table.Td>
@@ -145,20 +146,16 @@ export function TrialList({ experimenter }) {
 
 const SortHead = ({ children }) => children
 
-const meansOf = (run) => run.metrics.map((m) => {
-  const values = run.folds.map((f) => f.scores[m])
-  return values.every((v) => v != null) ? values.reduce((a, b) => a + b, 0) / values.length : null
-})
+const foldsOf = (run) => (run.total == null ? `${builtOf(run)} folds` : `${builtOf(run)}/${run.total} folds`)
 
 export function RunLine({ run }) {
-  const built = run.folds.filter((f) => f.status === 'built').length
   return (
     <Group gap="sm">
       <Anchor size="sm" href={pathTo('experimenters', run.experimenter)}>{run.experimenter}</Anchor>
       {meansOf(run).map((v, i) => v != null && (
         <Text key={run.metrics[i]} size="sm">{run.metrics[i]} <span className="number">{score(v)}</span></Text>
       ))}
-      <Text size="sm" c="dimmed">{built}/{run.folds.length} folds</Text>
+      <Text size="sm" c="dimmed">{foldsOf(run)}</Text>
     </Group>
   )
 }
@@ -173,6 +170,7 @@ function Run({ run }) {
         <Title order={2} size="h4">
           <Anchor inherit href={pathTo('experimenters', run.experimenter)}>{run.experimenter}</Anchor>
         </Title>
+        <Text size="sm" c="dimmed">{foldsOf(run)}</Text>
         {run.reproducible === false && <Badge variant="outline" color="gray" tt="none" radius="sm">not reproducible</Badge>}
       </Group>
       <Table.ScrollContainer minWidth={560}>

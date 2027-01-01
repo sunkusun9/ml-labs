@@ -1,21 +1,31 @@
 import uuid
-from abc import ABC, abstractmethod
 
-from ._edge_dsl import iter_segments, eval_expr, referenced_nodes
+from ._edge_dsl import iter_segments, eval_expr
+
+
+def _select_inputs(edges, resolve):
+    result = {}
+    for key, dsl_string in edges.items():
+        parts, taken = [], {}
+        for node_name, expr in iter_segments(dsl_string):
+            data, processor = resolve(node_name)
+            if data is None:
+                continue
+            cols = eval_expr(expr, data, processor=processor)
+            seen = taken.setdefault(node_name, set())
+            new = [c for c in cols if c not in seen]
+            if cols and not new:
+                continue
+            seen.update(new)
+            parts.append(data.select_columns(new))
+        if parts:
+            result[key] = type(parts[0]).concat(parts, axis=1) if len(parts) > 1 else parts[0]
+    return result
 
 
 def _process_edges(edges):
     return {'X': edges['X']} if 'X' in edges else edges
 
-
-class DataSourceProvider(ABC):
-    @abstractmethod
-    def get_train(self):
-        """Returns train_data as DataWrapper."""
-
-    @abstractmethod
-    def get_valid(self):
-        """Returns valid_data (train-time monitoring, e.g. early stopping) as DataWrapper or None."""
 
 class DataFlow:
     """Single-fold data transformation through Pipeline nodes.
@@ -117,34 +127,8 @@ class DataFlow:
         """
         if memo is None:
             memo = {}
-        result = {}
-        for key, dsl_string in edges.items():
-            parts = []
-            for node_name, expr in iter_segments(dsl_string):
-                data = self._resolve(source_data, node_name, memo)
-                if data is None:
-                    continue
-                cols = eval_expr(expr, data, processor=self.node_objs.get(node_name))
-                data = data.select_columns(cols)
-                parts.append(data)
-            if parts:
-                result[key] = type(parts[0]).concat(parts, axis=1) if len(parts) > 1 else parts[0]
-        return result
-
-    def get_missing_nodes(self, edges):
-        """Node names *edges* reads that are not built yet.
-
-        Args:
-            edges (dict): ``{key: dsl_string}``.
-
-        Returns:
-            list[str]: Referenced node names (the DataSource segment,
-            ``None``, is always available and excluded) whose disk status is
-            not ``'built'`` — empty if everything *edges* needs is ready.
-        """
-        names = {n for dsl_string in edges.values() for n in referenced_nodes(dsl_string)}
-        names.discard(None)
-        return sorted(n for n in names if self.status(n) != 'built')
+        return _select_inputs(edges, lambda name: (
+            self._resolve(source_data, name, memo), self.node_objs.get(name)))
 
     def _resolve(self, source_data, node_name, memo):
         if source_data is None:
@@ -198,7 +182,7 @@ class TrainDataFlow(DataFlow):
             their stores are always at different base paths — no coordinate-faking needed to
             keep their artifacts/history apart (contrast the DataCache note
             below, which is a separate, shared-project-wide concern).
-        data_source: DataSourceProvider providing train/valid/test raw data
+        data_source: DataWrapperProvider providing train/valid/test raw data
         cache: DataCache shared instance (optional) — keyed by
             ``(self.scope, node, typ)``. ``self.scope`` is a random id this
             instance generates for itself in its own constructor (2026-08-01)
@@ -255,23 +239,14 @@ class TrainDataFlow(DataFlow):
             memo = {}
         if source is None:
             source = self._source(typ)
-        result = {}
-        for key, dsl_string in edges.items():
-            parts = []
-            for node_name, expr in iter_segments(dsl_string):
-                # Ahead of the resolve: a cache hit returns the output without
-                # touching the store, but the column selectors still need the
-                # processor, and an unbuilt node still has to fail here.
-                obj = None if node_name is None else self._processor(node_name)
-                data = self._resolve_typ(node_name, typ, memo, source)
-                if data is None:
-                    continue
-                cols = eval_expr(expr, data, processor=obj)
-                data = data.select_columns(cols)
-                parts.append(data)
-            if parts:
-                result[key] = type(parts[0]).concat(parts, axis=1) if len(parts) > 1 else parts[0]
-        return result
+
+        def resolve(name):
+            # Ahead of the resolve: a cache hit returns the output without
+            # touching the store, but the column selectors still need the
+            # processor, and an unbuilt node still has to fail here.
+            obj = None if name is None else self._processor(name)
+            return self._resolve_typ(name, typ, memo, source), obj
+        return _select_inputs(edges, resolve)
 
     def _resolve_typ(self, node_name, typ, memo, source):
         """This fold's *typ* output for *node_name*, via the cache.
@@ -349,20 +324,8 @@ class InferenceDataFlow:
         """
         if memo is None:
             memo = {}
-        result = {}
-        for key, dsl_string in edges.items():
-            parts = []
-            for node_name, expr in iter_segments(dsl_string):
-                data = self._resolve(source_data, node_name, memo)
-                if data is None:
-                    continue
-                obj = self.node_objs.get(node_name)
-                cols = eval_expr(expr, data, processor=obj)
-                data = data.select_columns(cols)
-                parts.append(data)
-            if parts:
-                result[key] = type(parts[0]).concat(parts, axis=1) if len(parts) > 1 else parts[0]
-        return result
+        return _select_inputs(edges, lambda name: (
+            self._resolve(source_data, name, memo), self.node_objs.get(name)))
 
     def _resolve(self, source_data, node_name, memo):
         if source_data is None:

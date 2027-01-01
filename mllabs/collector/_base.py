@@ -20,8 +20,7 @@ class Collector:
         self.name = name
         self.connector = connector
         self.path = None
-        self._n_outer = None
-        self._n_inner = None
+        self._fold_counts = None
         self._buf = {}  # {node: {outer_idx: {inner_idx: result}}}
         self._experimenter = None
 
@@ -34,9 +33,8 @@ class Collector:
     def _on_attach(self, experimenter):
         pass
 
-    def _setup(self, n_outer, n_inner):
-        self._n_outer = n_outer
-        self._n_inner = n_inner
+    def _setup(self, fold_counts):
+        self._fold_counts = fold_counts
 
     def collect(self, context):
         return None
@@ -44,8 +42,8 @@ class Collector:
     def push(self, node, outer_idx, inner_idx, result):
         outer_buf = self._buf.setdefault(node, {}).setdefault(outer_idx, {})
         outer_buf[inner_idx] = result
-        if self._n_inner is not None and len(outer_buf) == self._n_inner:
-            inner_list = [outer_buf.get(i) for i in range(self._n_inner)]
+        if self._fold_counts is not None and len(outer_buf) == self._fold_counts[outer_idx]:
+            inner_list = [outer_buf[i] for i in sorted(outer_buf)]
             del self._buf[node][outer_idx]
             self._flush_outer(node, outer_idx, inner_list)
 

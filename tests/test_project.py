@@ -149,8 +149,7 @@ class TestPipelineVersions:
         builder.set_node('scaler', grp='scale', edges={'X': '{target}'}, exist='replace')
         builder.build()
         assert [r['version'] for r in project.list_pipeline_versions()] == [0, 1, 2]
-        assert all(project.pipeline._store.get_status(v) == 'published'
-                   for v in (0, 1, 2))
+        assert all(project.load_pipeline(v).status == 'published' for v in (0, 1, 2))
 
     def test_a_builder_with_no_db_cannot_build(self):
         """Nowhere to publish, so build() says so rather than quietly handing
@@ -688,7 +687,7 @@ class TestDataBindings:
     def test_reads_without_opening_anything(self, bound):
         reopened = Project(bound.path)
         assert reopened.data_bindings() == bound.data_bindings()
-        assert reopened._experimenters == {} and reopened._trainers == {}
+        assert reopened._experimenters.held == {} and reopened._trainers.held == {}
 
     def test_a_version_a_collector_reads_cannot_be_removed(self, bound):
         with pytest.raises(ValueError, match="collector"):
@@ -883,16 +882,16 @@ class TestPromoteAndTrain:
         t.remove_predictor('dt1')
         assert ready.promote('final', 'dt1', 'run_a') == ['dt1']
 
-    def test_a_retired_name_is_refused(self, ready, builder):
+    def test_a_removed_name_can_be_promoted_again(self, ready, builder):
         ready.promote('final', 'dt1', 'run_a')
         ready.train('final')
         builder.set_node('scaler', grp='scale', exist='replace', params={'with_std': False})
         ready.publish_pipeline(experimenters=False, trainers=True)
         t = ready.trainers['final']
-        assert t.predictor_status('dt1') == 'retired'
+        assert t.predictors == []
         t.set_pipeline(ready.load_pipeline(1))
-        with pytest.raises(ValueError, match='retired'):
-            ready.promote('final', 'dt1', 'run_a')
+        ready.promote('final', 'dt1', 'run_a')
+        assert t.predictor_status('dt1') == 'init'
 
     def test_bad_names(self, ready):
         with pytest.raises(KeyError, match='nope'):
@@ -1289,8 +1288,7 @@ class TestExperimenterUnderProject:
         assert e.get_status('scaler') is None
 
     def test_build_respects_stage_dependency_order(self, project, sample_data):
-        """Exercises DataFlow.get_missing_nodes via _build_flow_single's
-        readiness loop — s2 depends on s1 and can only build once s1 is."""
+        """s2 depends on s1 and can only build once s1 is."""
         p = project.pipeline
         p.set_datasource({'f1': 'numerical', 'target': 'binary'})
         p.set_grp('scale', processor='sklearn.preprocessing.StandardScaler',
@@ -1337,7 +1335,7 @@ class TestExperimenterUnderProject:
         """ProjectStore answers 'which runs exist'; everything about a run
         lives in the run's own store."""
         e = self._exp(project, builder)
-        assert project.store.list_experimenters() == ['run_a']
+        assert project.store.names('experimenters') == ['run_a']
         assert (e.path / '__exp.db').exists()
         assert e._store.fetch()['pipeline_version'] == e.pipeline_version
 
@@ -1561,6 +1559,47 @@ class TestSetExperimenterExist:
         t = project.set_trainer('bare_t', 'train', pipeline_version=version)
         again = project.set_trainer('bare_t', 'train', exist='skip')
         assert again is t
+
+
+CANNOT_CREATE = [
+    ('experimenter', {'pipeline_version': 99}),
+    ('experimenter', {'data_version': 99}),
+    ('experimenter', {'sp': ShuffleSplit(n_splits=2, test_size=10 ** 6)}),
+    ('experimenter', {'no_such_option': 1}),
+    ('trainer', {'pipeline_version': 99}),
+    ('trainer', {'data_version': 99}),
+    ('trainer', {'splitter': ShuffleSplit(n_splits=2, test_size=10 ** 6)}),
+    ('trainer', {'no_such_option': 1}),
+]
+
+
+@pytest.mark.parametrize('kind, options', CANNOT_CREATE)
+class TestFailedCreation:
+    def _set(self, project, kind, **options):
+        return getattr(project, f'set_{kind}')('run_a', 'train', **options)
+
+    def _leftovers(self, project, kind):
+        folder = project.path / {'experimenter': 'exp', 'trainer': 'trainers'}[kind]
+        return sorted(p.name for p in folder.iterdir()) if folder.is_dir() else []
+
+    def test_leaves_the_name_free(self, project, builder, kind, options):
+        builder.build()
+        with pytest.raises(Exception):
+            self._set(project, kind, **options)
+        assert self._leftovers(project, kind) == []
+        self._set(project, kind)
+
+    def test_replace_keeps_the_old_one(self, project, builder, kind, options):
+        builder.build()
+        old = self._set(project, kind)
+        old.build() if kind == 'experimenter' else old.train()
+        project.trials.record('dt', 'run_a', 0, 0, pipeline_version=1, status='built')
+        with pytest.raises(Exception):
+            self._set(project, kind, exist='replace', **options)
+        assert getattr(project, f'{kind}s')['run_a'] is old
+        assert old.get_status('scaler') == 'built'
+        assert project.trials.get_status('dt', 'run_a') == {(0, 0): 'built'}
+        assert self._leftovers(project, kind) == ['run_a']
 
 
 class TestExpChecksTheVersion:
@@ -1816,7 +1855,7 @@ class TestPublishPipeline:
         report = project.publish_pipeline(trainers=True)
         # Names, not a claim that an artifact stood there — the same reading
         # Experimenter.stale_nodes has.
-        assert report['trainers'] == {'t1': {'nodes': ['scaler'], 'retired': []}}
+        assert report['trainers'] == {'t1': {'nodes': ['scaler'], 'removed': []}}
         assert t.pipeline_version == report['version']
 
     def test_experimenters_can_be_declined_too(self, project, builder, sample_data):
@@ -1931,7 +1970,7 @@ class TestStatus:
     def test_an_empty_project(self, project):
         assert project.status() == {
             'title': '', 'pipeline': {'latest': 0, 'unpublished': False},
-            'datasets': {'train': 1}, 'experimenters': {}, 'trainers': {}}
+            'datasets': {'train': 1}, 'experimenters': {}, 'trainers': {}, 'missing': []}
 
     def test_unpublished_edits_show_without_being_published(self, project, builder):
         assert project.status()['pipeline'] == {'latest': 0, 'unpublished': True}
@@ -2015,12 +2054,10 @@ class TestStatus:
             return {k[len('predictors_'):]: v for k, v in row.items()
                     if k.startswith('predictors_')}
 
-        assert predictors() == {'trained': 1, 'init': 1, 'error': 0, 'retired': 0}
+        assert predictors() == {'trained': 1, 'init': 1, 'error': 0}
         builder.set_node('scaler', grp='scale', exist='replace', params={'with_std': False})
         project.publish_pipeline(trainers=True)
-        retired = sum(s == 'retired' for s in
-                      project.trainers['final'].predictor_statuses().values())
-        assert retired and predictors()['retired'] == retired
+        assert predictors() == {'trained': 0, 'init': 0, 'error': 0}
 
     def test_same_answer_after_reopening_and_plain_data(self, project, builder):
         import json

@@ -101,9 +101,10 @@ pd.DataFrame(st['experimenters']).T    # one row per Experimenter
 pd.DataFrame(st['trainers']).T
 st['pipeline']                         # {'latest': 2, 'unpublished': True}
 st['datasets']                         # {'train': 3, 'test': 1}
+st['missing']                          # ['@exp:old'], if its folder was deleted by hand
 ```
 
-A read, returned as plain dicts. Each Experimenter and Trainer reports its dataset and pipeline version next to the latest, and how many nodes are built, failed or pending. `unpublished` means the working copy has edits that no version holds yet; asking does not publish them.
+A read, returned as plain dicts. Each Experimenter and Trainer reports its dataset and pipeline version next to the latest, and how many nodes are built, failed or pending. `unpublished` means the working copy has edits that no version holds yet; asking does not publish them. What is in `missing` is left out everywhere else; `remove_experimenter()` or `remove_trainer()` takes it out of the project.
 
 An Experimenter counts every registered Trial in exactly one of:
 
@@ -115,9 +116,9 @@ An Experimenter counts every registered Trial in exactly one of:
 | `trials_not_started` | never run here — Trials are project-wide, so this includes any not meant for this Experimenter |
 | `trials_mismatched` | unfinished, and `exp()` would refuse it: defined against another pipeline version, or its finished folds are no longer reproducible |
 
-`error`, `partial` and `not_started` together are what `pending_trials(name)` lists. Two counts are separate: `trials_not_reproducible` is how many of the done Trials are [no longer reproducible](experimenter-trials.md#moving-to-another-version), and `trials_uncollected` is how many `recollect(name)` would fill. A Trainer counts its Predictors by status: `trained`, `init`, `error`, `retired`.
+`error`, `partial` and `not_started` together are what `pending_trials(name)` lists. Two counts are separate: `trials_not_reproducible` is how many of the done Trials are [no longer reproducible](experimenter-trials.md#moving-to-another-version), and `trials_uncollected` is how many `recollect(name)` would fill. A Trainer counts its Predictors by status: `trained`, `init`, `error`.
 
-The first call opens every Experimenter and Trainer, which loads their data.
+It reads the records of the project only and loads no dataset. mllabd and `mllabs ls trials` show the same states.
 
 ## Declaring the DataSource
 
@@ -182,7 +183,7 @@ p.set_node('poly', grp='prep',
            edges={'X': 'scale:(*)'})
 ```
 
-Node names cannot contain `__` or any of `/ \ < > : " | ? *`.
+A node name is made of the letters A-Z and a-z, digits and `_`, and does not start with a digit, because edges refer to it as `name:(...)`. It cannot contain `__`, which separates the node name from the column in an output. Group names may also contain other characters, except `__` and any of `/ \ < > : " | ? *`.
 
 ## Groups
 
@@ -239,6 +240,8 @@ Two spec forms are understood, both resolved only when the processor is construc
 - `{"__ref__": "module.Class", "__params__": {...}}` — instantiate
 - `{"__callable__": "module.func"}` — the function object itself, uncalled (metric functions, for instance)
 
+Both work at any depth, inside lists, tuples and dicts too. Only `mllabs.ColSelector` has to be the value of a parameter itself. Everything else in `params` reaches the processor as you wrote it: a tuple stays a tuple, and `{0: 1, 1: 5}` keeps its integer keys. `1` and `1.0` are different values, so changing one to the other changes the definition.
+
 Classes and functions of your own can be kept in the project, in versions: see [Your own code](code.md).
 
 ## Building a version
@@ -286,7 +289,7 @@ report['trainers']           # {} — not touched by default
 
 Building an unchanged definition returns the version it already has, so calling it out of habit costs nothing and moves nothing.
 
-**Trainers stay out unless asked for.** The two sides do not pay the same price: an Experimenter loses node files the next `build()` makes again, while adopting on a Trainer *retires* every Predictor whose inputs changed, and that is terminal. Work moves the other way round anyway — experiment, read the results, then promote into a Trainer.
+**Trainers stay out unless asked for.** The two sides do not pay the same price: an Experimenter loses node files the next `build()` makes again, while adopting on a Trainer *removes* every Predictor whose inputs changed, model and all. The report names them under `'removed'`. Work moves the other way round anyway — experiment, read the results, then promote into a Trainer.
 
 ```python
 project.publish_pipeline(dry_run=True, trainers=True)   # price it first
@@ -309,7 +312,7 @@ project.stale_nodes()
 
 This is how a question stays a question — `stale_nodes()` and `publish_pipeline(dry_run=True)` both lean on it, so asking what an edit would cost is not what commits the edit. A draft cannot be adopted: without a number, nothing that ran against it could say what that was.
 
-The two sides answer under separate keys because `exp/{name}` and `trainers/{name}` are separate namespaces — one name can exist in both. Pass `experimenter=` or `trainer=` to narrow to exactly one, and the other side comes back empty. Both report **nodes**, which understates a Trainer: for the retirements too, use `publish_pipeline(dry_run=True, trainers=True)`.
+The two sides answer under separate keys because `exp/{name}` and `trainers/{name}` are separate namespaces — one name can exist in both. Pass `experimenter=` or `trainer=` to narrow to exactly one, and the other side comes back empty. Both report **nodes**, which understates a Trainer: for the Predictors too, use `publish_pipeline(dry_run=True, trainers=True)`.
 
 `PipelineBuilder()` constructed without a path has nowhere to publish, so `build()` raises there; `draft()` is how you get the snapshot.
 

@@ -17,7 +17,9 @@ from ._edge_dsl import referenced_nodes
 from ._node_processor import ProgressMonitor
 from ._pipeline import _definition_of
 from ._code import mounted_stores
-from ._serialize import resolve_processor, resolve_instance, resolve_ref_values
+from ._serialize import (resolve_processor, resolve_instance, resolve_ref_values,
+                         serialize_value)
+from ._tracker import ExecuteTracker
 
 
 def _available_cores():
@@ -26,74 +28,20 @@ def _available_cores():
     return os.cpu_count() or 1
 
 
-def _prep_error_info(edges, exc):
-    """Data-prep (get_train/get_valid/get_test_data) failed before dispatch to a worker.
-
-    Builds the same 'error' info shape a fit-time failure produces (see
-    ``_process``), so callers can hand it to a tracker's ``error(...)``
-    uniformly regardless of where the failure happened. Not persisted here —
-    recording belongs to the tracker (``NodeInfoTracker``/
-    ``TrialHistTracker``), not ``NodeStore``.
-    """
+def _failure(edges, type, message, traceback=None):
+    """The info of a job that failed, whichever step it failed in."""
     return {
         'build_id': str(uuid.uuid4()),
         'fit_time': 0.0,
         'train_shape': None,
         'edges': edges,
         'status': 'error',
-        'error': {
-            'type': type(exc).__name__,
-            'message': str(exc),
-            'traceback': traceback.format_exc(),
-        },
+        'error': {'type': type, 'message': message, 'traceback': traceback},
     }
 
 
-def _write_artifacts(store, spec, outer_idx, inner_idx, obj, result, info):
-    """Persist a finished job's obj/result, or say why it couldn't.
-
-    Returns ``None`` on success (or when *store* keeps no artifacts), else
-    *info* turned into an error — the fit succeeded, but a fit nobody can
-    load is not a build. Raised from here, a pickling failure would abort a
-    single-process run and kill a worker.
-    """
-    if not store.stores_artifacts:
-        return None
-    try:
-        store.write_objs(spec.name, outer_idx, inner_idx, obj, result)
-    except Exception as e:
-        return {
-            **info,
-            'status': 'error',
-            'error': {
-                'type': type(e).__name__,
-                'message': f"failed to save the fitted artifact: {e}",
-                'traceback': traceback.format_exc(),
-            },
-        }
-    return None
-
-
-def _blocked_info(edges, missing):
-    """A chained job that could never run, because what it reads isn't built.
-
-    Same shape as :func:`_prep_error_info`. *missing* names the input nodes
-    still unbuilt in this fold — one that failed in this run, or one that was
-    never built and wasn't part of it. Empty means everything it reads is
-    built but no worker was left that may take it.
-    """
-    if missing:
-        message = f"input node(s) not built in this fold: {', '.join(missing)}"
-    else:
-        message = "no available worker could take it"
-    return {
-        'build_id': str(uuid.uuid4()),
-        'fit_time': 0.0,
-        'train_shape': None,
-        'edges': edges,
-        'status': 'error',
-        'error': {'type': 'Blocked', 'message': message, 'traceback': None},
-    }
+def _failure_of(edges, exc):
+    return _failure(edges, type(exc).__name__, str(exc), traceback.format_exc())
 
 
 def _job_key(job):
@@ -144,42 +92,58 @@ class _Readiness:
         return sorted(n for _, _, n in self.deps[_job_key(job)] - self.built)
 
 
-def _record_blocked(jobs, done, errors, readiness, tracker):
-    """Record every job the run ended without — neither done nor failed.
+class _Execution:
+    """What one run of jobs has come to: which are done, which failed, which are left.
 
-    Only a chained job can be left over: its input failed, or was never built.
-    Unrecorded, it counted as a success in the caller's
-    ``len(jobs) - len(errors)`` and left no history row.
+    Single-process and worker-pool execution differ in how a job gets run, not
+    in what follows from its outcome, so that part is here.
     """
-    for job in jobs:
-        key = _job_key(job)
-        if key in done or key in errors:
-            continue
-        info = _blocked_info(job.spec.edges, readiness.missing(job))
-        errors[key] = info
-        if tracker:
-            tracker.error(0, job.name, job.outer_idx, job.inner_idx, info)
 
+    def __init__(self, jobs, collectors, tracker, chained, n_workers=1):
+        self.pending = list(jobs)
+        self.collectors = list(collectors or [])
+        self.tracker = tracker if tracker is not None else ExecuteTracker(len(jobs), n_workers)
+        self.readiness = _Readiness(jobs, chained)
+        self.done = set()
+        self.errors = {}
 
-def _worker_lost_info(edges, message):
-    """A worker died with a job in flight, or none was left to take one.
+    def matched(self, job):
+        return [c for c in self.collectors if c.connector.match(job.spec)]
 
-    Same shape as :func:`_prep_error_info` — there is no exception to format
-    here, because the failure is the *absence* of the process that would have
-    raised one.
-    """
-    return {
-        'build_id': str(uuid.uuid4()),
-        'fit_time': 0.0,
-        'train_shape': None,
-        'edges': edges,
-        'status': 'error',
-        'error': {
-            'type': 'WorkerLost',
-            'message': message,
-            'traceback': None,
-        },
-    }
+    def unfinished(self):
+        self.pending = [job for job in self.pending
+                        if _job_key(job) not in self.done and _job_key(job) not in self.errors]
+        return self.pending
+
+    def ready(self, busy=()):
+        in_flight = {_job_key(job) for job in busy}
+        return [job for job in self.unfinished()
+                if _job_key(job) not in in_flight and self.readiness.ready(job)]
+
+    def succeed(self, job, info, worker_idx=0):
+        self.done.add(_job_key(job))
+        self.readiness.mark_built(job)
+        self.tracker.done(worker_idx, job.name, job.outer_idx, job.inner_idx, info)
+
+    def fail(self, job, info, worker_idx=0):
+        self.errors[_job_key(job)] = info
+        self.tracker.error(worker_idx, job.name, job.outer_idx, job.inner_idx, info)
+        for c in self.matched(job):
+            c.abort_node(job.name, job.outer_idx)
+
+    def fail_blocked(self):
+        """Record every job the run ended without — neither done nor failed.
+
+        Only a chained job can be left over: its input failed, or was never
+        built. Unrecorded, it counted as a success in the caller's
+        ``len(jobs) - len(errors)`` and left no history row.
+        """
+        for job in self.unfinished():
+            missing = self.readiness.missing(job)
+            self.fail(job, _failure(
+                job.spec.edges, 'Blocked',
+                f"input node(s) not built in this fold: {', '.join(missing)}" if missing
+                else "no available worker could take it"))
 
 
 def _warn_target_leak(spec, processor, train_data):
@@ -222,18 +186,10 @@ def _process(spec, train_data, valid_data, fit_process, monitor, gpu_id_list=Non
         except Exception as e:
             warn_msgs = [f"{w.category.__name__}: {w.message}" for w in caught]
             info = {
-                'build_id': str(uuid.uuid4()),
-                'definition': _definition_of(spec),
+                **_failure_of(spec.edges, e),
+                'definition': serialize_value(_definition_of(spec)),
                 'started_at': started_at,
                 'fit_time': time.time() - start_time,
-                'train_shape': None,
-                'edges': spec.edges,
-                'status': 'error',
-                'error': {
-                    'type': type(e).__name__,
-                    'message': str(e),
-                    'traceback': traceback.format_exc(),
-                },
             }
             if warn_msgs:
                 info['warnings'] = warn_msgs
@@ -243,7 +199,7 @@ def _process(spec, train_data, valid_data, fit_process, monitor, gpu_id_list=Non
     ref_data = train_data.get('X', train_data.get('y'))
     info = {
         'build_id': str(uuid.uuid4()),
-        'definition': _definition_of(spec),
+        'definition': serialize_value(_definition_of(spec)),
         'started_at': started_at,
         'fit_time': elapsed_time,
         'train_shape': ref_data.get_shape() if ref_data is not None else None,
@@ -253,6 +209,32 @@ def _process(spec, train_data, valid_data, fit_process, monitor, gpu_id_list=Non
     if warn_msgs:
         info['warnings'] = warn_msgs
     return obj, result, info
+
+
+def _fit(store, spec, outer_idx, inner_idx, train_data, valid_data, monitor, gpu_id_list,
+         n_threads=None):
+    """Fit one job and persist it, if *store* keeps artifacts. ``obj`` is ``None`` on failure.
+
+    A fit nobody can load is not a build, so a failed write is the job's error.
+    Raised from here, it would abort a single-process run and kill a worker.
+    """
+    obj, result, info = _process(spec, train_data, valid_data,
+                                 spec.method in ('fit_transform', 'fit_predict'), monitor,
+                                 gpu_id_list, n_threads=n_threads)
+    for w in info.get('warnings', []):
+        _warn(monitor, spec, outer_idx, inner_idx, w)
+    if obj is not None and store.stores_artifacts:
+        try:
+            store.write_objs(spec.name, outer_idx, inner_idx, obj, result)
+        except Exception as e:
+            error = _failure(spec.edges, type(e).__name__,
+                             f"failed to save the fitted artifact: {e}", traceback.format_exc())
+            return None, None, {**error, **info, 'status': 'error'}
+    return obj, result, info
+
+
+def _warn(monitor, spec, outer_idx, inner_idx, text):
+    monitor.message(f"[{spec.name}] fold {outer_idx}_{inner_idx}: {text}", typ='warning')
 
 
 COLLECT_OK = 'collected'
@@ -312,7 +294,7 @@ def _run_collectors(collectors, spec, obj, result, info, train_data, valid_data,
                     outer_idx, inner_idx, monitor, on_collect=_default_on_collect):
     matched = [c for c in collectors if c.connector.match(spec)]
     if not matched:
-        return [], []
+        return []
     outcomes = []
     # Capture predict/collect-time warnings (e.g. XGBoost device-mismatch on
     # process()) so they flow through the logger channel like fit warnings,
@@ -348,32 +330,20 @@ def _run_collectors(collectors, spec, obj, result, info, train_data, valid_data,
             for c in matched:
                 outcomes.append(_safe_collect(c, context, on_collect, spec.name,
                                               outer_idx, inner_idx, obj, ext_data, monitor))
-    return [f"{w.category.__name__}: {w.message}" for w in caught], outcomes
+    for w in caught:
+        _warn(monitor, spec, outer_idx, inner_idx, f"{w.category.__name__}: {w.message}")
+    return outcomes
 
 
-
-class _PipeLogger:
+class _PipeRouter(ProgressMonitor):
     def __init__(self, conn):
         self._conn = conn
 
-    def adhoc_progress(self, current, total, metrics=None):
-        self._conn.send(('progress', current, total, metrics))
-
-    def warning(self, msg):
-        self._conn.send(('warning', msg))
-
-    def info(self, msg):
-        self._conn.send(('info', msg))
-
-class _ProgressRouter(ProgressMonitor):
-    def __init__(self, conn):
-        self._conn = conn
-    
     def report(self, current, total, metrics=None):
         self._conn.send(('progress', current, total, metrics))
 
     def message(self, msg, typ='info'):
-        pass
+        self._conn.send((typ, msg))
 
 
 class ProcessWorker(_mp_ctx.Process):
@@ -418,8 +388,7 @@ class ProcessWorker(_mp_ctx.Process):
             with open(self.log_path, 'w') as _f:
                 os.dup2(_f.fileno(), 1)
                 os.dup2(_f.fileno(), 2)
-        logger = _PipeLogger(self.conn)
-        monitor = _ProgressRouter(self.conn)
+        monitor = _PipeRouter(self.conn)
         gpu_id_list = [self.gpu_id] if self.gpu_id is not None else []
         self.conn.send(('ready',))
         while True:
@@ -429,33 +398,21 @@ class ProcessWorker(_mp_ctx.Process):
             spec, outer_idx, inner_idx, train_data, valid_data, test_data, ext_data = job
             obj = result = info = None
             try:
-                node_name = spec.name
-                method = spec.method
-                fit_process = method in ['fit_transform', 'fit_predict']
-                obj, result, info = _process(spec, train_data, valid_data, fit_process, monitor, gpu_id_list, n_threads=self.n_threads)
-                for w in info.get('warnings', []):
-                    logger.warning(f"[{node_name}] fold {outer_idx}_{inner_idx}: {w}")
+                obj, result, info = _fit(self.store, spec, outer_idx, inner_idx, train_data,
+                                         valid_data, monitor, gpu_id_list, n_threads=self.n_threads)
                 if obj is None:
                     self.conn.send(('error', {**info, 'fold': (outer_idx, inner_idx)}))
-                    continue
-
-                write_error = _write_artifacts(self.store, spec, outer_idx, inner_idx,
-                                               obj, result, info)
-                if write_error is not None:
-                    self.conn.send(('error', {**write_error, 'fold': (outer_idx, inner_idx)}))
                     continue
 
                 def _send_collect(collector, node_name, outer_idx, inner_idx, res):
                     self.conn.send(('collect', collector.name, node_name, outer_idx, inner_idx, res))
 
-                collect_warns, outcomes = _run_collectors(
+                outcomes = _run_collectors(
                     self.collectors, spec, obj, result, info, train_data, valid_data, test_data, ext_data,
                     outer_idx, inner_idx, monitor, on_collect=_send_collect,
                 )
-                for w in collect_warns:
-                    logger.warning(f"[{node_name}] fold {outer_idx}_{inner_idx}: {w}")
                 if outcomes:
-                    self.conn.send(('collect_hist', node_name, outer_idx, inner_idx, outcomes))
+                    self.conn.send(('collect_hist', spec.name, outer_idx, inner_idx, outcomes))
                 self.conn.send(('done', info))
             finally:
                 # Release this job's inputs and fitted model before blocking on the
@@ -478,12 +435,10 @@ class _TrackerRouter(ProgressMonitor):
         self._tracker = tracker
     
     def report(self, current, total, metrics=None):
-        if self._tracker is not None:
-            self._tracker.progress(self.worker_idx, current, total, metrics)
+        self._tracker.progress(self.worker_idx, current, total, metrics)
 
     def message(self, msg, typ='info'):
-        if self._tracker is not None:
-            self._tracker.message(self.worker_idx, msg, typ)
+        self._tracker.message(self.worker_idx, msg, typ)
 
 class Job:
     """One unit of build/experiment work, fully resolved before dispatch.
@@ -524,18 +479,23 @@ class Job:
         return f"<Job {self.name!r} fold=({self.outer_idx}, {self.inner_idx}) gpu={self.need_gpu}>"
 
 
-def _job_data(job):
-    """``(train, valid, test)`` for *job*, raising like any prep failure.
+def _job_inputs(job, matched):
+    """``(train, valid, test, ext)`` for *job*, given the Collectors that *matched* it.
 
-    No ``ext_data``/collectors here — Collectors run against Trials, never
-    nodes (see ``Experimenter.build``). Without a Collector nothing reads the
-    test split, so it is left empty rather than computed and, under
-    multi-worker execution, shipped to a worker for nothing.
+    The test split is computed only if one of them asks for test output —
+    nothing else reads it, and under multi-worker execution it would be
+    shipped to a worker for nothing. Ext data is resolved through the flow's
+    cache under the Collector's own ``ext_key``.
     """
     edges = job.spec.edges
     train_data = job.flow.get_train(edges)
     valid_data = job.flow.get_valid(edges)
-    return train_data, valid_data, {}
+    props = [(c, c.get_properties()) for c in matched]
+    need_test = any(prop.get('need_output_test', False) for _, prop in props)
+    test_data = job.flow.get_test(edges) if need_test else {}
+    ext_data = {c.name: job.flow.get_ext(edges, c.ext_key, c.get_ext_data())
+                for c, prop in props if prop.get('need_process_data', False)}
+    return train_data, valid_data, test_data, ext_data
 
 
 def _execute_single(jobs, store, gpu_id_list=None, collectors=None, tracker=None,
@@ -565,88 +525,45 @@ def _execute_single(jobs, store, gpu_id_list=None, collectors=None, tracker=None
     ``store.stores_artifacts`` load-bearing wherever *chained* is set — which
     holds, since chained means Pipeline nodes and those go to a ``NodeStore``.
 
-    *collectors* is separate, and only about Collectors: ``None`` skips
-    ``ext_data`` prep and matching entirely (nodes never have Collectors), a
-    list runs them (``[]`` is a list with nothing to match).
+    *collectors* run on the jobs they match. Only Trials have any.
 
     Returns ``{(outer_idx, inner_idx, name): error_info}`` for every kind of
     job — the key is a job identity, which the ready-loop needs to keep a
     failed job from being redispatched forever.
     """
     gpu_id_list = gpu_id_list or []
-    errors = {}  # {(outer_idx, inner_idx, name): error_info}
-    done = set()  # {(outer_idx, inner_idx, name)} — completed, don't redispatch
+    execution = _Execution(jobs, collectors, tracker, chained)
+    tracker = execution.tracker
     router = _TrackerRouter(0, tracker)
-    readiness = _Readiness(jobs, chained)
-    pending = list(jobs)
 
-    while True:
-        pending = [job for job in pending
-                   if _job_key(job) not in done and _job_key(job) not in errors]
-        ready = [job for job in pending if readiness.ready(job)]
-        if not ready:
-            break
-
+    while ready := execution.ready():
         for job in ready:
-            outer_idx, inner_idx, node_name = job.outer_idx, job.inner_idx, job.name
-            matched = [c for c in collectors if c.connector.match(job.spec)] if collectors is not None else []
-
+            spec, outer_idx, inner_idx = job.spec, job.outer_idx, job.inner_idx
+            matched = execution.matched(job)
             try:
-                if collectors is not None:
-                    train_data, valid_data, test_data, ext_data = _job_inputs(job, collectors)
-                else:
-                    train_data, valid_data, test_data = _job_data(job)
-                    ext_data = {}
+                train_data, valid_data, test_data, ext_data = _job_inputs(job, matched)
             except Exception as e:
-                info = _prep_error_info(job.spec.edges, e)
-                errors[(outer_idx, inner_idx, node_name)] = info
-                if tracker:
-                    tracker.error(0, node_name, outer_idx, inner_idx, info)
-                for c in matched:
-                    c.abort_node(node_name, outer_idx)
+                execution.fail(job, _failure_of(spec.edges, e))
                 continue
 
-            fit_process = job.spec.method in ['fit_transform', 'fit_predict']
-            if tracker:
-                tracker.start(0, node_name, outer_idx, inner_idx)
-            obj, result, info = _process(job.spec, train_data, valid_data, fit_process,
-                                         router, gpu_id_list)
-            for w in info.get('warnings', []):
-                router.message(f"[{node_name}] fold {outer_idx}_{inner_idx}: {w}", typ='warning')
+            tracker.start(0, job.name, outer_idx, inner_idx)
+            obj, result, info = _fit(store, spec, outer_idx, inner_idx, train_data, valid_data,
+                                     router, gpu_id_list)
             if obj is None:
-                errors[(outer_idx, inner_idx, node_name)] = info
-                if tracker:
-                    tracker.error(0, node_name, outer_idx, inner_idx, info)
-                for c in matched:
-                    c.abort_node(node_name, outer_idx)
+                execution.fail(job, info)
                 continue
-
-            write_error = _write_artifacts(store, job.spec, outer_idx, inner_idx, obj, result, info)
-            if write_error is not None:
-                errors[(outer_idx, inner_idx, node_name)] = write_error
-                if tracker:
-                    tracker.error(0, node_name, outer_idx, inner_idx, write_error)
-                for c in matched:
-                    c.abort_node(node_name, outer_idx)
-                continue
-            done.add((outer_idx, inner_idx, node_name))
-            readiness.mark_built(job)
-            if tracker:
-                tracker.done(0, node_name, outer_idx, inner_idx, info)
+            execution.succeed(job, info)
 
             if matched:
-                collect_warns, outcomes = _run_collectors(
-                    matched, job.spec, obj, result, info,
+                outcomes = _run_collectors(
+                    matched, spec, obj, result, info,
                     train_data, valid_data, test_data, ext_data,
                     outer_idx, inner_idx, router,
                 )
-                for w in collect_warns:
-                    router.message(f"[{node_name}] fold {outer_idx}_{inner_idx}: {w}", typ='warning')
-                if tracker:
-                    tracker.collect(node_name, outer_idx, inner_idx, outcomes)
+                tracker.collect(job.name, outer_idx, inner_idx, outcomes)
 
-    _record_blocked(jobs, done, errors, readiness, tracker)
-    return errors
+    execution.fail_blocked()
+    return execution.errors
 
 
 def _execute_multi(jobs, n_jobs, store, gpu_id_list=None, collectors=None, tracker=None,
@@ -709,8 +626,6 @@ def _execute_multi(jobs, n_jobs, store, gpu_id_list=None, collectors=None, track
     workers = []  # [(process, parent_conn)]
     for i in range(n_jobs):
         parent_conn, child_conn = _mp_ctx.Pipe()
-        # Node jobs (collectors=None) never have Collectors to run, so the
-        # worker always gets an empty list in that case.
         w = ProcessWorker(child_conn, collectors or [], store,
                           gpu_id=gpu_id_list[i] if i < n_gpu else None,
                           log_path=os.path.join(log_dir, f'{log_name}_{i}.log') if log_dir else None,
@@ -722,13 +637,11 @@ def _execute_multi(jobs, n_jobs, store, gpu_id_list=None, collectors=None, track
     free_gpu = list(range(n_gpu))
     free_cpu = list(range(n_gpu, n_jobs))
     busy = {}         # conn -> Job
-    errors = {}       # {(outer_idx, inner_idx, name): error_info}
-    done = set()      # {(outer_idx, inner_idx, name)} — completed, don't redispatch
     push_errors = {}  # {(collector, node, outer_idx, inner_idx): outcome}
+    execution = _Execution(jobs, collectors, tracker, chained, n_jobs)
+    tracker = execution.tracker
     router = _TrackerRouter(0, tracker)
     all_conns = [conn for _, conn in workers]
-    readiness = _Readiness(jobs, chained)
-    pending = list(jobs)
 
     def _teardown():
         for _, conn in workers:
@@ -754,59 +667,28 @@ def _execute_multi(jobs, n_jobs, store, gpu_id_list=None, collectors=None, track
             if worker_idx in pool:
                 pool.remove(worker_idx)
         job = busy.pop(conn, None)
-        if job is None:
-            return
-        info = _worker_lost_info(job.spec.edges, f"worker {worker_idx} {reason}")
-        errors[(job.outer_idx, job.inner_idx, job.name)] = info
-        if tracker:
-            tracker.error(worker_idx, job.name, job.outer_idx, job.inner_idx, info)
-        if collectors is not None:
-            for c in collectors:
-                if c.connector.match(job.spec):
-                    c.abort_node(job.name, job.outer_idx)
+        if job is not None:
+            execution.fail(job, _failure(job.spec.edges, 'WorkerLost',
+                                         f"worker {worker_idx} {reason}"), worker_idx)
+
+    def _release(worker_idx, conn):
+        del busy[conn]
+        (free_gpu if worker_idx < n_gpu else free_cpu).append(worker_idx)
 
     def _collect_ready():
-        nonlocal pending
-        in_flight = {_job_key(j) for j in busy.values()}
-        pending = [job for job in pending
-                   if _job_key(job) not in done and _job_key(job) not in errors]
         gpu_ready, cpu_ready = [], []
-        for job in pending:
-            if _job_key(job) in in_flight or not readiness.ready(job):
-                continue
+        for job in execution.ready(busy.values()):
             (gpu_ready if job.need_gpu else cpu_ready).append(job)
         return gpu_ready, cpu_ready
 
     def _dispatch(job, worker_idx):
-        matched = [c for c in collectors if c.connector.match(job.spec)] if collectors is not None else []
-        try:
-            if collectors is not None:
-                train_data, valid_data, test_data, ext_data = _job_inputs(job, collectors)
-            else:
-                train_data, valid_data, test_data = _job_data(job)
-                ext_data = {}
-        except Exception as e:
-            info = _prep_error_info(job.spec.edges, e)
-            errors[(job.outer_idx, job.inner_idx, job.name)] = info
-            if tracker:
-                tracker.error(worker_idx, job.name, job.outer_idx, job.inner_idx, info)
-            for c in matched:
-                c.abort_node(job.name, job.outer_idx)
-            return
-
-        _, conn = workers[worker_idx]
         try:
             payload = _ForkingPickler.dumps((job.spec, job.outer_idx, job.inner_idx,
-                                             train_data, valid_data, test_data, ext_data))
+                                             *_job_inputs(job, execution.matched(job))))
         except Exception as e:
-            info = _prep_error_info(job.spec.edges, e)
-            errors[(job.outer_idx, job.inner_idx, job.name)] = info
-            if tracker:
-                tracker.error(worker_idx, job.name, job.outer_idx, job.inner_idx, info)
-            for c in matched:
-                c.abort_node(job.name, job.outer_idx)
+            execution.fail(job, _failure_of(job.spec.edges, e), worker_idx)
             return
-        del train_data, valid_data, test_data, ext_data
+        _, conn = workers[worker_idx]
         busy[conn] = job
         try:
             conn.send_bytes(payload)
@@ -815,8 +697,7 @@ def _execute_multi(jobs, n_jobs, store, gpu_id_list=None, collectors=None, track
             return
         del payload
         (free_gpu if worker_idx < n_gpu else free_cpu).remove(worker_idx)
-        if tracker:
-            tracker.start(worker_idx, job.name, job.outer_idx, job.inner_idx)
+        tracker.start(worker_idx, job.name, job.outer_idx, job.inner_idx)
 
     def _try_dispatch():
         gpu_ready, cpu_ready = _collect_ready()
@@ -855,37 +736,17 @@ def _execute_multi(jobs, n_jobs, store, gpu_id_list=None, collectors=None, track
                     continue
                 job = busy.get(conn)
 
-                if msg_type in ('done', 'error') and job is None:
-                    continue
-                if job is not None:
-                    outer_idx, inner_idx, node_name = job.outer_idx, job.inner_idx, job.name
-
-                if msg_type == 'done':
-                    info = data[0]
-                    done.add((outer_idx, inner_idx, node_name))
-                    readiness.mark_built(job)
-                    del busy[conn]
-                    (free_gpu if worker_idx < n_gpu else free_cpu).append(worker_idx)
-                    if tracker:
-                        tracker.done(worker_idx, node_name, outer_idx, inner_idx, info)
-                    _try_dispatch()
-
-                elif msg_type == 'error':
-                    info = data[0]
-                    errors[(outer_idx, inner_idx, node_name)] = info
-                    del busy[conn]
-                    (free_gpu if worker_idx < n_gpu else free_cpu).append(worker_idx)
-                    if tracker:
-                        tracker.error(worker_idx, node_name, outer_idx, inner_idx, info)
-                    if collectors is not None:
-                        for c in collectors:
-                            if c.connector.match(job.spec):
-                                c.abort_node(node_name, outer_idx)
+                if msg_type in ('done', 'error'):
+                    if job is None:
+                        continue
+                    _release(worker_idx, conn)
+                    record = execution.succeed if msg_type == 'done' else execution.fail
+                    record(job, data[0], worker_idx)
                     _try_dispatch()
 
                 elif msg_type == 'collect':
                     coll_name, n, o, i, res = data
-                    for c in (collectors or []):
+                    for c in execution.collectors:
                         if c.name == coll_name:
                             try:
                                 c.push(n, o, i, res)
@@ -896,30 +757,20 @@ def _execute_multi(jobs, n_jobs, store, gpu_id_list=None, collectors=None, track
 
                 elif msg_type == 'collect_hist':
                     n, o, i, outcomes = data
-                    if tracker:
-                        tracker.collect(n, o, i, [
-                            push_errors.pop((oc['collector'], n, o, i), oc) for oc in outcomes
-                        ])
+                    tracker.collect(n, o, i, [
+                        push_errors.pop((oc['collector'], n, o, i), oc) for oc in outcomes
+                    ])
 
                 elif msg_type == 'progress':
-                    if tracker:
-                        tracker.progress(worker_idx, *data)
-                elif msg_type == 'warning':
-                    if tracker:
-                        tracker.message(worker_idx, data[0], typ = 'warning')
-                elif msg_type == 'info':
-                    if tracker:
-                        tracker.message(worker_idx, data[0])
+                    tracker.progress(worker_idx, *data)
+                elif msg_type in ('warning', 'info'):
+                    tracker.message(worker_idx, data[0], typ=msg_type)
 
         if not all_conns:
-            for job in jobs:
-                key = (job.outer_idx, job.inner_idx, job.name)
-                if key in errors or key in done:
-                    continue
-                errors[key] = _worker_lost_info(job.spec.edges, 'no worker left to run it')
-                if tracker:
-                    tracker.error(0, job.name, job.outer_idx, job.inner_idx, errors[key])
-        _record_blocked(jobs, done, errors, readiness, tracker)
+            for job in execution.unfinished():
+                execution.fail(job, _failure(job.spec.edges, 'WorkerLost',
+                                             'no worker left to run it'))
+        execution.fail_blocked()
     except KeyboardInterrupt:
         for w, _ in workers:
             w.terminate()
@@ -927,30 +778,6 @@ def _execute_multi(jobs, n_jobs, store, gpu_id_list=None, collectors=None, track
     finally:
         _teardown()
 
-    return errors
-
-
-# ---------------------------------------------------------------------------
-# Experiment flow
-# ---------------------------------------------------------------------------
-
-def _job_inputs(job, collectors):
-    """``(train, valid, test, ext)`` for *job*, raising like any prep failure.
-
-    The test split is computed only if a matched Collector asks for test
-    output; ext data is resolved through the flow's cache under the
-    Collector's own ``ext_key``.
-    """
-    edges = job.spec.edges
-    train_data = job.flow.get_train(edges)
-    valid_data = job.flow.get_valid(edges)
-    matched = [(c, c.get_properties()) for c in collectors if c.connector.match(job.spec)]
-    need_test = any(prop.get('need_output_test', False) for _, prop in matched)
-    test_data = job.flow.get_test(edges) if need_test else {}
-    ext_data = {}
-    for c, prop in matched:
-        if prop.get('need_process_data', False):
-            ext_data[c.name] = job.flow.get_ext(edges, c.ext_key, c.get_ext_data())
-    return train_data, valid_data, test_data, ext_data
+    return execution.errors
 
 

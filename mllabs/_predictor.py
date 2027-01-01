@@ -1,5 +1,8 @@
+from ._common import check_name
 from ._edge_dsl import referenced_nodes
-from ._pipeline import ProcessorSpec
+from ._pipeline import (
+    ProcessorSpec, _validate_adapter, _validate_params, _validate_processor,
+)
 
 
 class Predictor:
@@ -53,6 +56,11 @@ class Predictor:
     def __init__(self, name, processor, edges, method='predict', adapter=None,
                  params=None, desc=None, tag=None, src_trial=None,
                  src_experimenter=None, pipeline_version=None):
+        check_name(name, 'Predictor')
+        where = f"Predictor {name!r}"
+        _validate_processor(processor, where)
+        _validate_adapter(adapter, where)
+        _validate_params(params, where)
         self.name = name
         self.processor = processor
         self.edges = dict(edges or {})

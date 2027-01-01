@@ -78,7 +78,7 @@ export function DatasetPage({ name, version }) {
             <Title order={2} size="h4">{d.columns.length} columns</Title>
             <Table verticalSpacing={4} layout="fixed">
               <Table.Thead>
-                <Table.Tr><Table.Th w="45%">Column</Table.Th><Table.Th>Type</Table.Th><Table.Th>Unchanged since</Table.Th></Table.Tr>
+                <Table.Tr><Table.Th w="40%">Column</Table.Th><Table.Th>Type</Table.Th><Table.Th w={130}>Unchanged since</Table.Th></Table.Tr>
               </Table.Thead>
               <Table.Tbody>
                 {d.columns.map((c) => (

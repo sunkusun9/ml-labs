@@ -1,6 +1,6 @@
 # mllabd
 
-mllabd shows a project in the browser and lets you write its issues.
+mllabd serves a project: you read it and write its issues in the browser, and read, write and run things with the [`mllabs` command](#the-mllabs-command).
 
 ```
 pip install ml-labs[server]
@@ -11,7 +11,7 @@ Then open `http://127.0.0.1:8765`. The folder defaults to `./prj`, and `--port` 
 
 | Screen | Shows | Writes |
 |---|---|---|
-| Issues | the list, each issue with its files, and the issues that mention it | new issues, notes, conclusions, reopening, attached files |
+| Issues | the [issues](issues.md), each with its files, and the issues that mention it | new issues, notes, conclusions, reopening, attached files |
 | Findings | the [findings](findings.md) by status, tag or word, each with its evidence | nothing |
 | Content | the [content](content.md) by section, with a word search; the probes and Trials it refers to are shown in place | nothing |
 | Artifacts | the [artifacts](artifacts.md) and their versions, with tables, figures and files to download, and which of their sections changed since | nothing |
@@ -25,7 +25,7 @@ Then open `http://127.0.0.1:8765`. The folder defaults to `./prj`, and `--port` 
 | Trainers | the Predictors of each Trainer, their status and the Trial they came from | nothing |
 | Environment | CPU threads, memory, GPUs and library versions of the computer mllabd runs on | nothing |
 
-- References such as `@issue:3`, `@trial:b16` and `@node:std/v3` are links to the screen that shows them. Those screens list the findings and issues that mention them.
+- [References](issues.md#references) such as `@issue:3`, `@trial:b16` and `@node:std/v3` are links to the screen that shows them. Those screens list the findings and issues that mention them.
 - The Trial list shows the mean test score of each `MetricCollector`. A Trial with fewer scored folds than the Experimenter has is sorted below the others. Click a column to sort by it; mllabd cannot know whether a lower score is better.
 - The screens read the project's records only. No dataset or model is loaded.
 - A reference you write is checked as in `project.issues`: a name the project does not have is refused, and the text stays in the box.
@@ -33,7 +33,7 @@ Then open `http://127.0.0.1:8765`. The folder defaults to `./prj`, and `--port` 
 - A click on a file of an issue, a probe or an artifact opens it in a window with a **Download** button. Code is colored, `.csv` is a table with its values as written, `.md` is formatted, and a notebook shows its text, code, tables and pictures. HTML and SVG files are shown as text, and nothing in a file is run: an interactive chart of a notebook shows its text instead. Text above 500 KB is cut, and a file that is not UTF-8 text can only be downloaded.
 - In the list of probes, a table, array or figure among the results opens in a window over the list.
 - A table or array of a probe has a **Table / Chart** switch. It opens as the chart that the probe [asked for](probes.md#how-a-result-is-shown), otherwise as a table. The chart and its columns can be changed on the page, which changes nothing in the record. Above 5,000 rows a chart is drawn from a random sample, and the page says so.
-- Tables show their first 100 rows. Opening a record reads its stored results with pickle, so open only projects you trust.
+- Tables show their first 30 rows and 30 columns. Choose more above the table, up to 1,000 rows and 300 columns. Opening a record reads its stored results with pickle, so open only projects you trust.
 
 It can run while a notebook works on the same project. Reload the page to see what changed; only the Jobs screen follows by itself. If both write issues at the same moment, one waits for the other.
 
@@ -45,14 +45,30 @@ While mllabd runs, the `mllabs` command asks it about the project from a termina
 
 ```
 mllabs status                          # what is built, run and outdated
-mllabs ls trials --exp cv              # also issues, probes, experimenters, datasets, pipelines, trainers
+mllabs ls trials --exp cv              # Trials, with their scores and status
+mllabs ls issues --ref trial:b16       # issues that mention something; findings too
 mllabs show trial:b16                  # any reference: issue:3, node:std/v2, collector:cv/auc, ...
 mllabs leaderboard cv auc --params     # Trials ranked by a metric, with the params that differ
 mllabs errors --traceback              # failed nodes, Trials, Predictors and collections
 mllabs env                             # CPU threads, memory, GPUs and library versions
 ```
 
-It also writes issues:
+- `ls` lists `trials`, `issues`, `findings`, `probes`, `experimenters`, `datasets`, `pipelines`, `trainers`, `jobs`, `artifacts` and `code`.
+- `show` takes any [reference](issues.md#references), with or without the `@`, and `job:3`.
+- `leaderboard` sorts the highest score first. `--ascending` is for a metric where lower is better, `--sort valid` takes another split, and `--trial b16`, repeatable, shows only the Trials you name.
+- Every command explains its options with `--help`.
+
+`ls --status` shows only those with one status:
+
+| | Statuses |
+|---|---|
+| `trials` | `done`, `error`, `partial`, `not_started`, `mismatched` ([what they mean](project-pipeline.md#where-the-project-stands)) |
+| `issues` | `open`, `supported`, `rejected`, `inconclusive` |
+| `findings` | `tentative`, `confirmed`, `overturned` |
+| `probes` | `running`, `done`, `error` |
+| `jobs` | `queued`, `running`, `done`, `failed`, `stopped`, `interrupted` |
+
+It also writes [issues](issues.md):
 
 ```
 mllabs issue add "Shallow trees are enough" --file plot.png <<'EOF'
@@ -67,7 +83,7 @@ mllabs issue check                     # references and files that are gone
 
 The text comes from `-m` or from standard input. `add` prints the new issue as `@issue:3`, and `show issue:3` says which folder holds its files. `edit` replaces a piece of the text, which has to occur exactly once.
 
-Results need no copying by hand. `{{probe:gap/scores}}` on a line of its own is replaced by the table `scores` that the probe `gap` returned, and inside a sentence by a single number or text. The value is written into the issue together with a reference to the record, `@probe:gap/2`, so a later run does not change it. `{{probe:gap/1/scores}}` takes an earlier record. A table can have up to 50 rows. This works in `project.issues` and in the browser too.
+Results need no copying by hand. `{{probe:gap/scores}}` on a line of its own is replaced by the table `scores` that the probe `gap` returned, and inside a sentence by a single number or text. It takes the last run that succeeded, or the one you name as in `{{probe:gap/2/scores}}`. The value is written into the issue together with a reference to the record, `@probe:gap/2`, so a later run does not change it. `{{probe:gap/1/scores}}` takes an earlier record. A table can have up to 50 rows. This works in `project.issues` and in the browser too.
 
 [Findings](findings.md) are written the same way:
 
@@ -99,9 +115,13 @@ mllabs content search fraud age
 mllabs content add eda_age "Age" --summary "One year makes a large difference" --under eda < age.md
 mllabs content load draft.md                   # many sections at once
 mllabs content edit eda_age --old "mean()" --new "median()"
-mllabs content replace eda_age 2 < block.md    # also insert, drop, write, update, move, remove
+mllabs content replace eda_age 2 < block.md    # one block
+mllabs content insert eda_age --after 2 -m "One more paragraph."
+mllabs content move eda_age --after models     # or --under, --before
 mllabs content check
 ```
+
+`write` replaces a whole section, `drop` takes out a block, `update` changes the title or summary of a section, `remove` takes out a section, and `title` sets the title of the content.
 
 [Artifacts](artifacts.md) are published from files and copied out again:
 
@@ -139,7 +159,7 @@ Each of these is a job. mllabd runs one at a time, in order, in one process that
 
 - A command waits for its job and shows the log. The exit code is not zero if the job failed. Ctrl+C stops the waiting, not the job; `mllabs wait 3` waits again. `--detach` does not wait at all.
 - `--gpu` says which GPUs may be used. A model uses one only if its params ask for it: `device='cuda'` for XGBoost and LightGBM, `task_type='GPU'` for CatBoost. The log says so when nothing does.
-- `probe run` shows the first 20 rows of a table, and `show probe:gap/2` up to 100.
+- `probe run` shows the first 20 rows of a table, and `show probe:gap/2` up to 100. Both show at most 30 columns.
 - `stop` ends a job within about ten seconds. Finished folds are kept, and running the same Trials again continues from there.
 - The process keeps the code it has loaded. After changing mllabs or a module of your own, use `mllabs restart`.
 - Jobs are recorded in `jobs/` in the project folder. When mllabd stops, a running job stops with it and is marked `interrupted`. It is not started again by itself.
@@ -160,4 +180,4 @@ npm ci
 npm run build
 ```
 
-`npm run dev` serves the pages with live reload, and passes requests on to an mllabd running on port 8765.
+`npm run dev` serves the pages with live reload, and passes requests on to an mllabd running on port 8765. `npm test` checks the parts that need no browser: references, charts, the layout of the pipeline graph and how numbers are written.

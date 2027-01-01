@@ -6,6 +6,7 @@ from pathlib import Path
 from ._collect_hist import CollectHist
 from ._store import CollectorEntity, CollectorStore, _validate_collector, _validate_connector
 from .._code import pin_params, pin_spec
+from .._common import as_names, check_name
 from .._lock import operation
 from .._serialize import resolve_processor, resolve_instance, resolve_ref_values
 from .._pipeline import _validate_params
@@ -105,7 +106,7 @@ class Collectors:
             kwargs[cls.data_param] = functools.partial(
                 self.datastore.get, kwargs[cls.data_param], entity.data_version)
         obj = cls(entity.name, resolve_instance(entity.connector), **kwargs)
-        obj.path = Path(entity.path) if entity.path is not None else self.path / entity.name
+        obj.path = entity.location(self.path)
         return obj
 
     # ------------------------------------------------------------------
@@ -151,6 +152,7 @@ class Collectors:
             TypeError: If *collector*/*connector*/*params* hold a live object
                 rather than plain data or a ref spec.
         """
+        check_name(name, 'Collector')
         where = f"set_collector({name!r})"
         _validate_collector(collector, where)
         _validate_connector(connector, where)
@@ -189,13 +191,18 @@ class Collectors:
     @operation
     def remove_collector(self, name):
         """Drop *name* — its definition, its ``hist`` rows and its ``path``
-        directory, which is the Collector's own storage."""
-        obj = self.collectors.pop(name, None)
+        directory, which is the Collector's own storage.
+
+        Raises:
+            KeyError: If *name* is not registered.
+        """
+        self.resolve(name)
+        obj = self.collectors.pop(name)
         if self._store is not None:
             self._store.remove(name)
         if self.hist is not None:
             self.hist.remove_hist(collector_name=name)
-        if obj is not None and obj.path is not None and obj.path.exists():
+        if obj.path is not None and obj.path.exists():
             shutil.rmtree(obj.path)
         return obj
 
@@ -233,7 +240,7 @@ class Collectors:
     # ------------------------------------------------------------------
 
     def resolve(self, names):
-        """Collector instances for *names* (``None`` → every registered one).
+        """Collector instances for a name or a list of them (``None`` → every one).
 
         Raises:
             KeyError: If a name is not registered — a silent miss would look
@@ -241,6 +248,7 @@ class Collectors:
         """
         if names is None:
             return list(self.collectors.values())
+        names = as_names(names)
         missing = [n for n in names if n not in self.collectors]
         if missing:
             raise KeyError(f"Collector(s) not registered: {sorted(missing)}")

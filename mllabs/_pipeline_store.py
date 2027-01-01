@@ -350,18 +350,6 @@ class PipelineStore:
         with open(row['path'], 'rb') as f:
             return pkl.load(f)
 
-    def get_status(self, version):
-        """:data:`PUBLISHED` if *version* is stored, ``None`` if there is no such version.
-
-        Two answers rather than three: a stored version is published, and a
-        draft was never stored, so there is nothing else a row could report.
-        """
-        if not self.exists():
-            return None
-        with self.session() as db:
-            found = db._names("SELECT version FROM versions WHERE version = ?", version)
-        return PUBLISHED if found else None
-
     def remove_version(self, version):
         """Delete a stored version and both its files. Not the latest one.
 

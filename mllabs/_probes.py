@@ -4,7 +4,6 @@ import builtins
 import inspect
 import json
 import pickle
-import re
 import shutil
 import symtable
 import textwrap
@@ -12,13 +11,14 @@ import time
 import traceback
 import types
 import warnings
+from functools import partial
 from pathlib import Path
 
-from ._code import local_imports, pin_imports
+from ._code import local_imports, pin_imports, unversioned_loads
 from ._common import utc_now
-from ._issues import _FILE_NAME_RE
+from ._files import FILE_NAME_RE, numbered, write_json
 from ._pipeline import _validate_params
-from ._serialize import deserialize_value, serialize_value
+from ._serialize import as_plain, deserialize_value, serialize_value
 from ._view import View, view_settings
 
 RUNNING = 'running'
@@ -75,6 +75,14 @@ def _check(name, code):
             f"Probe '{name}' uses names from outside the function: {', '.join(outside)}. "
             f"Import or define them inside it, or pass them as arguments."
         )
+    loads = unversioned_loads(code)
+    if loads:
+        module = loads[0].strip("'")
+        raise ValueError(
+            f"Probe '{name}' loads project code without a version: {', '.join(loads)}. The "
+            f"record would not say which one ran. Import it inside the function, as in "
+            f"'from project import {module}', or give load() the version."
+        )
     local = local_imports(code)
     if local:
         raise ValueError(
@@ -90,28 +98,28 @@ def _load(code, filename):
     return space[ast.parse(code).body[0].name]
 
 
-def _as_plain(value):
-    if type(value).__module__ == 'numpy' and getattr(value, 'shape', None) == ():
-        value = value.item()
-    try:
-        plain = json.loads(json.dumps(value))
-    except (TypeError, ValueError, RecursionError):
-        return False, None
-    return repr(plain) == repr(value), plain
-
-
-def _store(value, stem, path):
-    if isinstance(value, Path):
-        name = stem + value.suffix
-        shutil.copyfile(value, path / name)
-        return {'kind': 'file', 'file': name}
-    figure = value if hasattr(value, 'savefig') else getattr(value, 'figure', None)
-    if hasattr(figure, 'savefig'):
-        figure.savefig(path / f'{stem}.png', bbox_inches='tight')
-        return {'kind': 'figure', 'file': f'{stem}.png'}
-    with open(path / f'{stem}.pkl', 'wb') as f:
+def _pickle(value, path):
+    with open(path, 'wb') as f:
         pickle.dump(value, f)
-    return {'kind': type(value).__name__, 'file': f'{stem}.pkl'}
+
+
+def _store(value, stem, folder):
+    figure = value if hasattr(value, 'savefig') else getattr(value, 'figure', None)
+    if isinstance(value, Path):
+        kind, suffix, write = 'file', value.suffix, partial(shutil.copyfile, value)
+    elif hasattr(figure, 'savefig'):
+        kind, suffix, write = 'figure', '.png', partial(figure.savefig, bbox_inches='tight')
+    else:
+        kind, suffix, write = type(value).__name__, '.pkl', partial(_pickle, value)
+    path, n = folder / f'{stem}{suffix}', 2
+    while path.exists():
+        path, n = folder / f'{stem}-{n}{suffix}', n + 1
+    try:
+        write(path)
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
+    return {'kind': kind, 'file': path.name}
 
 
 def _store_all(result, path, where):
@@ -120,27 +128,32 @@ def _store_all(result, path, where):
     if not isinstance(result, dict):
         result = {'result': result}
     stored = {}
-    for i, (key, value) in enumerate(result.items(), 1):
-        shown = None
+    for i, (given, value) in enumerate(result.items(), 1):
+        key, n, shown = str(given), 2, None
+        while key in stored:
+            key, n = f'{given}-{n}', n + 1
+        if key != str(given):
+            warnings.warn(f"{where}: two values are named {str(given)!r}, so one is stored as {key!r}",
+                          stacklevel=4)
         if isinstance(value, View):
             try:
                 shown = view_settings(value)
             except Exception as e:
                 warnings.warn(f"{where}: {key!r} is stored without its view: {e}", stacklevel=4)
             value = value.value
-        plain, data = _as_plain(value)
+        plain, data = as_plain(value)
         if plain:
-            stored[str(key)] = {'kind': 'plain', 'value': data}
+            stored[key] = {'kind': 'plain', 'value': data}
             continue
-        stem = str(key) if _FILE_NAME_RE.match(str(key)) else f'value{i}'
+        stem = key if FILE_NAME_RE.match(key) else f'value{i}'
         (path / 'files').mkdir(exist_ok=True)
         try:
-            stored[str(key)] = _store(value, stem, path / 'files')
+            stored[key] = _store(value, stem, path / 'files')
             if shown:
-                stored[str(key)]['view'] = shown
+                stored[key]['view'] = shown
         except Exception as e:
             warnings.warn(f"{where}: could not store {key!r}: {type(e).__name__}: {e}", stacklevel=4)
-            stored[str(key)] = {'kind': 'not stored', 'error': f'{type(e).__name__}: {e}'}
+            stored[key] = {'kind': 'not stored', 'error': f'{type(e).__name__}: {e}'}
     return stored
 
 
@@ -261,6 +274,14 @@ class Probes:
             raise KeyError(f"Probe '{name}' has no record {number}")
         return Probe(self.path / name / str(numbers[-1] if number is None else number))
 
+    def _last_done(self, name):
+        self.get(name)
+        for number in reversed(self._numbers(name)):
+            probe = self.get(name, number)
+            if probe.status == DONE:
+                return probe
+        raise KeyError(f"No run of probe {name!r} succeeded")
+
     def list(self, name=None):
         return [p._summary() for p in self._records(name)]
 
@@ -277,14 +298,10 @@ class Probes:
         return sorted(p.name for p in self.path.iterdir() if self._numbers(p.name))
 
     def _numbers(self, name):
-        path = self.path / name
-        if not _FILE_NAME_RE.match(name) or not path.is_dir():
-            return []
-        return sorted(int(p.name) for p in path.iterdir()
-                      if re.fullmatch(r'[1-9][0-9]*', p.name) and (p / 'record.json').is_file())
+        return numbered(self.path / name, holding='record.json') if FILE_NAME_RE.match(name) else []
 
     def _prepare(self, name, func, params):
-        if not isinstance(name, str) or not _FILE_NAME_RE.match(name):
+        if not isinstance(name, str) or not FILE_NAME_RE.match(name):
             raise ValueError(
                 f"Invalid probe name {name!r}: no spaces, brackets or path "
                 f"separators, and no leading dot"
@@ -304,7 +321,7 @@ class Probes:
     def _new_path(self, name):
         parent = self.path / name
         parent.mkdir(parents=True, exist_ok=True)
-        number = max((int(p.name) for p in parent.iterdir() if p.name.isdecimal()), default=0) + 1
+        number = max(numbered(parent), default=0) + 1
         while True:
             try:
                 (parent / str(number)).mkdir()
@@ -317,7 +334,7 @@ class Probes:
         (path / 'code.py').write_text(code, encoding='utf-8')
         meta = {'status': RUNNING, 'started_at': utc_now(), 'elapsed': None,
                 'params': serialize_value(params), 'error': None, 'values': {}}
-        self._save(path, meta)
+        write_json(path / 'record.json', meta)
         start = time.time()
         error = None
         try:
@@ -334,14 +351,8 @@ class Probes:
                 raise
             error = e
         finally:
-            self._save(path, meta)
+            write_json(path / 'record.json', meta)
         return Probe(path), error
-
-    @staticmethod
-    def _save(path, meta):
-        tmp = path / 'record.json.tmp'
-        tmp.write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding='utf-8')
-        tmp.replace(path / 'record.json')
 
     def __contains__(self, name):
         return bool(self._numbers(name))

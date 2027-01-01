@@ -1,10 +1,15 @@
+import re
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import pytest
 from sklearn.model_selection import ShuffleSplit
 
+import mllabs
 from mllabs import Issue, Pipeline, Predictor, Project, Trial
 from mllabs import _issues
+from mllabs._refs import KINDS, parse_ref
 
 TREE = 'sklearn.tree.DecisionTreeClassifier'
 EDGES = {'X': '{f1}', 'y': '{target}'}
@@ -108,22 +113,44 @@ class TestLifecycle:
 
 class TestReferences:
     def test_resolve_every_kind(self, full, data):
-        i = full.issues.add('t', files={'a.csv': data})
-        assert full.resolve('@trial:b16').name == 'b16'
-        assert isinstance(full.resolve(f'@issue:{i}'), Issue)
-        assert full.resolve('@data:train').equals(data)
-        assert isinstance(full.resolve('@pipeline:v1'), Pipeline)
-        assert full.resolve('@node:std').name == 'std'
-        assert full.resolve('@exp:explore') is full.experimenters['explore']
-        assert full.resolve('@trainer:final') is full.trainers['final']
-        assert full.resolve('@collector:explore/acc').name == 'acc'
-        assert full.resolve('@predictor:final/b16').name == 'b16'
-        assert full.resolve(f'@file:{i}/a.csv').is_file()
+        full.issues.add('t', files={'a.csv': data})
+        full.findings.add('f', 'text')
+        full.content.add('eda', 'T', 'S', 'text')
+        full.probes.run('p', 'def p(prj):\n    return {"a": 1}\n')
+        full.code.set('tree', 'x = 1\n')
+        full.artifacts.publish({'a': data}, title='t')
+        found = {
+            '@trial:b16': lambda o: o.name == 'b16',
+            '@issue:1': lambda o: isinstance(o, Issue),
+            '@data:train': lambda o: o.equals(data),
+            '@pipeline:v1': lambda o: isinstance(o, Pipeline),
+            '@node:std': lambda o: o.name == 'std',
+            '@exp:explore': lambda o: o is full.experimenters['explore'],
+            '@trainer:final': lambda o: o is full.trainers['final'],
+            '@collector:explore/acc': lambda o: o.name == 'acc',
+            '@predictor:final/b16': lambda o: o.name == 'b16',
+            '@file:1/a.csv': lambda o: o.is_file(),
+            '@finding:1': lambda o: o.conclusion == 'f',
+            '@section:eda': lambda o: o.title == 'T',
+            '@probe:p': lambda o: o['a'] == 1,
+            '@code:tree': lambda o: o == 'x = 1\n',
+            '@artifact:1': lambda o: o.version == 1,
+        }
+        assert {parse_ref(ref)[0] for ref in found} == set(KINDS)
+        for ref, right in found.items():
+            assert right(full.resolve(ref)), ref
+            id = full.issues.add('mentions', ref)
+            assert id in [i['id'] for i in full.issues.list(ref=ref)], ref
+
+    def test_every_kind_has_a_page(self):
+        refs = Path(mllabs.__file__).parents[1] / 'mllabd' / 'frontend' / 'src' / 'refs.js'
+        assert set(re.findall(r"case '([a-z]+)':", refs.read_text())) == set(KINDS)
 
     @pytest.mark.parametrize('ref', [
         '@trial:no', '@issue:9', '@issue:x', '@data:no', '@data:train/v9', '@pipeline:v9',
         '@pipeline:x', '@node:no', '@node:std/v0', '@node:std/v9', '@exp:no', '@trainer:no',
-        '@collector:explore/no', '@collector:explore', '@predictor:final/no', '@file:9/a'])
+        '@collector:explore/no', '@collector:explore', '@predictor:final/no', '@file:9/a',
+        '@finding:9', '@section:no', '@probe:no', '@probe:no/x', '@artifact:9', '@artifact:x', '@code:no'])
     def test_missing_target(self, full, ref):
         with pytest.raises(KeyError):
             full.resolve(ref)
@@ -172,12 +199,12 @@ class TestReferences:
         assert ids('@issue:1') == [2]
 
     def test_what_is_and_is_not_a_reference(self, project):
-        project.set_trial(Trial('한글 이름', TREE, EDGES))
+        project.probes.run('한글', results)
         text = ('@trial:b16이 좋다. @someone me@trial:zzz `@trial:zzz`\n\n'
-                '```python\n@trial:zzz\n```\n\n@trial:{한글 이름}')
+                '```python\n@trial:zzz\n```\n\n@probe:{한글/1}')
         project.issues.add('t', text)
         issue = project.issues.get(1)
-        assert issue.refs == ['@trial:b16', '@trial:{한글 이름}']
+        assert issue.refs == ['@trial:b16', '@probe:{한글/1}']
         assert issue.text == text
         with pytest.raises(ValueError, match='braces'):
             project.issues.note(1, '@trial:한글')

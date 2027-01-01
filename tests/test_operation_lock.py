@@ -12,9 +12,8 @@ from sklearn.model_selection import KFold, LeaveOneOut, ShuffleSplit
 import mock
 from mllabs import ListTrials, LockedError, Predictor, Project, Trial
 from mllabs._experimenter import Experimenter
-from mllabs._experimenter_store import ExperimenterStore
+from mllabs._directory_store import ExperimenterStore, TrainerStore
 from mllabs._lock import OperationLock
-from mllabs._trainer_store import TrainerStore
 
 TREE = 'sklearn.tree.DecisionTreeClassifier'
 SCALER = 'mock.HookScaler'
@@ -115,10 +114,10 @@ def test_changes_during_training_are_refused(project, hook):
         return [_refused(fn) for fn in (
             lambda: t.set_pipeline(other.load_pipeline(0)), lambda: t._move_data(1), t.train,
             lambda: t.reset_nodes(['std']), lambda: t.remove_predictor('dt'),
-            t.purge_retired, t.save, lambda: other.remove_trainer('final'))]
+            t.save, lambda: other.remove_trainer('final'))]
     calls = hook(attempts)
     project.train('final', [Predictor('dt', TREE, EDGES)], os_log=False)
-    assert len(calls[0]) == 8 and t.predictor_status('dt') == 'trained'
+    assert len(calls[0]) == 7 and t.predictor_status('dt') == 'trained'
 
 
 def test_what_stays_possible_during_a_run(project, hook):
@@ -183,9 +182,9 @@ def test_records_agree_with_the_open_experimenter(worked):
     (KFold(3), None, 3), (KFold(3), ShuffleSplit(2, random_state=0), 6), (LeaveOneOut(), None, None)])
 def test_folds_of_an_experimenter_written_without_indices(project, sp, sp_v, folds):
     e = project.set_experimenter('old', 'train', sp=sp, sp_v=sp_v)
-    splitters = e._store.load_splitters()
+    splitters = e._store.load_splits()
     del splitters['split_indices']
-    e._store.save_splitters('old', splitters)
+    e._store.save({'name': 'old'}, splitters)
     records = project._experimenter_records('old')
     if folds is None:
         with pytest.raises(ValueError, match='earlier version'):
@@ -246,7 +245,7 @@ def test_opened_during_an_operation_reopens_later(project, hook):
 
 def test_a_run_that_died_leaves_nothing_current(project):
     e = project.experimenters['cv']
-    e._store.set('cv', 'change_id', None)
+    e._store.set('change_id', None)
     assert not e._is_current()
     e.build()
     assert e._is_current()
@@ -266,7 +265,7 @@ def test_node_rebuilt_elsewhere_under_the_same_version(project):
 def test_reopening_keeps_unseeded_folds(project):
     e = project.set_experimenter('free', 'train', sp=ShuffleSplit(2))
     splits = [f.test_idx.tolist() for f in e.outer_folds]
-    e._store.set('free', 'change_id', None)
+    e._store.set('change_id', None)
     e.build()
     assert [f.test_idx.tolist() for f in e.outer_folds] == splits
 

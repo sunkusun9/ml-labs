@@ -1,11 +1,10 @@
 import os
 import json
 import shutil
-import sqlite3
 import pickle as pkl
 from pathlib import Path
 
-from ._common import open_db, utc_now
+from ._common import delete_hist, open_db, select_hist, utc_now
 
 _SCHEMA_SQL = """
     CREATE TABLE IF NOT EXISTS node_hist (
@@ -27,8 +26,7 @@ class ArtifactStore:
 
     Not every method here means something to both:
 
-    - **Artifact** methods (``write_objs``/``write_obj``/``write_result``/
-      ``get_objs``/``get_obj``/``get_result``/``list_nodes``/``status``/
+    - **Artifact** methods (``write_objs``/``get_objs``/``get_obj``/``get_result``/``list_nodes``/``status``/
       ``reset_node``) — ``NodeStore`` is the only one that overrides these,
       because it's the only one that actually persists obj/result files.
       ``TrialStore`` inherits them unoverridden: a Trial leaves no artifact
@@ -54,12 +52,6 @@ class ArtifactStore:
     # -- artifact --------------------------------------------------------
 
     def write_objs(self, node_name, outer_idx, inner_idx, obj, result):
-        raise NotImplementedError
-
-    def write_obj(self, node_name, outer_idx, inner_idx, obj):
-        raise NotImplementedError
-
-    def write_result(self, node_name, outer_idx, inner_idx, result):
         raise NotImplementedError
 
     def get_objs(self, node_name, outer_idx, inner_idx):
@@ -155,22 +147,12 @@ class NodeStore(ArtifactStore):
         killed mid-write) leaves the previous pair, or no node directory at
         all, never a truncated ``obj.pkl`` that reads as built.
         """
-        self._write_files(node_name, outer_idx, inner_idx,
-                          [('result.pkl', result), ('obj.pkl', obj)])
-
-    def write_obj(self, node_name, outer_idx, inner_idx, obj):
-        self._write_files(node_name, outer_idx, inner_idx, [('obj.pkl', obj)])
-
-    def write_result(self, node_name, outer_idx, inner_idx, result):
-        self._write_files(node_name, outer_idx, inner_idx, [('result.pkl', result)])
-
-    def _write_files(self, node_name, outer_idx, inner_idx, items):
         node_path = self.node_path(node_name, outer_idx, inner_idx)
         created = not node_path.exists()
         os.makedirs(node_path, exist_ok=True)
         tmps = []
         try:
-            for fname, value in items:
+            for fname, value in (('result.pkl', result), ('obj.pkl', obj)):
                 tmp = node_path / f'{fname}.tmp'
                 tmps.append((tmp, node_path / fname))
                 with open(tmp, 'wb') as f:
@@ -237,7 +219,7 @@ class NodeStore(ArtifactStore):
                 Defaults to now. Distinct from ``info['started_at']`` (when
                 ``_process()`` began running): a row can be written well
                 after the run that produced it started.
-            info (dict, optional): Everything ``_process()``/``_prep_error_info``
+            info (dict, optional): Everything the run
                 produced besides ``status`` — ``build_id``,
                 ``definition``, ``started_at``, ``fit_time``, ``edges``,
                 ``train_shape``, ``warnings``, and, on failure, ``error``.
@@ -260,28 +242,10 @@ class NodeStore(ArtifactStore):
         Each row's ``info`` is decoded back into a dict (``None`` if it was
         never recorded).
         """
-        where, params = [], []
-        for column, value in (('node_name', node_name),
-                              ('outer_idx', outer_idx),
-                              ('inner_idx', inner_idx),
-                              ('pipeline_version', pipeline_version),
-                              ('data_version', data_version)):
-            if value is not None:
-                where.append(f"{column} = ?")
-                params.append(value)
-        sql = "SELECT * FROM node_hist"
-        if where:
-            sql += " WHERE " + " AND ".join(where)
-        sql += " ORDER BY node_name, outer_idx, inner_idx"
-        with open_db(self.db_path) as conn:
-            conn.row_factory = sqlite3.Row
-            rows = conn.execute(sql, params).fetchall()
-        result = []
-        for r in rows:
-            row = dict(r)
-            row['info'] = json.loads(row['info']) if row['info'] else None
-            result.append(row)
-        return result
+        return select_hist(
+            self.db_path, 'node_hist', ('node_name', 'outer_idx', 'inner_idx'),
+            node_name=node_name, outer_idx=outer_idx, inner_idx=inner_idx,
+            pipeline_version=pipeline_version, data_version=data_version)
 
     def get_status(self, node_name):
         """``{(outer_idx, inner_idx): status}`` for one node, from history."""
@@ -297,16 +261,8 @@ class NodeStore(ArtifactStore):
             for r in self.get_hist(node_name=node_name)
         }
 
-    def remove_hist(self, node_name=None):
-        where, params = [], []
-        if node_name is not None:
-            where.append("node_name = ?")
-            params.append(node_name)
-        sql = "DELETE FROM node_hist"
-        if where:
-            sql += " WHERE " + " AND ".join(where)
-        with open_db(self.db_path) as conn:
-            conn.execute(sql, params)
+    def remove_hist(self, node_name=None, status=None):
+        delete_hist(self.db_path, 'node_hist', node_name=node_name, status=status)
 
     def __repr__(self):
         return f"<NodeStore {self.path}>"

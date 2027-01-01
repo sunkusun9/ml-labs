@@ -7,17 +7,16 @@ from sklearn.model_selection import ShuffleSplit
 from ._data_wrapper import wrap, unwrap, DataWrapperProvider
 from ._flow import TrainDataFlow
 from ._store import NodeStore
-from ._experimenter_store import ExperimenterStore
+from ._directory_store import ExperimenterStore
 from ._describer import desc_spec
 from ._logger import resolve_logger
 from .collector import Collectors
-from ._os_log import OsLogMixin
-from ._lock import OperationLock, OperationMixin, operation
-from ._common import (note_unused_gpu, resolve_common_status, require_built_pipeline,
-                      require_published_pipeline)
-from ._pipeline import (Pipeline, data_edges_stale, pipeline_edges_stale,
-                        split_inputs_changed)
+from ._lock import operation
+from ._common import (as_names, check_name, note_unused_gpu, resolve_common_status,
+                      require_built_pipeline, require_published_pipeline)
+from ._pipeline import Pipeline, data_edges_stale, pipeline_edges_stale
 from ._records import ExperimenterQueries
+from ._runner import Runner
 
 
 def _map_splits(fn, raw_splits):
@@ -36,8 +35,6 @@ def _same_splits(a, b):
     return len(a) == len(b) and all(np.array_equal(x, y) for x, y in zip(a, b))
 
 
-
-
 class OuterFold:
     """One outer fold: test indices and per-inner-fold TrainDataFlows.
 
@@ -49,9 +46,7 @@ class OuterFold:
     """
 
     def __init__(self, outer_idx, store, data, test_idx, train_idx_list, cache=None):
-        self.outer_idx = outer_idx
         self.test_idx = test_idx
-        self.data = data
         self.train_data_flows = [
             TrainDataFlow(
                 store=store,
@@ -64,15 +59,8 @@ class OuterFold:
             for j, (train_idx, valid_idx) in enumerate(train_idx_list)
         ]
 
-    def get_data(self, data, edges, inner_idx=0):
-        return self.train_data_flows[inner_idx].get_data(data, edges)
 
-    def get_test_data(self, edges, inner_idx=0):
-        return self.train_data_flows[inner_idx].get_test(edges)
-
-
-
-class Experimenter(ExperimenterQueries, OperationMixin, OsLogMixin):
+class Experimenter(ExperimenterQueries, Runner):
     """Executes and manages a Pipeline experiment on a single dataset.
 
     Splits data using *sp* (outer) and optionally *sp_v* (inner), then runs
@@ -130,12 +118,14 @@ class Experimenter(ExperimenterQueries, OperationMixin, OsLogMixin):
         pipeline (Pipeline): The adopted Pipeline, kept as this Experimenter's own
             ``pipeline.pkl``. ``pipeline_version`` is recorded too, but only
             as provenance — it names the published version this copy was
-            taken from, and is ``None`` for an unpublished draft.
+            taken from, and is ``None`` until one is adopted.
 
     Note:
         ``build``, ``exp`` and other node-graph-aware methods use
         ``self.pipeline`` — call :meth:`set_pipeline` first.
     """
+
+    STORE = ExperimenterStore
 
     def __init__(
             self, path, name, datastore, data, data_version=None,
@@ -143,10 +133,11 @@ class Experimenter(ExperimenterQueries, OperationMixin, OsLogMixin):
             splitter_params=None, title=None,
             cache=None, trial_store=None, code=None
         ):
+        check_name(name, 'Experimenter')
         self._set_up(path, name, datastore, data, data_version, sp, sp_v,
                      splitter_params, title, cache, trial_store, code)
-        raw_splits = self._compute_splits()
-        if not _same_splits(raw_splits, self._compute_splits()):
+        raw_splits = self._compute_splits(self.data)
+        if not _same_splits(raw_splits, self._compute_splits(self.data)):
             warnings.warn(
                 f"Experimenter {name!r}: the splitter gives different folds each time it "
                 f"runs. This Experimenter keeps the folds it was created with, but creating "
@@ -160,23 +151,11 @@ class Experimenter(ExperimenterQueries, OperationMixin, OsLogMixin):
 
     def _set_up(self, path, name, datastore, data, data_version, sp, sp_v,
                 splitter_params, title, cache, trial_store, code):
-        self.name = name
-        self.code = code
+        self._bind(path, name, datastore, data, data_version, splitter_params, cache, code)
         self.trial_store = trial_store
-        self.datastore = datastore
-        self.data_name = data
-        self.data_version = datastore.resolve_version(data, data_version)
-        self.data = wrap(datastore.get(data, self.data_version))
-        self.path = Path(path)
-        self.path.mkdir(parents=True, exist_ok=True)
-        self._store = ExperimenterStore(self.path)
-        self._lock = OperationLock(self.path)
         self.title = title
         self.sp = sp
         self.sp_v = sp_v
-        self.splitter_params = splitter_params if splitter_params is not None else {}
-
-        self.cache = cache
         self.node_store = NodeStore(self.path / '__folds')
         self.collectors = Collectors(self.path / 'collectors', datastore=datastore,
                                      operation=self._operation, code=code)
@@ -188,15 +167,15 @@ class Experimenter(ExperimenterQueries, OperationMixin, OsLogMixin):
         del fresh['_lock']
         self.__dict__.update(fresh)
 
-    def _compute_splits(self):
+    def _compute_splits(self, data):
         split_params = {}
         for k, v in self.splitter_params.items():
-            split_params[k] = unwrap(self.data.select_columns(v))
+            split_params[k] = unwrap(data.select_columns(v))
 
         raw_splits = []
-        for outer_train_idx, test_idx in self.sp.split(unwrap(self.data), **split_params):
+        for outer_train_idx, test_idx in self.sp.split(unwrap(data), **split_params):
             if self.sp_v is not None:
-                train_data = self.data.iloc(outer_train_idx)
+                train_data = data.iloc(outer_train_idx)
                 inner_split_params = {'X': unwrap(train_data)}
                 for k, v in self.splitter_params.items():
                     inner_split_params[k] = unwrap(train_data.select_columns(v))
@@ -267,11 +246,8 @@ class Experimenter(ExperimenterQueries, OperationMixin, OsLogMixin):
     @staticmethod
     def _open(path, datastore, cache, trial_store, code):
         path = Path(path)
-        store = ExperimenterStore(path) if ExperimenterStore.stored_at(path) else None
-        meta = store.fetch() if store is not None else None
-        splitters = store.load_splitters() if store is not None else None
-        if meta is None or splitters is None:
-            raise KeyError(f"No experimenter saved at {path}")
+        store, meta = ExperimenterStore.open(path)
+        splitters = store.load_splits()
         split_indices = splitters.pop('split_indices', None)
 
         exp = object.__new__(Experimenter)
@@ -280,7 +256,7 @@ class Experimenter(ExperimenterQueries, OperationMixin, OsLogMixin):
                     title=meta['title'], cache=cache, trial_store=trial_store, code=code,
                     **splitters)
         exp.outer_folds = exp._make_outer_folds(
-            exp._compute_splits() if split_indices is None
+            exp._compute_splits(exp.data) if split_indices is None
             else _map_splits(lambda idx: idx.astype(np.intp), split_indices))
         exp.pipeline = store.load_pipeline() or Pipeline.empty()
         return exp
@@ -305,10 +281,8 @@ class Experimenter(ExperimenterQueries, OperationMixin, OsLogMixin):
         anyway: an unchanged definition builds to the number it already has.
 
         The Pipeline is written to this Experimenter's own ``pipeline.pkl``,
-        which is what the constructor reads back — reopening needs only this
-        directory, never a Project. Persisting requires an
-        ``experimenter_store``; without one this Experimenter keeps the
-        Pipeline in memory only, the same way it skips saving its meta.
+        which is what :meth:`load_experimenter` reads back — reopening needs
+        only this directory, never a Project.
 
         Moving between versions diffs the two Pipelines (:meth:`Pipeline.diff_from`)
         and drops exactly the node artifacts the change invalidates: nodes
@@ -331,11 +305,10 @@ class Experimenter(ExperimenterQueries, OperationMixin, OsLogMixin):
         require_published_pipeline(pipeline)
         stale = self.stale_nodes(pipeline)
         self._mark_trials(self.stale_trials(pipeline))
-        if stale:
-            self.reset_nodes(stale)
+        self._reset(stale)
         self.pipeline = pipeline
         self._store.save_pipeline(pipeline)
-        self._store.set(self.name, 'pipeline_version', self.pipeline_version)
+        self._store.set('pipeline_version', self.pipeline_version)
         return pipeline
 
     def stale_trials(self, pipeline):
@@ -394,18 +367,11 @@ class Experimenter(ExperimenterQueries, OperationMixin, OsLogMixin):
         version = self.datastore.resolve_version(self.data_name, version)
         if version == self.data_version:
             return {'splits': False, 'nodes': [], 'trials': []}
-        old = self.datastore.since(self.data_name, self.data_version)
-        new = self.datastore.since(self.data_name, version)
-        splits = split_inputs_changed(self.splitter_params, old, new)
-        if splits:
-            nodes = set(self.pipeline.topo_order())
-        else:
-            nodes = self.pipeline.data_stale_nodes(old[1], new[1])
-
+        splits, nodes, old, new = self._data_change(version)
         trials = self._trials_where(lambda edges: (
             splits
             or pipeline_edges_stale(edges, nodes, self.pipeline, self.pipeline)
-            or data_edges_stale(edges, nodes, old[1], new[1])))
+            or data_edges_stale(edges, nodes, old, new)))
         return {'splits': splits, 'nodes': sorted(nodes), 'trials': trials}
 
     @operation
@@ -416,17 +382,16 @@ class Experimenter(ExperimenterQueries, OperationMixin, OsLogMixin):
         data = wrap(self.datastore.get(self.data_name, version))
         self.pipeline.check_data_compatibility(data)
 
-        self._mark_trials(plan['trials'])
-        self.reset_nodes(plan['nodes'])
+        raw_splits = self._compute_splits(data) if plan['splits'] else self._current_splits()
 
-        raw_splits = None if plan['splits'] else self._current_splits()
+        self._mark_trials(plan['trials'])
+        self._reset(plan['nodes'])
         self.data_version = version
         self.data = data
-        self.outer_folds = self._make_outer_folds(
-            self._compute_splits() if raw_splits is None else raw_splits)
+        self.outer_folds = self._make_outer_folds(raw_splits)
         for collector in self.collectors:
             collector._experimenter = None
-        self._store.save_splitters(self.name, self._splitters(), data_version=version)
+        self._save()
         return plan
 
     def get_n_splits(self):
@@ -435,13 +400,13 @@ class Experimenter(ExperimenterQueries, OperationMixin, OsLogMixin):
     def get_n_splits_inner(self):
         return len(self.outer_folds[0].train_data_flows)
 
-    def _all_stores(self):
-        """Flatten every fold's flow into one list."""
-        return [
-            store
-            for outer_fold in self.outer_folds
-            for store in outer_fold.train_data_flows
-        ]
+    @property
+    def _flows(self):
+        return [flow for fold in self.outer_folds for flow in fold.train_data_flows]
+
+    @property
+    def _worker_log_dir(self):
+        return super()._worker_log_dir if self._os_log_state is not None else None
 
     def get_status(self, node_name):
         """Return the disk status of a Pipeline node across all folds.
@@ -456,13 +421,10 @@ class Experimenter(ExperimenterQueries, OperationMixin, OsLogMixin):
         ``TrialStore.get_status(trial_name, experimenter)``.
 
         Returns:
-            ``'built'``, ``'error'``, ``None`` (init), or ``'inconsistent'``.
+            ``'built'``, ``None`` (not built, or failed — :meth:`error_nodes`
+            tells which), or ``'inconsistent'``.
         """
-        return resolve_common_status(
-            status
-            for store in self._all_stores()
-            if (status := store.status(node_name)) is not None
-        )
+        return resolve_common_status(flow.status(node_name) for flow in self._flows)
 
     @operation
     def reset_nodes(self, nodes):
@@ -479,25 +441,32 @@ class Experimenter(ExperimenterQueries, OperationMixin, OsLogMixin):
         none to remove; :meth:`remove_trial_result` is its counterpart.
 
         Args:
-            nodes (list[str]): Node names to reset.
+            nodes (str | list[str]): Node names to reset.
 
         Returns:
-            list[str]: Every node reset, in topological order where the
-            adopted Pipeline knows it.
+            list[str]: Every node reset, in topological order.
+
+        Raises:
+            KeyError: If the adopted Pipeline has no node of that name.
         """
-        affected = set(nodes)
-        for name in nodes:
+        affected = set(as_names(nodes))
+        order = self.pipeline.topo_order()
+        unknown = sorted(affected - set(order))
+        if unknown:
+            raise KeyError(f"No nodes named {unknown} in the adopted Pipeline")
+        for name in list(affected):
             affected |= self.pipeline.descendants(name)
-        order = [n for n in self.pipeline.topo_order() if n in affected]
-        reset = order + sorted(affected - set(order))
-
-        for name in reset:
-            for store in self._all_stores():
-                store.reset_node(name)
-
-        if self.cache is not None:
-            self.cache.clear_nodes(reset)
+        reset = [n for n in order if n in affected]
+        self._reset(reset)
         return reset
+
+    def _reset(self, nodes):
+        for name in nodes:
+            for flow in self._flows:
+                flow.reset_node(name)
+            self.node_store.remove_hist(node_name=name, status='error')
+        if self.cache is not None:
+            self.cache.clear_nodes(nodes)
 
     @operation
     def remove_trial_result(self, name):
@@ -520,7 +489,23 @@ class Experimenter(ExperimenterQueries, OperationMixin, OsLogMixin):
 
         Args:
             name (str): Trial name.
+
+        Raises:
+            KeyError: If no such Trial is defined and nothing of it is here.
         """
+        if not self._knows_trial(name):
+            raise KeyError(f"No Trial named '{name}', and no results of one on "
+                           f"Experimenter '{self.name}'")
+        self._remove_trial_result(name)
+
+    def _knows_trial(self, name):
+        if self.collectors.hist.get_hist(node_name=name):
+            return True
+        store = self.trial_store
+        return store is None or store.get_by_name(name) is not None or bool(
+            store.get_hist(trial_name=name, experimenter=self.name))
+
+    def _remove_trial_result(self, name):
         self.collectors.remove_results(name)
         if self.trial_store is not None:
             self.trial_store.remove_hist(trial_name=name, experimenter=self.name)
@@ -541,18 +526,21 @@ class Experimenter(ExperimenterQueries, OperationMixin, OsLogMixin):
             gpu_id_list (list, optional): GPU IDs to use for GPU-enabled nodes.
             logger: Logger instance. Default: shared ``DefaultLogger.get_instance()``.
         """
-        from ._executor import _execute_single, _execute_multi
         from ._tracker import LoggerExecuteTracker, NodeInfoTracker
         logger = resolve_logger(logger)
         pipeline = self.pipeline
         pipeline.check_data_compatibility(self.data)
         node_names = set(pipeline.get_node_names(nodes))
+        if isinstance(nodes, list):
+            unknown = sorted(set(nodes) - node_names)
+            if unknown:
+                raise KeyError(f"No nodes named {unknown} in the adopted Pipeline")
         target_nodes = [i for i in pipeline.topo_order() if i in node_names]
         if rebuild:
             node_names |= set(self.reset_nodes(target_nodes))
             target_nodes = [i for i in pipeline.topo_order() if i in node_names]
 
-        jobs = self._make_node_jobs(pipeline, target_nodes, gpu_id_list)
+        jobs = self._make_node_jobs(target_nodes, gpu_id_list)
         if not jobs:
             logger.info("No nodes to build")
             return
@@ -566,51 +554,19 @@ class Experimenter(ExperimenterQueries, OperationMixin, OsLogMixin):
         )
 
         try:
-            if n_jobs > 1:
-                log_dir = self.path / '__worker_logs' if self._os_log_state is not None else None
-                errors = _execute_multi(jobs, n_jobs, self.node_store, gpu_id_list=gpu_id_list,
-                                        tracker=tracker, log_dir=log_dir, chained=True)
-            else:
-                errors = _execute_single(jobs, self.node_store, gpu_id_list=gpu_id_list,
-                                         tracker=tracker, chained=True)
+            errors = self._run_jobs(jobs, self.node_store, tracker, n_jobs,
+                                    gpu_id_list=gpu_id_list, chained=True)
         finally:
             tracker.close()
+        self._log_complete('Build', len(jobs), errors, logger)
 
-        error_names = sorted({n for _, _, n in errors})
-        n_ok = len(jobs) - len(errors)
+    @staticmethod
+    def _log_complete(what, n_jobs, errors, logger):
         if errors:
-            logger.info(f"Build complete: {n_ok}/{len(jobs)} job(s), {len(errors)} error(s): {error_names}")
+            logger.info(f"{what} complete: {n_jobs - len(errors)}/{n_jobs} job(s), "
+                        f"{len(errors)} error(s): {sorted({n for _, _, n in errors})}")
         else:
-            logger.info(f"Build complete: {len(jobs)} job(s)")
-
-    def _make_node_jobs(self, pipeline, node_names, gpu_id_list):
-        """Expand Pipeline node names into per-fold Jobs.
-
-        Skip decisions live here, not in the executor (mirrors ``_make_jobs``
-        for Trials) — a fold already built for a given node is left out; the
-        executor only orders dispatch among what's left, and records what it
-        couldn't reach as blocked.
-        """
-        from ._executor import Job
-        from .adapter import resolve_node_adapter
-        from .adapter._base import GPU_NO
-
-        gpu_cache = {}
-        jobs = []
-        for name in node_names:
-            node = pipeline.get_node(name)
-            spec = node.get_spec()
-            if gpu_id_list and name not in gpu_cache:
-                adapter = resolve_node_adapter(node.processor, node.adapter)
-                gpu_cache[name] = adapter.get_gpu_usage(node.params) != GPU_NO
-            need_gpu = gpu_cache.get(name, False)
-
-            for outer_idx, outer_fold in enumerate(self.outer_folds):
-                for inner_idx, flow in enumerate(outer_fold.train_data_flows):
-                    if flow.status(name) == 'built':
-                        continue
-                    jobs.append(Job(name, spec, outer_idx, inner_idx, flow, need_gpu=need_gpu))
-        return jobs
+            logger.info(f"{what} complete: {n_jobs} job(s)")
 
     @operation
     def exp(self, trials, collectors=None, n_jobs=1, gpu_id_list=None, logger=None):
@@ -668,13 +624,7 @@ class Experimenter(ExperimenterQueries, OperationMixin, OsLogMixin):
                 collect_hist=self.collectors.hist, data_version=self.data_version),
             n_jobs, gpu_id_list, logger)
 
-        error_names = sorted({n for _, _, n in errors})
-        n_ok = len(jobs) - len(errors)
-        if errors:
-            logger.info(f"Exp complete: {n_ok}/{len(jobs)} job(s), "
-                        f"{len(errors)} error(s): {error_names}")
-        else:
-            logger.info(f"Exp complete: {len(jobs)} job(s)")
+        self._log_complete('Exp', len(jobs), errors, logger)
         self._warn_uncollected(uncollected, logger)
 
     @staticmethod
@@ -707,7 +657,7 @@ class Experimenter(ExperimenterQueries, OperationMixin, OsLogMixin):
         logger = resolve_logger(logger)
         self.pipeline.check_data_compatibility(self.data)
         trial_store = self._require_trial_store()
-        targets = {c.name: c for c in self._collectors_named(collectors)}
+        targets = {c.name: c for c in self.collectors.resolve(collectors)}
 
         explicit = trials is not None
         if isinstance(trials, str):
@@ -778,34 +728,22 @@ class Experimenter(ExperimenterQueries, OperationMixin, OsLogMixin):
             errors.update(group_errors)
             uncollected.extend(group_uncollected)
 
-        if errors:
-            logger.info(f"Recollect complete: {n_total - len(errors)}/{n_total} job(s), "
-                        f"{len(errors)} error(s): {sorted({n for _, _, n in errors})}")
-        else:
-            logger.info(f"Recollect complete: {n_total} job(s)")
+        self._log_complete('Recollect', n_total, errors, logger)
         self._warn_uncollected(uncollected, logger)
 
     def _run_trial_jobs(self, jobs, collectors, make_tracker, n_jobs, gpu_id_list, logger):
-        from ._executor import _execute_single, _execute_multi
         from ._tracker import LoggerExecuteTracker
 
-        trial_store = self._require_trial_store()
         note_unused_gpu(jobs, gpu_id_list, logger)
         for c in collectors:
             c.on_attach(self)
-            c._setup(len(self.outer_folds), len(self.outer_folds[0].train_data_flows))
+            c._setup(self._fold_counts)
         n_jobs = min(n_jobs, len(jobs))
         tracker = make_tracker(LoggerExecuteTracker(len(jobs), n_jobs, logger))
 
         try:
-            if n_jobs > 1:
-                log_dir = self.path / '__worker_logs' if self._os_log_state is not None else None
-                errors = _execute_multi(jobs, n_jobs, trial_store, gpu_id_list=gpu_id_list,
-                                        collectors=collectors, tracker=tracker,
-                                        log_dir=log_dir)
-            else:
-                errors = _execute_single(jobs, trial_store, gpu_id_list=gpu_id_list,
-                                         collectors=collectors, tracker=tracker)
+            errors = self._run_jobs(jobs, self.trial_store, tracker, n_jobs,
+                                    gpu_id_list=gpu_id_list, collectors=collectors)
         finally:
             tracker.close()
         return errors, tracker.uncollected
@@ -821,6 +759,7 @@ class Experimenter(ExperimenterQueries, OperationMixin, OsLogMixin):
         so a typo is not a silent "collected nothing" either.
         """
         if names is not None:
+            names = as_names(names)
             bad = [n for n in names if not isinstance(n, str)]
             if bad:
                 raise TypeError(
@@ -887,7 +826,7 @@ class Experimenter(ExperimenterQueries, OperationMixin, OsLogMixin):
             if name in seen:
                 continue
             seen.add(name)
-            trial =trial_store.get_by_name(name)
+            trial = trial_store.get_by_name(name)
             if trial is None:
                 raise KeyError(
                     f"Trial '{name}' is not registered. Add it with "
@@ -904,12 +843,10 @@ class Experimenter(ExperimenterQueries, OperationMixin, OsLogMixin):
 
     def _trial_jobs(self, trial, folds):
         from ._executor import Job
-        from .adapter import resolve_node_adapter
-        from .adapter._base import GPU_NO
+        from .adapter import needs_gpu
 
         spec = trial.get_spec()
-        adapter = resolve_node_adapter(spec.processor, spec.adapter)
-        need_gpu = adapter.get_gpu_usage(spec.params) != GPU_NO
+        need_gpu = needs_gpu(spec)
         return [Job(trial.name, spec, o, i, self.outer_folds[o].train_data_flows[i],
                     need_gpu=need_gpu)
                 for o, i in folds]
@@ -929,12 +866,11 @@ class Experimenter(ExperimenterQueries, OperationMixin, OsLogMixin):
         return self.outer_folds[o_idx].train_data_flows[i_idx].get_valid(edges)
 
     def get_test_data(self, edges, o_idx=0, i_idx=0):
-        return self.outer_folds[o_idx].get_test_data(edges, i_idx)
+        return self.outer_folds[o_idx].train_data_flows[i_idx].get_test(edges)
 
     def get_node_info(self):
         pipeline = self.pipeline
-        lines = [f"# Experiment Pipeline Summary\n"]
-        lines.append(f"- **DataSource**\n")
+        lines = ["# Experiment Pipeline Summary\n", "- **DataSource**\n"]
 
         for name in pipeline.nodes.keys():
             if name is None:
@@ -973,8 +909,7 @@ class Experimenter(ExperimenterQueries, OperationMixin, OsLogMixin):
             'data_version': self.data_version,
             'title': self.title,
             'pipeline_version': self.pipeline_version,
-        })
-        self._store.save_splitters(self.name, self._splitters())
+        }, self._splitters())
 
     def _splitters(self):
         dtype = np.int32 if self.data.get_shape()[0] <= np.iinfo(np.int32).max else np.int64

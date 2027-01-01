@@ -1,8 +1,10 @@
+import json
 import mimetypes
 import secrets
 import sqlite3
 import tempfile
 from pathlib import Path
+from typing import Annotated
 from urllib.parse import quote, urlsplit
 
 from fastapi import Body, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
@@ -14,7 +16,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from mllabs import Project
 from mllabs._refs import ProjectRefs, find_refs, format_ref, parse_ref, replace_links, split_version
-from mllabs._view import table_data
+from mllabs._view import _to_pandas, table_data
 
 from . import records
 from .environment import environment
@@ -25,6 +27,10 @@ from .viewer import SHOWN_IMAGES, TABLE_COLUMNS, TABLE_ROWS, view_file
 STATIC = Path(__file__).parent / 'static'
 HOSTS = ['127.0.0.1', 'localhost']
 TEXT_BYTES = 100_000
+TEXT_ROWS = 100
+CHUNK = 1024 ** 2
+Rows = Annotated[int, Query(ge=1, le=1000)]
+Columns = Annotated[int, Query(ge=1, le=300)]
 DRAWN = ('DataFrame', 'Series', 'ndarray')
 CONTENT_WRITES = {
     'add': (('title', 'summary', 'text', 'under', 'after', 'before'), ('title', 'summary')),
@@ -49,10 +55,16 @@ def open_project(path, create=False):
 
 
 def _send(path):
+    if not path.is_file():
+        raise _gone(path)
     media = mimetypes.guess_type(path.name)[0]
     if media in SHOWN_IMAGES:
         return FileResponse(path, media_type=media)
     return FileResponse(path, filename=path.name, media_type='application/octet-stream')
+
+
+def _gone(path):
+    return KeyError(f'The file {Path(path).name} is gone')
 
 
 def _issue(issue):
@@ -89,7 +101,7 @@ def _probe_path(project, name, number, file):
     return p.path / 'files' / file
 
 
-def _probe_value(probe, key, stored):
+def _probe_value(probe, key, stored, rows=TABLE_ROWS, columns=TABLE_COLUMNS, text=False):
     shown = {'key': key, 'kind': stored['kind']}
     if stored['kind'] == 'plain':
         return {**shown, 'text': as_text(stored['value'])}
@@ -105,24 +117,25 @@ def _probe_value(probe, key, stored):
                 if value.ndim not in (1, 2):
                     return {**shown, 'text': f"array of shape {value.shape}"}
                 value = DataFrame(value)
-                shown['columns'] = value.shape[1]
             table = value.to_frame() if stored['kind'] == 'Series' else value
-            head = table.head(TABLE_ROWS)
-            if stored['kind'] == 'ndarray':
-                head = head.iloc[:, :TABLE_COLUMNS]
-            shown['rows'] = len(table)
-            pandas = hasattr(head, 'to_html')
-            shown['html'] = head.to_html(border=0) if pandas else head._repr_html_()
-            shown['table'] = head.to_string() if pandas else str(head)
+            head = _to_pandas(table.head(rows)).iloc[:, :columns]
+            shown['rows'], shown['columns'] = table.shape
+            shown['shown_rows'], shown['shown_columns'] = head.shape
+            if text:
+                shown['table'] = head.to_string()
+            else:
+                shown['html'] = head.to_html(border=0)
+        except FileNotFoundError as e:
+            shown['error'] = _gone(e.filename).args[0]
         except Exception as e:
             shown['error'] = f'{type(e).__name__}: {e}'
     return shown
 
 
-def _probe(project, name, number=None):
+def _probe(project, name, number=None, **options):
     p = project.probes.get(name, number)
     return {**_probe_summary(p._summary()), 'code': p.code, 'error': p.error,
-            'values': [_probe_value(p, k, v) for k, v in p._meta['values'].items()],
+            'values': [_probe_value(p, k, v, **options) for k, v in p._meta['values'].items()],
             **_mentions(project, 'probe', f'{name}/{p.number}')}
 
 
@@ -141,15 +154,15 @@ def _finding(project, id):
             **_mentions(project, 'finding', str(id))}
 
 
-def _table_head(path):
+def _table_head(path, rows=TABLE_ROWS, columns=TABLE_COLUMNS):
     from pandas import RangeIndex
     from pyarrow import Table
     from pyarrow.parquet import ParquetFile
     with ParquetFile(path) as stored:
         schema = stored.schema_arrow
         index = (schema.pandas_metadata or {}).get('index_columns', [])
-        columns = [c for c in schema.names if c not in index][:TABLE_COLUMNS]
-        batch = next(stored.iter_batches(TABLE_ROWS, columns=columns + [i for i in index if isinstance(i, str)]), None)
+        names = [c for c in schema.names if c not in index][:columns]
+        batch = next(stored.iter_batches(rows, columns=names + [i for i in index if isinstance(i, str)]), None)
     if batch is None:
         return Table.from_batches([], schema).to_pandas()[:0]
     head = batch.to_pandas()
@@ -161,6 +174,8 @@ def _table_head(path):
 
 def _artifact_item(artifact, item):
     path = artifact.file(item['name'])
+    if not path.is_file():
+        return {**item, 'error': _gone(path).args[0]}
     shown = {**item, 'path': str(path.resolve())}
     if item['kind'] == 'data' and item['size'] <= TEXT_BYTES:
         shown['text'] = path.read_text(encoding='utf-8')
@@ -180,36 +195,66 @@ def _artifact(project, id, version=None):
             **_mentions(project, 'artifact', f'{id}/v{artifact.version}')}
 
 
+def _show_issue(project, target):
+    if not target.isdigit():
+        return None
+    issue = project.issues.get(int(target))
+    return {**_issue(issue), 'folder': str((issue.path / 'files').resolve()) if issue.files else None}
+
+
+def _show_probe(project, target):
+    name, _, number = target.partition('/')
+    if number and not number.isdigit():
+        raise KeyError(f"No probe record {target!r}, expected 'name/number'")
+    return _probe(project, name, int(number) if number else None, rows=TEXT_ROWS, text=True)
+
+
+def _show_artifact(project, target):
+    id, version = split_version(target)
+    return _artifact(project, int(id), version)
+
+
+def _show_section(project, target):
+    section = project.content.read(target)
+    return {'number': section.number, 'title': section.title, 'summary': section.summary,
+            'text': section.source}
+
+
+SHOWN = {
+    'trial': records.trial,
+    'exp': records.experimenter,
+    'trainer': records.trainer,
+    'data': lambda project, target: records.dataset(project, *split_version(target)),
+    'code': lambda project, target: records.code(project, *split_version(target)),
+    'node': lambda project, target: records.node(project, *split_version(target)),
+    'pipeline': lambda project, target: (
+        records.pipeline(project, int(target[1:])) if target[:1] == 'v' and target[1:].isdigit() else None),
+    'collector': lambda project, target: records.collector(project, *_owned(target)),
+    'predictor': lambda project, target: records.predictor(project, *_owned(target)),
+    'issue': _show_issue,
+    'finding': lambda project, target: _finding(project, int(target)) if target.isdigit() else None,
+    'probe': _show_probe,
+    'artifact': _show_artifact,
+    'section': _show_section,
+    'file': lambda project, target: None,
+}
+
+
+def _owned(target):
+    owner, _, name = target.partition('/')
+    return owner, name
+
+
 def _show(project, ref):
     kind, target = parse_ref(ref if ref.startswith('@') else '@' + ref)
-    if kind == 'issue' and target.isdigit():
-        issue = project.issues.get(int(target))
-        found = {**_issue(issue), 'folder': str((issue.path / 'files').resolve()) if issue.files else None}
-        found.pop('html')
-    elif kind == 'finding' and target.isdigit():
-        found = _finding(project, int(target))
-        found.pop('html')
-    elif kind == 'probe':
-        name, _, number = target.partition('/')
-        if number and not number.isdigit():
-            raise KeyError(f"No probe record {target!r}, expected 'name/number'")
-        found = _probe(project, name, int(number) if number else None)
-        for value in found['values']:
-            value.pop('html', None)
-    elif kind in ('artifact', 'section'):
+    if kind == 'artifact':
         kind, target = ProjectRefs(project).pin(kind, target)
-        if kind == 'section':
-            section = project.content.read(target)
-            found = {'number': section.number, 'title': section.title, 'summary': section.summary,
-                     'text': section.source}
-        else:
-            id, version = split_version(target)
-            found = _artifact(project, int(id), version)
-            found.pop('html')
-            for item in found['items']:
-                item.pop('html', None)
-    else:
-        found = records.show(project, kind, target)
+    found = SHOWN[kind](project, target)
+    if found is None:
+        raise KeyError(f"Nothing to show for {format_ref(kind, target)}")
+    found.pop('html', None)
+    for item in found.get('items', []):
+        item.pop('html', None)
     return {'ref': format_ref(kind, target), **found, **_mentions(project, kind, target)}
 
 
@@ -228,6 +273,12 @@ def _job(project, kind, body):
             raise ValueError("A probe needs a 'name', and may have 'code' and 'params'")
         if code is None and name not in project.probes:
             raise KeyError(f"No probe named {name!r}, so its code has to be given")
+        for key, value in params.items():
+            try:
+                json.dumps(value, allow_nan=False)
+            except ValueError:
+                raise ValueError(f"Argument {key!r} cannot be {as_text(value)}: "
+                                 f"NaN and infinity cannot be given to a job") from None
         shown = ', '.join(f'{k}={as_text(v)}' for k, v in params.items())
         return f'probe {name}({shown})', {'name': name, 'code': code, 'params': params}
     if kind not in ('build', 'exp'):
@@ -277,7 +328,9 @@ async def _received(files, write):
             if file.filename in paths:
                 raise ValueError(f"Two files are named {file.filename!r}")
             paths[file.filename] = Path(folder) / str(i)
-            paths[file.filename].write_bytes(await file.read())
+            with open(paths[file.filename], 'wb') as f:
+                while chunk := await file.read(CHUNK):
+                    f.write(chunk)
         return write(paths)
 
 
@@ -308,6 +361,10 @@ def create_app(project, token=None):
     @app.exception_handler(KeyError)
     async def not_found(request, e):
         return JSONResponse({'detail': str(e.args[0])}, 404)
+
+    @app.exception_handler(FileNotFoundError)
+    async def gone(request, e):
+        return JSONResponse({'detail': _gone(e.filename).args[0] if e.filename else str(e)}, 404)
 
     @app.exception_handler(ValueError)
     async def invalid(request, e):
@@ -421,8 +478,17 @@ def create_app(project, token=None):
         return _send(project.artifacts.get(id, version).file(name))
 
     @app.get('/api/artifacts/{id}/{version}/files/{name}/view')
-    async def artifact_file_view(id: int, version: int, name: str):
-        return view_file(project.artifacts.get(id, version).file(name), _markdown.render)
+    async def artifact_file_view(id: int, version: int, name: str, rows: Rows = TABLE_ROWS,
+                                 columns: Columns = TABLE_COLUMNS):
+        return view_file(project.artifacts.get(id, version).file(name), _markdown.render, rows, columns)
+
+    @app.get('/api/artifacts/{id}/{version}/table/{name}')
+    async def artifact_table(id: int, version: int, name: str, rows: Rows = TABLE_ROWS,
+                             columns: Columns = TABLE_COLUMNS):
+        artifact = project.artifacts.get(id, version)
+        if artifact._item(name)['kind'] != 'table':
+            raise KeyError(f"{name!r} of {artifact.ref} is not a table")
+        return {'html': _table_head(artifact.file(name), rows, columns).to_html(border=0)}
 
     @app.get('/api/env')
     def env():
@@ -474,8 +540,8 @@ def create_app(project, token=None):
         return _send(project.issues.file(id, name))
 
     @app.get('/api/issues/{id}/files/{name}/view')
-    async def issue_file_view(id: int, name: str):
-        return view_file(project.issues.file(id, name), _markdown.render)
+    async def issue_file_view(id: int, name: str, rows: Rows = TABLE_ROWS, columns: Columns = TABLE_COLUMNS):
+        return view_file(project.issues.file(id, name), _markdown.render, rows, columns)
 
     @app.post('/api/issues')
     async def add(title: str = Form(''), text: str = Form(''),
@@ -540,11 +606,12 @@ def create_app(project, token=None):
         return _probe(project, name, number)
 
     @app.get('/api/probes/{name}/{number}/value')
-    async def probe_value(name: str, number: int, key: str):
+    async def probe_value(name: str, number: int, key: str, rows: Rows = TABLE_ROWS,
+                          columns: Columns = TABLE_COLUMNS):
         p = project.probes.get(name, number)
         if key not in p:
             raise KeyError(f"No result {key!r} in {name}/{number}")
-        return _probe_value(p, key, p._meta['values'][key])
+        return _probe_value(p, key, p._meta['values'][key], rows, columns)
 
     @app.get('/api/probes/{name}/{number}/data')
     async def probe_data(name: str, number: int, key: str):
@@ -555,8 +622,9 @@ def create_app(project, token=None):
         return _send(_probe_path(project, name, number, file))
 
     @app.get('/api/probes/{name}/{number}/files/{file}/view')
-    async def probe_file_view(name: str, number: int, file: str):
-        return view_file(_probe_path(project, name, number, file), _markdown.render)
+    async def probe_file_view(name: str, number: int, file: str, rows: Rows = TABLE_ROWS,
+                              columns: Columns = TABLE_COLUMNS):
+        return view_file(_probe_path(project, name, number, file), _markdown.render, rows, columns)
 
     @app.get('/api/trials')
     async def trials(experimenter: str = None):

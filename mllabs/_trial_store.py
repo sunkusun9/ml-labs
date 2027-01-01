@@ -33,7 +33,7 @@ Nothing on disk can disagree with that, and rerunning a fold is
 force a rerun.
 
 ``experiment_hist`` also carries an ``info`` column — everything
-``_process()``/``_prep_error_info`` produced besides ``status``
+the run produced besides ``status``
 (``build_id``, ``definition``, ``started_at``, ``fit_time``, ``edges``,
 ``train_shape``, ``warnings``, and, on failure, ``error``), JSON-encoded, recorded by
 ``TrialHistTracker``. It is a Trial's only post-mortem, and is queryable
@@ -46,7 +46,9 @@ import re
 import sqlite3
 from pathlib import Path
 
-from ._common import open_db, utc_now
+from ._code import any_version_glob
+from ._common import delete_hist, open_db, select_hist, utc_now
+from ._serialize import deserialize_from_json, serialize_to_json
 from ._store import ArtifactStore
 from ._trial import Trial, TrialGroup
 
@@ -141,7 +143,7 @@ class TrialStore(ArtifactStore):
                 "(name, desc, processor, method, adapter, params, edges, tag, "
                 "pipeline_version, src_trial, grp) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (trial.name, trial.desc, trial.processor,
-                 trial.method, json.dumps(trial.adapter), json.dumps(trial.params),
+                 trial.method, serialize_to_json(trial.adapter), serialize_to_json(trial.params),
                  json.dumps(trial.edges), json.dumps(trial.tag),
                  trial.pipeline_version, trial.src_trial, trial.grp),
             )
@@ -209,11 +211,7 @@ class TrialStore(ArtifactStore):
         """
         stored = self.get_by_name(trial.name)
         return (stored is not None
-                and stored.processor == trial.processor
-                and stored.method == trial.method
-                and stored.adapter == trial.adapter
-                and stored.params == trial.params
-                and stored.edges == trial.edges
+                and stored.get_spec() == trial.get_spec()
                 and stored.pipeline_version == trial.pipeline_version)
 
     def get_by_name(self, name):
@@ -243,8 +241,10 @@ class TrialStore(ArtifactStore):
         substring of another (e.g. ``'b'`` inside ``'ab'``'s JSON encoding).
         """
         where, params = [], []
-        for column, value in (('name', name), ('processor', processor),
-                              ('method', method),
+        if processor is not None:
+            where.append("(processor = ? OR processor GLOB ?)")
+            params += [processor, any_version_glob(processor)]
+        for column, value in (('name', name), ('method', method),
                               ('pipeline_version', pipeline_version),
                               ('src_trial', src_trial), ('grp', grp)):
             if value is not None:
@@ -279,8 +279,8 @@ class TrialStore(ArtifactStore):
             processor=row['processor'],
             edges=json.loads(row['edges']) if row['edges'] else {},
             method=row['method'],
-            adapter=json.loads(row['adapter']) if row['adapter'] else None,
-            params=json.loads(row['params']) if row['params'] else {},
+            adapter=deserialize_from_json(row['adapter']),
+            params=deserialize_from_json(row['params']),
             desc=row['desc'],
             tag=json.loads(row['tag']) if row['tag'] else [],
             pipeline_version=row['pipeline_version'],
@@ -297,8 +297,8 @@ class TrialStore(ArtifactStore):
                 "INSERT OR REPLACE INTO trial_grps "
                 "(name, parent, processor, method, adapter, params, edges, desc) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (grp.name, grp.parent, grp.processor, grp.method, json.dumps(grp.adapter),
-                 json.dumps(grp.params), json.dumps(grp.edges), grp.desc),
+                (grp.name, grp.parent, grp.processor, grp.method, serialize_to_json(grp.adapter),
+                 serialize_to_json(grp.params), json.dumps(grp.edges), grp.desc),
             )
 
     def list_grps(self):
@@ -307,7 +307,7 @@ class TrialStore(ArtifactStore):
             rows = conn.execute("SELECT * FROM trial_grps ORDER BY rowid").fetchall()
         return [TrialGroup(
             name=r['name'], parent=r['parent'], processor=r['processor'], method=r['method'],
-            adapter=json.loads(r['adapter']), params=json.loads(r['params']),
+            adapter=deserialize_from_json(r['adapter']), params=deserialize_from_json(r['params']),
             edges=json.loads(r['edges']), desc=r['desc'],
         ) for r in rows]
 
@@ -345,7 +345,7 @@ class TrialStore(ArtifactStore):
                 Defaults to now. Distinct from ``info['started_at']`` (when
                 ``_process()`` began running): a row can be written well
                 after the run that produced it started.
-            info (dict, optional): Everything ``_process()``/``_write_prep_error``
+            info (dict, optional): Everything the run
                 produced besides ``status`` — ``build_id``,
                 ``definition``, ``started_at``, ``fit_time``, ``edges``,
                 ``train_shape``, ``warnings``, and, on failure, ``error``.
@@ -385,28 +385,10 @@ class TrialStore(ArtifactStore):
         Each row's ``info`` is decoded back into a dict (``None`` if it was
         never recorded).
         """
-        where, params = [], []
-        for column, value in (('trial_name', trial_name),
-                              ('experimenter', experimenter),
-                              ('pipeline_version', pipeline_version),
-                              ('data_version', data_version),
-                              ('status', status)):
-            if value is not None:
-                where.append(f"{column} = ?")
-                params.append(value)
-        sql = "SELECT * FROM experiment_hist"
-        if where:
-            sql += " WHERE " + " AND ".join(where)
-        sql += " ORDER BY trial_name, experimenter, outer_idx, inner_idx"
-        with open_db(self.db_path) as conn:
-            conn.row_factory = sqlite3.Row
-            rows = conn.execute(sql, params).fetchall()
-        result = []
-        for r in rows:
-            row = dict(r)
-            row['info'] = json.loads(row['info']) if row['info'] else None
-            result.append(row)
-        return result
+        return select_hist(
+            self.db_path, 'experiment_hist', ('trial_name', 'experimenter', 'outer_idx', 'inner_idx'),
+            trial_name=trial_name, experimenter=experimenter, pipeline_version=pipeline_version,
+            data_version=data_version, status=status)
 
     def get_status(self, trial_name, experimenter):
         """``{(outer_idx, inner_idx): status}`` for one trial in one experimenter."""
@@ -423,17 +405,8 @@ class TrialStore(ArtifactStore):
         }
 
     def remove_hist(self, trial_name=None, experimenter=None, outer_idx=None, status=None):
-        where, params = [], []
-        for column, value in (('trial_name', trial_name), ('experimenter', experimenter),
-                              ('outer_idx', outer_idx), ('status', status)):
-            if value is not None:
-                where.append(f"{column} = ?")
-                params.append(value)
-        sql = "DELETE FROM experiment_hist"
-        if where:
-            sql += " WHERE " + " AND ".join(where)
-        with open_db(self.db_path) as conn:
-            conn.execute(sql, params)
+        delete_hist(self.db_path, 'experiment_hist', trial_name=trial_name,
+                    experimenter=experimenter, outer_idx=outer_idx, status=status)
 
     def __repr__(self):
         return f"<TrialStore {self.db_path}>"

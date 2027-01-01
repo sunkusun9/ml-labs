@@ -1,13 +1,11 @@
 import pickle
-import re
 import sqlite3
 import weakref
 from pathlib import Path
 
-from ._common import open_db, utc_now
+from ._common import check_name, open_db, utc_now
 from ._data_wrapper import wrap
 
-_NAME_RE = re.compile(r'^[a-z][a-z0-9_]*$')
 
 _SCHEMA_SQL = """
     CREATE TABLE IF NOT EXISTS versions (
@@ -29,14 +27,6 @@ _SCHEMA_SQL = """
         PRIMARY KEY (name, version, col)
     );
 """
-
-
-def check_data_name(name):
-    if not isinstance(name, str) or not _NAME_RE.match(name):
-        raise ValueError(
-            f"Invalid dataset name {name!r}: use lowercase letters, digits and "
-            f"underscores, starting with a letter"
-        )
 
 
 class DataStore:
@@ -93,7 +83,7 @@ class DataStore:
         Raises:
             ValueError: *name* is not a valid dataset name.
         """
-        check_data_name(name)
+        check_name(name, 'dataset')
         new = wrap(data)
         latest = self.latest(name)
         if latest is None:

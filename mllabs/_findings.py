@@ -1,18 +1,18 @@
-import re
 from functools import partial
 from pathlib import Path
 
 from ._common import utc_now
-from ._issues import _format, _parse_head, broken_refs, probe_value, replace_once
-from ._lock import OperationLock
+from ._files import numbered, write_text
+from ._lock import LOCK_WAIT, OperationLock
 from ._refs import (ProjectRefs, find_refs, format_ref, parse_ref, ref_matches,
                     replace_refs, replace_values)
+from ._text_records import (closed_code, one_line, parse_head, probe_value, replace_once,
+                            text_problems, with_head)
 
 TENTATIVE = 'tentative'
 CONFIRMED = 'confirmed'
 OVERTURNED = 'overturned'
 STATUSES = (TENTATIVE, CONFIRMED, OVERTURNED)
-LOCK_WAIT = 10
 
 
 class Finding:
@@ -20,7 +20,7 @@ class Finding:
     def __init__(self, path):
         path = Path(path)
         self.id = int(path.stem)
-        self.meta, self.text = _parse_head(path.read_text(encoding='utf-8'))
+        self.meta, self.text = parse_head(path.read_text(encoding='utf-8-sig'))
 
     @property
     def conclusion(self):
@@ -32,7 +32,8 @@ class Finding:
 
     @property
     def tags(self):
-        return list(self.meta.get('tags') or [])
+        tags = self.meta.get('tags') or []
+        return [t.strip() for t in tags.split(',')] if isinstance(tags, str) else list(tags)
 
     @property
     def refs(self):
@@ -54,9 +55,9 @@ class Finding:
 
 
 def _tags(tags):
-    if isinstance(tags, str) or not all(isinstance(t, str) and t.strip() and '\n' not in t for t in tags):
+    if isinstance(tags, str):
         raise ValueError("The tags of a finding are a list of words")
-    return list(dict.fromkeys(t.strip() for t in tags))
+    return list(dict.fromkeys(one_line(t, "A tag in the list of words") for t in tags))
 
 
 class Findings:
@@ -86,16 +87,16 @@ class Findings:
             raise ValueError("Nothing to update: give a conclusion, text, tags or status")
         with self._writing(id):
             finding = self.get(id)
-            meta, written = dict(finding.meta), finding._refs()
+            meta = dict(finding.meta)
             if conclusion is not None:
-                meta['conclusion'] = self._conclusion(conclusion, written)
+                meta['conclusion'] = self._conclusion(conclusion, finding)
             if tags is not None:
                 meta['tags'] = _tags(tags)
             if status is not None:
                 if status == OVERTURNED != finding.status and text is None:
                     raise ValueError("Overturning a finding needs a text that says what showed it wrong")
                 meta['status'] = status
-            text = finding.text if text is None else self._text(text, written)
+            text = finding.text if text is None else self._text(text, finding)
             self._check(meta, text)
             self._save(id, meta, text)
 
@@ -103,7 +104,7 @@ class Findings:
         with self._writing(id):
             finding = self.get(id)
             text = replace_once(finding.text, old, new, f'finding {id}')
-            text = self._text(text, finding._refs())
+            text = self._text(text, finding)
             self._check(finding.meta, text)
             self._save(id, finding.meta, text)
 
@@ -142,22 +143,20 @@ class Findings:
             if finding.status not in STATUSES:
                 problems.append({'id': finding.id, 'target': 'status',
                                  'problem': f'unknown status {finding.status!r}'})
-            problems += [{'id': finding.id, **p} for p in broken_refs(self._refs, finding._refs())]
+            problems += [{'id': finding.id, **p} for p in text_problems(self._refs, finding)]
         return problems
 
-    def _pin(self, text, written):
-        return replace_refs(text.strip(), lambda kind, target: (
-            (kind, target) if (kind, target) in written else self._refs.pin(kind, target)))
+    def _pin(self, text, before):
+        return replace_refs(text, self._refs.pin, known=before._refs() if before else ())
 
-    def _conclusion(self, conclusion, written=()):
-        if not isinstance(conclusion, str) or not conclusion.strip() or '\n' in conclusion.strip():
-            raise ValueError("A finding needs a conclusion in one line")
-        return self._pin(conclusion, written)
+    def _conclusion(self, conclusion, before=None):
+        return self._pin(one_line(conclusion, "The conclusion of a finding"), before)
 
-    def _text(self, text, written=()):
+    def _text(self, text, before=None):
         if not isinstance(text, str):
             raise ValueError("The text of a finding has to be a string")
-        return replace_values(self._pin(text, written), partial(probe_value, self._refs)).strip()
+        closed_code(text, before.text if before else '')
+        return replace_values(self._pin(text.strip(), before), partial(probe_value, self._refs)).strip()
 
     @staticmethod
     def _check(meta, text):
@@ -169,15 +168,10 @@ class Findings:
                              f"@trial:name. Without any it is {TENTATIVE!r}.")
 
     def _save(self, id, meta, text):
-        tmp = self.path / f'{id}.md.tmp'
-        tmp.write_text(_format({**meta, 'updated': utc_now()}, text), encoding='utf-8')
-        tmp.replace(self.path / f'{id}.md')
+        write_text(self.path / f'{id}.md', with_head({**meta, 'updated': utc_now()}, text))
 
     def _ids(self):
-        if not self.path.is_dir():
-            return []
-        return sorted(int(p.stem) for p in self.path.iterdir()
-                      if re.fullmatch(r'[1-9][0-9]*\.md', p.name) and p.is_file())
+        return numbered(self.path, suffix='.md')
 
     def __contains__(self, id):
         return id in self._ids()
