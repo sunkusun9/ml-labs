@@ -346,6 +346,8 @@ Trial이 아닌 빠른 실험의 코드·인자·결과를 프로젝트에 남�
 - **저장한 코드가 곧 실행한 코드다** — 넘겨받은 함수가 아니라 소스를 빈 네임스페이스에서 `exec`한 것을 부른다. 그래서 바깥 이름은 안 보이고, 돌리기 전에 `symtable`로 찾아 한 번에 거부한다. 직접 만든 `.py`의 import도 거부(코드가 안 남으므로) — 설치 위치(site-packages, editable 설치의 소스 폴더)로 구분
 - 같은 프로세스에서 돌므로 이미 import된 모듈은 다시 로딩되지 않고, 그 모듈의 전역 설정도 공유된다
 - 저장할 수 없는 값 하나 때문에 나머지를 잃지 않는다 — 경고하고 그 값만 `not stored`
+- **`view(값, 'line', x=, y=, hue=)`**(`_view.py`): 결과를 어떤 차트로 볼지 달아 둔다(선택). `record.json`의 그 값 옆에 `view`로 남고 `probe.views`로 읽는다 — `probe[key]`는 그대로 원래 값이다. 없는 열이면 경고하고 view만 뺀다
+  - 그리는 코드는 여기 없다 — 차트 이름은 mllabd 화면의 것이라 이름이 맞는지는 검사하지 않는다. 열 이름은 `as_table`이 정한다(인덱스는 `index`, 전부 문자열, MultiIndex는 ` / `로 이음) — 검사와 화면에 보내는 데이터(`table_data`, 5,000행까지 샘플)가 같이 쓴다
 - 참조는 `@probe:name` → `@probe:name/3`(쓸 때의 최신 번호)
 
 ### 기록 조회 (`_records.py`)
@@ -1178,6 +1180,7 @@ Trial은 기록이다 — 버전이 바뀌어도 지우거나 다시 돌리지 �
 - **`mllabs_client.py`**(명령 `mllabs`): 서버에 묻고, 이슈를 쓰고, 작업을 맡기는 터미널 명령. 조회는 모든 종류가 `ls`/`show`를 쓰고, `issue`/`finding` 아래에는 거기에만 있는 동작만 둔다. 표준 라이브러리만 쓰고 `mllabs`를 import하지 않으며(시작이 느려지므로 패키지 밖의 모듈), 프로젝트를 직접 열지 않는다. `--json`은 서버의 답 그대로, 실패는 stderr와 종료 코드 1
 - **`agent/`**: ML Agent의 프롬프트(`agents/ml-agent.md`)와 스킬(`skills/`). `mllabs agent install`이 작업 폴더의 `.claude/`로 복사한다 — 원본은 여기고, 이 저장소의 `.claude/`에 설치된 사본은 git에 없다. 설치한 내용의 해시를 `mllabs-agent.json`에 남겨서, 그 뒤에 사용자가 고친 파일은 `--force` 없이는 덮어쓰지 않는다. 명령을 바꾸면 여기 적힌 명령도 고친다(`tests/test_agent_files.py`가 이름만 확인한다)
 - `frontend/`: React + Vite + Mantine(JSX, 해시 라우팅), 화면 언어는 영어. `npm run build`가 `mllabd/static/`에 쓴다 — git에는 없고 패키지에는 들어가므로, 소스로 쓸 땐 한 번 빌드해야 한다
+  - 차트는 `visuals.js`의 `VISUALS`에 이름으로 등록한다 — 이름, 받는 설정, 처음 설정, ECharts option을 만드는 함수. 하나 더하면 화면의 선택 목록에도 나온다. ECharts는 `Chart.jsx`에서만 import해서 차트를 처음 열 때 불러온다
 - 테스트는 `tests/test_mllabd.py`(API와 `mllabs` 명령), `tests/test_jobs.py`(작업 프로세스). 화면은 CI에서 빌드만 확인한다
 
 ## mllabs.nn 패키지

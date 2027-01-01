@@ -52,6 +52,36 @@ Return a dict of named values. Each is stored by its type:
 
 A value that cannot be stored is skipped with a warning, and the others are kept.
 
+## How a result is shown
+
+Wrap a DataFrame, a Series or an array in `view` to say which chart it is meant for. [mllabd](mllabd.md) then opens it as that chart instead of a table:
+
+```python
+def sampling_effect(prj):
+    from mllabs import view
+    ...
+    return {
+        'curves': view(curves, 'line', x='trees', y='test', hue='model'),
+        'scores': view(scores, 'bar', x='diff', y='blend', error='diff_sd'),
+        'folds': view(folds, 'points', x=[0, 1, 2, 3, 4], y='index'),
+    }
+```
+
+| Chart | Settings | Notes |
+|---|---|---|
+| `bar` | `x`, `y`, `hue`, `error` | lies on its side when `y` has the names and `x` the numbers |
+| `line` | `x`, `y`, `hue` | `x` can be numbers or names |
+| `points` | `x`, `y`, `hue`, `error` | two columns of numbers, or names and their numbers |
+| `heatmap` | `x`, `y`, `value` | `x` is the list of columns to show and `y` the names of the rows. With `value`, `x` and `y` are one column each and `value` has the numbers |
+| `histogram` | `x`, `hue`, `bins` | several groups are drawn as the share of each |
+
+- Settings are names of columns. A list of columns, such as one for each fold or model, becomes one group for each.
+- The index is the column `index`, or its own name if it has one. For an array of one dimension the column is `value`, and for two they are numbered. Columns with several levels are joined: `('mean', 'a')` is `mean / a`.
+- `error` is a column with the size of the error, or a list of two with the lower and the upper end.
+- Bars and lines average the rows that fall on the same place, and the page says so.
+- The view is stored beside the result: `r['curves']` is still the DataFrame, and `r.views` has the settings. `mllabs show probe:sampling_effect` prints them too.
+- A view that does not fit, such as a column that is not there, is left out with a warning. The result is stored in any case.
+
 ## Reading records
 
 ```python

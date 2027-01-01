@@ -55,6 +55,16 @@ Look for earlier probes, findings and Trials before you write something again.
 
 A probe is `def name(prj, **arguments)` and returns `{key: value}`: tables, figures, numbers. It sees nothing outside itself, so import inside. Every run is recorded and stays, so make it take arguments, and try it on a small part first. Return the tables you want to talk about instead of printing them.
 
+When a table is easier to read as a chart, say which one. The person sees it in mllabd, and whoever writes a notebook later sees what was meant:
+
+```python
+from mllabs import view          # inside the function
+return {'curves': view(curves, 'line', x='trees', y='test', hue='model'),
+        'scores': view(scores, 'bar', x='diff', y='blend', error='diff_sd')}
+```
+
+The charts are `bar`, `line`, `points` (`x`, `y`, `hue`, and `error` except for lines), `heatmap` (`x` a list of columns, `y` the names) and `histogram` (`x`, `hue`, `bins`). A list of columns gives one group for each, and `index` is the index. Put columns of one scale in a chart.
+
 Definitions are made in a probe too:
 
 ```python

@@ -25,7 +25,7 @@ from mllabd.__main__ import announced, main
 from mllabd.app import create_app, open_project
 from mllabs import LockedError, Project, Trial, _issues
 from mllabs._lock import OperationLock
-from mllabs_client import LISTS as client_lists, main as client_main
+from mllabs_client import LISTS as client_lists, _print_values, main as client_main
 
 URL = 'http://127.0.0.1:8765'
 PNG = b'\x89PNG fake'
@@ -46,6 +46,14 @@ def client(project):
 def probe(prj, n=2):
     import pandas as pd
     return {'auc': 0.5, 'nan': float('nan'), 'table': pd.DataFrame({'<b>': range(n)}), 'arr': pd.array([1])}
+
+
+def drawn(prj):
+    import numpy as np
+    import pandas as pd
+    from mllabs import view
+    return {'a b': view(pd.DataFrame({'name': ['x', 'y'], 'n': [1, None]}), 'bar', x='n', y='name'),
+            'wide': np.zeros((2, 40)), 'cube': np.zeros((2, 2, 2)), 'number': 1}
 
 
 def broken(prj):
@@ -124,6 +132,27 @@ class TestProbes:
         assert client.get(f"/api/probes/p/1/files/{values['arr']['file']}").status_code == 200
         assert client.get('/api/probes/p/1/files/code.py').status_code == 404
         assert client.get('/api/probes/q/1').json()['error']['message'] == 'boom'
+
+    def test_charts(self, client, project, capsys):
+        project.probes.run('c', drawn)
+        shown = client.get('/api/show?ref=probe:c').json()['values']
+        _print_values('probe:c', shown)
+        assert '  view: bar, x=n, y=name\n' in capsys.readouterr().out
+        values = {v['key']: v for v in client.get('/api/probes/c/1').json()['values']}
+        assert values['a b']['view'] == {'kind': 'bar', 'x': 'n', 'y': 'name'}
+        assert (values['wide']['rows'], values['wide']['columns']) == (2, 40) and '<th>30</th>' not in values['wide']['html']
+        assert 'html' not in values['cube'] and '(2, 2, 2)' in values['cube']['text']
+        listed = client.get('/api/probes').json()[0]
+        assert listed['opens'] == {'a b': {'kind': 'DataFrame', 'chart': 'bar'}, 'wide': {'kind': 'ndarray', 'chart': None},
+                                   'cube': {'kind': 'ndarray', 'chart': None}}
+        assert client.get('/api/probes/c/1/value', params={'key': 'a b'}).json() == values['a b']
+        assert client.get('/api/probes/c/1/value?key=no').status_code == 404
+        data = client.get('/api/probes/c/1/data', params={'key': 'a b'}).json()
+        assert [c['name'] for c in data['columns']] == ['index', 'name', 'n']
+        assert data['columns'][2]['values'] == [1, None]
+        assert client.get('/api/probes/c/1/data?key=no').status_code == 404
+        assert client.get('/api/probes/c/1/data?key=cube').status_code == 400
+        assert client.get('/api/probes/c/1/data?key=number').status_code == 400
 
 
 TREE = 'sklearn.tree.DecisionTreeClassifier'

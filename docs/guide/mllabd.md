@@ -16,7 +16,7 @@ Then open `http://127.0.0.1:8765`. The folder defaults to `./prj`, and `--port` 
 | Content | the [content](content.md) by section, with a word search; the probes and Trials it refers to are shown in place | nothing |
 | Artifacts | the [artifacts](artifacts.md) and their versions, with tables, figures and files to download, and which of their sections changed since | nothing |
 | Jobs | what the `mllabs` command was told to run, with the progress and log of each job as it runs | nothing |
-| Probes | every record with its code, arguments, results and error | nothing |
+| Probes | every record with its code, arguments, results and error; tables and arrays as a chart too | nothing |
 | Trials | the Trials of one Experimenter with their scores and status; each Trial with its definition, folds, errors and the Trainers it was promoted to | nothing |
 | Experimenters | the splits, data and pipeline version of each, how far its nodes and Trials are, and its Collectors with what they failed to collect | nothing |
 | Pipeline | each published version as a graph, and the definition of a node | nothing |
@@ -29,6 +29,8 @@ Then open `http://127.0.0.1:8765`. The folder defaults to `./prj`, and `--port` 
 - The screens read the project's records only. No dataset or model is loaded.
 - A reference you write is checked as in `project.issues`: a name the project does not have is refused, and the text stays in the box.
 - Paste an image into the text box to attach it.
+- In the list of probes, a table, array or figure among the results opens in a window over the list.
+- A table or array of a probe has a **Table / Chart** switch. It opens as the chart that the probe [asked for](probes.md#how-a-result-is-shown), otherwise as a table. The chart and its columns can be changed on the page, which changes nothing in the record. Above 5,000 rows a chart is drawn from a random sample, and the page says so.
 - Tables show their first 100 rows. Opening a record reads its stored results with pickle, so open only projects you trust.
 
 It can run while a notebook works on the same project. Reload the page to see what changed; only the Jobs screen follows by itself. If both write issues at the same moment, one waits for the other.

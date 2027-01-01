@@ -1,6 +1,12 @@
-import { Anchor, Code, Group, Image, Paper, Stack, Table, Text, Title } from '@mantine/core'
+import { lazy, Suspense, useState } from 'react'
+import {
+  Anchor, Code, Group, Image, Loader, Modal, Paper, SegmentedControl, Stack, Table, Text, Title,
+} from '@mantine/core'
 import { useApi } from './api.js'
 import { Loaded, Mentions, PageTitle, Problem, seconds, Status, When } from './common.jsx'
+import { VISUALS } from './visuals.js'
+
+const Chart = lazy(() => import('./Chart.jsx'))
 
 const pathOf = (p) => `${encodeURIComponent(p.name)}/${p.number}`
 
@@ -12,10 +18,49 @@ export function Pairs({ of }) {
   ))
 }
 
+function Results({ probe: p, onOpen }) {
+  return Object.entries(p.values).map(([key, text]) => {
+    const opens = p.opens[key]
+    if (!opens) return <Pairs key={key} of={{ [key]: text }} />
+    return (
+      <Text key={key} size="sm" className="number">
+        <Text span inherit c="dimmed">{key}</Text>{' '}
+        <Anchor component="button" type="button" inherit onClick={() => onOpen({ probe: p, name: key })} aria-haspopup="dialog">
+          {opens.kind}{opens.chart && ` · ${VISUALS[opens.chart]?.label ?? opens.chart}`}
+        </Anchor>
+      </Text>
+    )
+  })
+}
+
+function Opened({ probe: p, name }) {
+  const base = probeApi(p.name, p.number)
+  const value = useApi(`${base}/value?key=${encodeURIComponent(name)}`)
+  return <Loaded from={value}>{(v) => <Stack gap="xs"><RowCount of={v} /><ValueBody base={base} value={v} /></Stack>}</Loaded>
+}
+
+function ResultWindow({ of, onClose }) {
+  return (
+    <Modal
+      opened={of != null} onClose={onClose} size={1000} transitionProps={{ duration: 0 }}
+      title={of && (
+        <Group gap="sm">
+          <Text fw={600}>{of.name}</Text>
+          <Anchor size="sm" href={`#/probes/${pathOf(of.probe)}`}>{of.probe.name}/{of.probe.number}</Anchor>
+        </Group>
+      )}
+    >
+      {of && <Opened probe={of.probe} name={of.name} />}
+    </Modal>
+  )
+}
+
 export function ProbeList({ name }) {
   const probes = useApi('/api/probes')
+  const [opened, setOpened] = useState(null)
   return (
     <>
+      <ResultWindow of={opened} onClose={() => setOpened(null)} />
       <PageTitle right={name && <Anchor href="#/probes">All probes</Anchor>}>{name ?? 'Probes'}</PageTitle>
       <Loaded from={probes}>
         {(all) => {
@@ -36,7 +81,7 @@ export function ProbeList({ name }) {
                       <Table.Td w={1}><Status value={p.status} /></Table.Td>
                       <Table.Td><Anchor href={`#/probes/${pathOf(p)}`}>{p.name}/{p.number}</Anchor></Table.Td>
                       <Table.Td><Pairs of={p.params} /></Table.Td>
-                      <Table.Td><Pairs of={p.values} /></Table.Td>
+                      <Table.Td><Results probe={p} onOpen={setOpened} /></Table.Td>
                       <Table.Td ta="right"><Text size="sm" className="number">{seconds(p.elapsed)}</Text></Table.Td>
                       <Table.Td w={150} ta="right"><When at={p.started_at} /></Table.Td>
                     </Table.Tr>
@@ -55,7 +100,13 @@ export const probeApi = (name, number) => `/api/probes/${encodeURIComponent(name
 
 export function RowCount({ of: v }) {
   if (v.rows == null) return null
-  return <Text size="sm" c="dimmed">{v.rows} rows{v.rows > 100 && ', first 100 shown'}</Text>
+  return (
+    <Text size="sm" c="dimmed">
+      {v.rows} rows{v.columns > 30 && ` and ${v.columns} columns`}
+      {(v.rows > 100 || v.columns > 30) && `, the table has the first ${
+        [v.rows > 100 && '100 rows', v.columns > 30 && '30 columns'].filter(Boolean).join(' and ')}`}
+    </Text>
+  )
 }
 
 function Value({ base, value: v }) {
@@ -67,6 +118,27 @@ function Value({ base, value: v }) {
   )
 }
 
+function TableOrChart({ base, value: v }) {
+  const [shown, setShown] = useState(v.view && VISUALS[v.view.kind] ? 'Chart' : 'Table')
+  return (
+    <Stack gap="sm">
+      <SegmentedControl size="xs" w="fit-content" data={['Table', 'Chart']} value={shown} onChange={setShown} aria-label={`How to show ${v.key}`} />
+      {shown === 'Table' ? (
+        <>
+          {v.view && !VISUALS[v.view.kind] && (
+            <Text size="sm" c="dimmed">This result asks for the chart {v.view.kind}, which this mllabd does not have</Text>
+          )}
+          <div className="markdown scroll" dangerouslySetInnerHTML={{ __html: v.html }} />
+        </>
+      ) : (
+        <Suspense fallback={<Loader size="sm" />}>
+          <Chart url={`${base}/data?key=${encodeURIComponent(v.key)}`} view={v.view} name={v.key} />
+        </Suspense>
+      )}
+    </Stack>
+  )
+}
+
 export function ValueBody({ base, value: v }) {
   const href = v.file && `${base}/files/${encodeURIComponent(v.file)}`
   return (
@@ -74,7 +146,7 @@ export function ValueBody({ base, value: v }) {
       {v.error && <Problem>{v.error}</Problem>}
       {v.text != null && <Text className="number wrap">{v.text}</Text>}
       {v.kind === 'figure' && <Image src={href} alt={v.key} w="auto" maw="100%" />}
-      {v.html && <div className="markdown scroll" dangerouslySetInnerHTML={{ __html: v.html }} />}
+      {v.html && <TableOrChart base={base} value={v} />}
       {href && v.kind !== 'figure' && !v.html && <Anchor href={href}>{v.file}</Anchor>}
     </>
   )

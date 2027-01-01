@@ -19,6 +19,7 @@ from ._content import Content
 from ._findings import Finding, Findings
 from ._issues import Issue, Issues
 from ._probes import Probe, Probes
+from ._view import view
 from .collector import Collector, Collectors, CollectHist, CollectorEntity, CollectorStore, MetricCollector, ProbToLabel, StackingCollector, ModelAttrCollector, SHAPCollector, OutputCollector, ProcessCollector
 from .filter import DataFilter, RandomFilter, IndexFilter
 
@@ -66,6 +67,7 @@ __all__ = [
     'Issues',
     'Probe',
     'Probes',
+    'view',
     'BaseLogger',
     'DefaultLogger',
     'ProgressSessionLogger',
