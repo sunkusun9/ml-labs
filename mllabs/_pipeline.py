@@ -4,6 +4,7 @@ from collections.abc import Mapping
 from ._code import pin_params, pin_spec
 from ._describer import desc_pipeline, desc_node
 from ._pipeline_store import PipelineStore, DRAFT, PUBLISHED
+from ._serialize import same_value
 from ._edge_dsl import referenced_nodes, validate_edges, iter_segments, eval_expr
 
 
@@ -50,15 +51,6 @@ def _combine_edges(own_edges, parent_edges):
     }
 
 
-def _params_equal(a, b):
-    """Compare two params dicts.
-
-    ``_validate_params`` guarantees params hold plain data or ref specs, so
-    plain ``==`` is exact here — no identity or ``__dict__`` fallbacks needed.
-    """
-    return a == b
-
-
 def _ref_hint(value):
     """Best-guess ``"module.ClassName"`` string for *value*, for error messages."""
     target = value if isinstance(value, type) else type(value)
@@ -91,6 +83,7 @@ def _validate_adapter(adapter, where):
     if adapter is None or isinstance(adapter, str):
         return
     if isinstance(adapter, dict) and '__ref__' in adapter:
+        _validate_param_value(adapter, where, 'adapter')
         return
     hint = _ref_hint(adapter)
     suffix = f" Use {hint!r} or {{'__ref__': {hint!r}, '__params__': {{...}}}}." if hint else ""
@@ -108,8 +101,6 @@ def _validate_param_value(value, where, path):
             _validate_param_value(item, where, f"{path}[{i}]")
         return
     if isinstance(value, dict):
-        if '__ref__' in value or '__callable__' in value:
-            return  # lazy spec — instantiated in _node_processor at point of use
         for key, item in value.items():
             _validate_param_value(item, where, f"{path}[{key!r}]")
         return
@@ -123,7 +114,7 @@ def _validate_param_value(value, where, path):
     else:
         form = f"{{'__ref__': {hint!r}, '__params__': {{...}}}}" if hint else "{'__ref__': ..., '__params__': {...}}"
     raise TypeError(
-        f"{where}: params{path} must be plain data or a ref spec, got "
+        f"{where}: {path} must be plain data or a ref spec, got "
         f"{type(value).__name__}. Use {form} — it is instantiated lazily at fit time."
     )
 
@@ -139,7 +130,7 @@ def _validate_params(params, where):
     if not params:
         return
     for key, value in params.items():
-        _validate_param_value(value, where, f"[{key!r}]")
+        _validate_param_value(value, where, f"params[{key!r}]")
 
 
 class ProcessorSpec:
@@ -179,7 +170,7 @@ class ProcessorSpec:
     def __eq__(self, other):
         if not isinstance(other, ProcessorSpec):
             return NotImplemented
-        return all(getattr(self, f) == getattr(other, f) for f in self.__slots__)
+        return self.name == other.name and same_value(_definition_of(self), _definition_of(other))
 
     def __repr__(self):
         return (f"<ProcessorSpec {self.name!r} processor={self.processor!r} "
@@ -445,9 +436,9 @@ class _PipelineGroup:
             changed.append('method')
         if parent != self.parent:
             changed.append('parent')
-        if adapter != self.adapter:
+        if not same_value(adapter, self.adapter):
             changed.append('adapter')
-        if not _params_equal(params if params is not None else {}, self.params):
+        if not same_value(params if params is not None else {}, self.params):
             changed.append('params')
         return changed
 
@@ -521,9 +512,9 @@ class _PipelineNode:
             changed.append('edges')
         if method != self.method:
             changed.append('method')
-        if adapter != self.adapter:
+        if not same_value(adapter, self.adapter):
             changed.append('adapter')
-        if not _params_equal(params if params is not None else {}, self.params):
+        if not same_value(params if params is not None else {}, self.params):
             changed.append('params')
         return changed
 
@@ -785,7 +776,7 @@ class Pipeline:
             ):
                 stale.add(name)
                 continue
-            if _definition_of(old.get_node_spec(name)) != _definition_of(self.get_node_spec(name)):
+            if old.get_node_spec(name) != self.get_node_spec(name):
                 stale.add(name)
                 continue
             for dsl_string in self.nodes[name].edges.values():
@@ -1006,6 +997,8 @@ class PipelineBuilder:
         targets = list(targets)
 
         for col, typ in schema.items():
+            if not isinstance(col, str):
+                raise ValueError(f"Column name {col!r} must be a string")
             if typ not in VAR_TYPES:
                 raise ValueError(
                     f"Invalid type '{typ}' for column '{col}'. Must be one of {sorted(VAR_TYPES)}"

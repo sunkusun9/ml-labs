@@ -6,7 +6,7 @@ lgb = pytest.importorskip("lightgbm", reason="lightgbm not installed")
 lgb_early_stopping = lgb.early_stopping
 
 from mllabs.adapter._lightgbm import LightGBMAdapter
-from mllabs._pipeline import _params_equal
+from mllabs._serialize import same_value
 
 
 @pytest.fixture
@@ -146,19 +146,13 @@ class TestGetFitParamsEvalWeight:
         assert weights[1] is None
 
 
-class TestParamsEqualWithDictEarlyStopping:
+class TestDictEarlyStoppingCompares:
     def test_same_dict_is_equal(self):
         a = {'n_estimators': 100, 'early_stopping': {'stopping_rounds': 50, 'verbose': False}}
         b = {'n_estimators': 100, 'early_stopping': {'stopping_rounds': 50, 'verbose': False}}
-        assert _params_equal(a, b)
+        assert same_value(a, b)
 
     def test_different_dict_not_equal(self):
         a = {'early_stopping': {'stopping_rounds': 50}}
         b = {'early_stopping': {'stopping_rounds': 30}}
-        assert not _params_equal(a, b)
-
-    def test_two_instances_not_equal(self):
-        # 인스턴스 두 개는 _params_equal에서 같다고 보장되지 않음 (이것이 이슈의 근본)
-        a_dict = {'early_stopping': {'stopping_rounds': 50}}
-        b_dict = {'early_stopping': {'stopping_rounds': 50}}
-        assert _params_equal(a_dict, b_dict)
+        assert not same_value(a, b)

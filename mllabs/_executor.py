@@ -17,7 +17,8 @@ from ._edge_dsl import referenced_nodes
 from ._node_processor import ProgressMonitor
 from ._pipeline import _definition_of
 from ._code import mounted_stores
-from ._serialize import resolve_processor, resolve_instance, resolve_ref_values
+from ._serialize import (resolve_processor, resolve_instance, resolve_ref_values,
+                         serialize_value)
 from ._tracker import ExecuteTracker
 
 
@@ -186,7 +187,7 @@ def _process(spec, train_data, valid_data, fit_process, monitor, gpu_id_list=Non
             warn_msgs = [f"{w.category.__name__}: {w.message}" for w in caught]
             info = {
                 **_failure_of(spec.edges, e),
-                'definition': _definition_of(spec),
+                'definition': serialize_value(_definition_of(spec)),
                 'started_at': started_at,
                 'fit_time': time.time() - start_time,
             }
@@ -198,7 +199,7 @@ def _process(spec, train_data, valid_data, fit_process, monitor, gpu_id_list=Non
     ref_data = train_data.get('X', train_data.get('y'))
     info = {
         'build_id': str(uuid.uuid4()),
-        'definition': _definition_of(spec),
+        'definition': serialize_value(_definition_of(spec)),
         'started_at': started_at,
         'fit_time': elapsed_time,
         'train_shape': ref_data.get_shape() if ref_data is not None else None,

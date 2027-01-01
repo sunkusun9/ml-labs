@@ -239,6 +239,8 @@ Two spec forms are understood, both resolved only when the processor is construc
 - `{"__ref__": "module.Class", "__params__": {...}}` — instantiate
 - `{"__callable__": "module.func"}` — the function object itself, uncalled (metric functions, for instance)
 
+Both work at any depth, inside lists, tuples and dicts too. Only `mllabs.ColSelector` has to be the value of a parameter itself. Everything else in `params` reaches the processor as you wrote it: a tuple stays a tuple, and `{0: 1, 1: 5}` keeps its integer keys. `1` and `1.0` are different values, so changing one to the other changes the definition.
+
 Classes and functions of your own can be kept in the project, in versions: see [Your own code](code.md).
 
 ## Building a version

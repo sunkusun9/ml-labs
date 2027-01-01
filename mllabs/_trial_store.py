@@ -48,6 +48,7 @@ from pathlib import Path
 
 from ._code import any_version_glob
 from ._common import delete_hist, open_db, select_hist, utc_now
+from ._serialize import deserialize_from_json, serialize_to_json
 from ._store import ArtifactStore
 from ._trial import Trial, TrialGroup
 
@@ -142,7 +143,7 @@ class TrialStore(ArtifactStore):
                 "(name, desc, processor, method, adapter, params, edges, tag, "
                 "pipeline_version, src_trial, grp) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (trial.name, trial.desc, trial.processor,
-                 trial.method, json.dumps(trial.adapter), json.dumps(trial.params),
+                 trial.method, serialize_to_json(trial.adapter), serialize_to_json(trial.params),
                  json.dumps(trial.edges), json.dumps(trial.tag),
                  trial.pipeline_version, trial.src_trial, trial.grp),
             )
@@ -210,11 +211,7 @@ class TrialStore(ArtifactStore):
         """
         stored = self.get_by_name(trial.name)
         return (stored is not None
-                and stored.processor == trial.processor
-                and stored.method == trial.method
-                and stored.adapter == trial.adapter
-                and stored.params == trial.params
-                and stored.edges == trial.edges
+                and stored.get_spec() == trial.get_spec()
                 and stored.pipeline_version == trial.pipeline_version)
 
     def get_by_name(self, name):
@@ -282,8 +279,8 @@ class TrialStore(ArtifactStore):
             processor=row['processor'],
             edges=json.loads(row['edges']) if row['edges'] else {},
             method=row['method'],
-            adapter=json.loads(row['adapter']) if row['adapter'] else None,
-            params=json.loads(row['params']) if row['params'] else {},
+            adapter=deserialize_from_json(row['adapter']),
+            params=deserialize_from_json(row['params']),
             desc=row['desc'],
             tag=json.loads(row['tag']) if row['tag'] else [],
             pipeline_version=row['pipeline_version'],
@@ -300,8 +297,8 @@ class TrialStore(ArtifactStore):
                 "INSERT OR REPLACE INTO trial_grps "
                 "(name, parent, processor, method, adapter, params, edges, desc) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (grp.name, grp.parent, grp.processor, grp.method, json.dumps(grp.adapter),
-                 json.dumps(grp.params), json.dumps(grp.edges), grp.desc),
+                (grp.name, grp.parent, grp.processor, grp.method, serialize_to_json(grp.adapter),
+                 serialize_to_json(grp.params), json.dumps(grp.edges), grp.desc),
             )
 
     def list_grps(self):
@@ -310,7 +307,7 @@ class TrialStore(ArtifactStore):
             rows = conn.execute("SELECT * FROM trial_grps ORDER BY rowid").fetchall()
         return [TrialGroup(
             name=r['name'], parent=r['parent'], processor=r['processor'], method=r['method'],
-            adapter=json.loads(r['adapter']), params=json.loads(r['params']),
+            adapter=deserialize_from_json(r['adapter']), params=deserialize_from_json(r['params']),
             edges=json.loads(r['edges']), desc=r['desc'],
         ) for r in rows]
 

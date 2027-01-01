@@ -107,6 +107,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   definition. `stale_nodes()` and `data_stale()` report these nodes too (#204)
 - `project.data_bindings()` and `remove_data_version()` do not make the folder of
   an Experimenter or Trainer again after it was deleted by hand (#204)
+- Params are kept and compared as you give them, in nodes, groups, Trials, Trial
+  groups, Predictors and Collectors (#204)
+  - A finished Trial or a trained Predictor with a tuple or NaN in its params can
+    be registered again. It was refused as a different definition
+  - A node with NaN in its params no longer gets a new version, and loses its
+    artifacts, at every build
+  - Changing `1` to `1.0` or `True` is a change. It was ignored
+  - Integer keys stay integers, as in `class_weight={0: 1, 1: 5}`. They became
+    strings and the model failed
+  - A `__ref__` inside a tuple is resolved, as in the `transformers` of a
+    `ColumnTransformer`
+  - A live object inside the `__params__` of a `__ref__`, or in the params of a
+    Trial or Predictor, is refused when it is defined
+- `set_datasource()` refuses a column name that is not a string. It became one, and
+  no data matched it (#204)
 - A Collector that fails under several workers logs its error and traceback, as
   it does in a single process. Only its history had them (#204)
 

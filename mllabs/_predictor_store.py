@@ -34,6 +34,7 @@ from pathlib import Path
 
 from ._common import open_db
 from ._predictor import Predictor
+from ._serialize import deserialize_from_json, serialize_to_json
 
 #: Registered, with at least one split still to train.
 INIT = 'init'
@@ -103,8 +104,8 @@ class PredictorStore:
                 "src_experimenter=excluded.src_experimenter, "
                 "pipeline_version=excluded.pipeline_version",
                 (predictor.name, predictor.desc, predictor.processor,
-                 predictor.method, json.dumps(predictor.adapter),
-                 json.dumps(predictor.params), json.dumps(predictor.edges),
+                 predictor.method, serialize_to_json(predictor.adapter),
+                 serialize_to_json(predictor.params), json.dumps(predictor.edges),
                  json.dumps(predictor.tag), predictor.src_trial,
                  predictor.src_experimenter, predictor.pipeline_version,
                  INIT),
@@ -129,11 +130,7 @@ class PredictorStore:
         """
         stored = self.get_by_name(predictor.name)
         return (stored is not None
-                and stored.processor == predictor.processor
-                and stored.method == predictor.method
-                and stored.adapter == predictor.adapter
-                and stored.params == predictor.params
-                and stored.edges == predictor.edges
+                and stored.get_spec() == predictor.get_spec()
                 and stored.pipeline_version == predictor.pipeline_version)
 
     def set_status(self, name, status):
@@ -194,8 +191,8 @@ class PredictorStore:
             processor=row['processor'],
             edges=json.loads(row['edges']) if row['edges'] else {},
             method=row['method'],
-            adapter=json.loads(row['adapter']) if row['adapter'] else None,
-            params=json.loads(row['params']) if row['params'] else {},
+            adapter=deserialize_from_json(row['adapter']),
+            params=deserialize_from_json(row['params']),
             desc=row['desc'],
             tag=json.loads(row['tag']) if row['tag'] else [],
             src_trial=row['src_trial'],

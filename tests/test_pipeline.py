@@ -913,21 +913,7 @@ class TestCopyNodes:
         assert None in cp.nodes
 
 
-class TestParamsEqual:
-    """params/adapter hold plain data or ref specs only, so comparison is ``==``."""
-
-    def test_identical_ref_specs_equal(self):
-        from mllabs._pipeline import _params_equal
-        spec = {'__ref__': 'mllabs.ColSelector', '__params__': {'dsl_string': '*'}}
-        assert _params_equal({'a': dict(spec)}, {'a': dict(spec)})
-
-    def test_different_ref_specs_not_equal(self):
-        from mllabs._pipeline import _params_equal
-        assert not _params_equal(
-            {'a': {'__ref__': 'mllabs.ColSelector', '__params__': {'dsl_string': '*'}}},
-            {'a': {'__ref__': 'mllabs.ColSelector', '__params__': {'dsl_string': '^c_'}}},
-        )
-
+class TestDiffComparesSpecs:
     def test_set_grp_diff_skips_on_same_adapter_spec(self, p):
         spec = {'__ref__': 'mllabs.adapter._default.DefaultAdapter',
                 '__params__': {'eval_mode': 'valid'}}

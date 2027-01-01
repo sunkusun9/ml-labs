@@ -5,6 +5,7 @@ from ._pipeline import (
     ProcessorSpec, _validate_processor, _validate_adapter, _validate_params,
     _combine_edges,
 )
+from ._serialize import same_value
 
 _CHAINABLE_FIELDS = frozenset(
     ('processor', 'method', 'adapter', 'params', 'edges', 'desc', 'tag', 'grp')
@@ -61,7 +62,7 @@ class TrialGroup:
 
     def __eq__(self, other):
         return type(self) is type(other) and all(
-            getattr(self, f) == getattr(other, f) for f in self.__slots__)
+            same_value(getattr(self, f), getattr(other, f)) for f in self.__slots__)
 
     __hash__ = None
 
@@ -155,6 +156,10 @@ class Trial:
                  src_trial=None, grp=None):
         if processor is None and grp is None:
             raise TypeError(f"Trial {name!r} needs a processor, or a grp to inherit one from")
+        where = f"Trial {name!r}"
+        _validate_processor(processor, where)
+        _validate_adapter(adapter, where)
+        _validate_params(params, where)
         self.name = name
         self.processor = processor
         self.edges = dict(edges or {})
