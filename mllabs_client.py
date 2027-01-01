@@ -18,6 +18,7 @@ LISTS = {
 }
 POLL = 0.5
 LOG_LINES = 100
+TABLE_LINES = 20
 WAITING = ('queued', 'running')
 
 
@@ -46,7 +47,8 @@ class Server:
         self.project = Path(project)
         if not (self.project / 'project.db').is_file():
             raise ClientError(f"No mllabs project at {self.project.absolute()}. "
-                              f"Name its folder with --project.")
+                              f"Name its folder with --project, or make one with: "
+                              f"mllabd {self.project} --create")
         try:
             found = json.loads((self.project / SERVER_FILE).read_text(encoding='utf-8'))
             self.url, self.token = found['url'], found['token']
@@ -181,6 +183,22 @@ def _print_status(found):
         print(f"  predictors: {_counts(run, 'predictors_')}")
 
 
+def _print_env(found):
+    cpu, memory = found['cpu'], found['memory']
+    print(f"{found['system']}, Python {found['python']}")
+    print(f"cpu: {cpu['threads']} threads"
+          + (f" of {cpu['machine_threads']}" if cpu['machine_threads'] != cpu['threads'] else ''))
+    if memory:
+        print(f"memory: {memory['available_gb']} GB available of {memory['total_gb']} GB")
+    for gpu in found['gpus']:
+        print(f"gpu {gpu['id']}: {gpu['name']}, {_cell(gpu['used_mb'])} of {_cell(gpu['memory_mb'])} MB used, "
+              f"{_cell(gpu['busy_percent'])}% busy")
+    if not found['gpus']:
+        print('gpu: none found')
+    print('packages:')
+    _record(found['packages'], '  ')
+
+
 def _print_list(kind, found):
     if kind == 'trials':
         experimenter = found['experimenter']
@@ -281,6 +299,8 @@ def _text(args):
 
 
 def _write_issue(server, args):
+    if args.action == 'edit':
+        return server.post(f'/api/issues/{args.id}/edit', {'old': args.old, 'new': args.new}, [])
     fields = {'text': _text(args)}
     if args.action == 'add':
         return server.post('/api/issues', {**fields, 'title': args.title}, args.file)
@@ -329,9 +349,25 @@ def _follow(server, number, quiet):
                           f'or wait again with: mllabs wait {number}') from None
 
 
-def _print_end(job):
+def _print_values(ref, values):
+    print(f'probe: {ref}')
+    for value in values:
+        if 'table' in value:
+            lines = value['table'].split('\n')
+            print(f"{value['key']} ({value['rows']} rows):")
+            print('\n'.join('  ' + line for line in lines[:TABLE_LINES + 1]))
+            if len(lines) > TABLE_LINES + 1:
+                print(f'  ... more with: mllabs show {ref}')
+        elif 'text' in value:
+            _record({value['key']: value['text']})
+        else:
+            print(f"{value['key']}: <{value['kind']}>" + (f" {value['error']}" if 'error' in value else ''))
+
+
+def _print_end(server, job):
     if job['result']:
-        _record(job['result'])
+        ref = job['result']['probe']
+        _print_values(ref, server.get('/api/show', ref=ref)['values'])
     print(f"job:{job['number']} {job['status']}" + (f", {_cell(job['error'])}" if job['error'] else ''))
 
 
@@ -412,6 +448,7 @@ def _parser():
         return to.add_parser(name, help=help, description=help, parents=[common, *parents])
 
     add('status', 'what is built, run and outdated')
+    add('env', "the server's CPU, memory, GPUs and library versions")
     ls = add('ls', 'list one kind of thing')
     ls.add_argument('kind', choices=LISTS)
     ls.add_argument('--exp', metavar='NAME', help='trials: in this Experimenter (default: the first)')
@@ -472,6 +509,9 @@ def _parser():
     add('close', 'close with a conclusion', issue, [numbered, written]).add_argument(
         'status', choices=('supported', 'rejected', 'inconclusive'))
     add('reopen', 'open again, saying why', issue, [numbered, written])
+    edit = add('edit', 'replace a piece of the text, which has to occur once', issue, [numbered])
+    edit.add_argument('--old', required=True, metavar='TEXT', help='the text to replace')
+    edit.add_argument('--new', required=True, metavar='TEXT', help="the text to put there, '' to delete")
     add('check', 'find references and files that are gone', issue)
     return parser
 
@@ -480,6 +520,8 @@ def _run(args):
     server = Server(args.project)
     if args.command == 'status':
         found, show = server.get('/api/status'), _print_status
+    elif args.command == 'env':
+        found, show = server.get('/api/env'), _print_env
     elif args.command == 'ls':
         found, show = _ls(server, args), lambda found: _print_list(args.kind, found)
     elif args.command == 'show' and args.ref.lstrip('@').startswith('job:'):
@@ -495,7 +537,8 @@ def _run(args):
         if args.command == 'wait' or not args.detach:
             if not args.json:
                 show(found)
-            found, show = _follow(server, found['number'], args.json), _print_end
+            found = _follow(server, found['number'], args.json)
+            show = lambda found: _print_end(server, found)
             args.failed = found['status'] != 'done'
     elif args.command == 'stop':
         found = server.order(f'/api/jobs/{args.number}/stop')

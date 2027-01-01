@@ -15,6 +15,7 @@ from mllabs import Project
 from mllabs._refs import format_ref, parse_ref, replace_links
 
 from . import records
+from .environment import environment
 from .jobs import Jobs
 from .records import as_text
 
@@ -26,10 +27,10 @@ TABLE_ROWS = 100
 _markdown = MarkdownIt('commonmark', {'html': False}).enable('table')
 
 
-def open_project(path):
+def open_project(path, create=False):
     path = Path(path)
-    if not (path / 'project.db').is_file():
-        raise FileNotFoundError(f"No mllabs project at {path.resolve()}")
+    if not create and not (path / 'project.db').is_file():
+        raise FileNotFoundError(f"No mllabs project at {path.resolve()}. Add --create to make one there.")
     return Project(path)
 
 
@@ -232,6 +233,10 @@ def create_app(project, token=None):
         path = project.path.resolve()
         return {'name': path.name if path.name != 'prj' else path.parent.name, 'path': str(path)}
 
+    @app.get('/api/env')
+    def env():
+        return environment()
+
     def allowed(request):
         if request.headers.get('authorization') is None:
             raise HTTPException(403, 'Refused: running something needs the token of this server')
@@ -283,6 +288,11 @@ def create_app(project, token=None):
     async def add(title: str = Form(''), text: str = Form(''),
                   files: list[UploadFile] = File([])):
         return {'id': await _received(files, lambda f: project.issues.add(title, text, f))}
+
+    @app.post('/api/issues/{id}/edit')
+    async def edit(id: int, old: str = Form(''), new: str = Form('')):
+        project.issues.edit(id, old, new)
+        return {'id': id}
 
     @app.post('/api/issues/{id}/{action}')
     async def write(id: int, action: str, text: str = Form(''), status: str = Form(''),

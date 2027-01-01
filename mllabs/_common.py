@@ -105,6 +105,17 @@ def resolve_common_status(statuses):
     return statuses.pop() if len(statuses) == 1 else 'inconsistent'
 
 
+def note_unused_gpu(jobs, gpu_id_list, logger):
+    if not gpu_id_list or any(j.need_gpu for j in jobs):
+        return
+    n = len({j.name for j in jobs})
+    logger.info(
+        f"Note: GPU {', '.join(map(str, gpu_id_list))} was given, but nothing to run asks for one "
+        f"({n} checked), so it all runs on the CPU. A model asks for it in its params: "
+        f"device='cuda' for XGBoost and LightGBM, task_type='GPU' for CatBoost."
+    )
+
+
 def blend_weights(name, parts):
     if isinstance(parts, str):
         parts = [parts]

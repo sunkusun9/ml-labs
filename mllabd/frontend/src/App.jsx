@@ -5,6 +5,7 @@ import { useApi } from './api.js'
 import { Problem } from './common.jsx'
 import { IssueList, IssueNew, IssuePage } from './Issues.jsx'
 import { DatasetList, DatasetPage } from './Datasets.jsx'
+import { EnvironmentPage } from './Environment.jsx'
 import { ExperimenterList, ExperimenterPage } from './Experimenters.jsx'
 import { JobList, JobPage } from './Jobs.jsx'
 import { PipelinePage } from './Pipeline.jsx'
@@ -15,7 +16,7 @@ import { TrialList, TrialPage } from './Trials.jsx'
 const SECTIONS = [
   ['issues', 'Issues'], ['jobs', 'Jobs'], ['probes', 'Probes'], ['trials', 'Trials'],
   ['experimenters', 'Experimenters'], ['trainers', 'Trainers'],
-  ['pipeline', 'Pipeline'], ['datasets', 'Datasets'],
+  ['pipeline', 'Pipeline'], ['datasets', 'Datasets'], ['environment', 'Environment'],
 ]
 
 function readRoute() {
@@ -57,6 +58,7 @@ function Page({ parts: [section, first, second], query }) {
   if (section === 'datasets') return <DatasetList />
   if (section === 'trainers' && first) return <TrainerPage name={first} />
   if (section === 'trainers') return <TrainerList />
+  if (section === 'environment') return <EnvironmentPage />
   return <Problem>No such page</Problem>
 }
 

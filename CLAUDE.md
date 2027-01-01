@@ -298,11 +298,12 @@ PipelineBuilder  — 가변. grps 계층, SQLite(pipeline.db), set_grp/set_node
 ### Issues (`_issues.py`) / 참조 (`_refs.py`)
 가설 → Trial → 결론을 잇는 기록. **`issue.md`가 원본이고 db는 없다** — 판단은 다시 계산할 수 없으므로 db 스키마와 무관한 파일로 두고, 손으로 고쳐도 된다. `prj/`는 전부 `.gitignore` 대상이다.
 
-- `project.issues`: `add(title, body, files)` → 번호 / `note` / `close(id, status, conclusion)` / `reopen(id, reason)` / `get` → `Issue` / `list(status=, ref=)` → dict 리스트 / `file(id, name)` → 경로 / `check()` → 깨진 참조·파일·상태
-- 상태는 `open`/`supported`/`rejected`/`inconclusive`. 노트·결론은 본문 끝에 시각 제목을 달아 이어 붙이고, 앞의 내용은 다시 쓰지 않는다. 머리말 값은 JSON이고 모르는 키는 보존한다
+- `project.issues`: `add(title, body, files)` → 번호 / `note` / `close(id, status, conclusion)` / `reopen(id, reason)` / `edit(id, old, new)`(정확히 한 번 나오는 부분만 치환, 이미 본문에 있던 참조는 다시 검사하지 않는다) / `get` → `Issue` / `list(status=, ref=)` → dict 리스트 / `file(id, name)` → 경로 / `check()` → 깨진 참조·파일·상태
+- 상태는 `open`/`supported`/`rejected`/`inconclusive`. 노트·결론은 본문 끝에 시각 제목을 달아 이어 붙이고, 앞의 내용은 `edit`로만 바뀐다. 머리말 값은 JSON이고 모르는 키는 보존한다
 - **본문의 `@kind:name`이 곧 연결이다** — 별도 링크 테이블이 없고 `list(ref=)`가 파일을 훑는다. 종류: `trial`/`issue`/`data`/`pipeline`/`node`/`exp`/`trainer`/`collector`/`predictor`/`file`/`probe`. 코드 블록·인라인 코드 안은 무시. ASCII 이름이 아니면 `@trial:{이름}`
 - **쓸 때 검사하고 버전을 박는다**(`ProjectRefs.pin`): `@data:train` → `@data:train/v1`, `@node:std` → `@node:std/v3`(최신 published). 안 박으면 옛 결론이 새 데이터·새 정의에 대한 말이 된다. 나중에 지워진 대상은 본문에 남고 `check()`가 보고한다
 - `Project.resolve('@trial:b16')`: 참조 → 객체. 모든 store를 보는 건 Project뿐이라 여기 있다
+- **`{{probe:이름/키}}`, `{{probe:이름/번호/키}}`는 쓸 때 값으로 바뀐다**(`_value`): 표는 한 줄을 혼자 차지해야 하고 50행까지, 숫자·문자열은 문장 안에. 출처 `@probe:이름/번호`가 같이 적힌다. 볼 때가 아니라 쓸 때 바꾸므로 `issue.md`만으로 읽힌다
 - 첨부(`files={이름: 값}`): 경로·Figure(`savefig`)·DataFrame(CSV). 본문엔 이름만 쓰면 `files/이름` 링크가 되고, 안 쓴 파일은 끝에 붙는다. 이슈 안에서 이름 재사용은 거부
 - 쓰기는 `issues/__lock`을 잡는다 — 노트 하나도 파일 전체를 다시 쓰므로, 안 그러면 동시에 쓴 쪽이 사라진다. 금방 끝나는 일이라 `LOCK_WAIT`(10초)까지 기다린다
 
@@ -940,6 +941,7 @@ Trial은 기록이다 — 버전이 바뀌어도 지우거나 다시 돌리지 �
   - `resolve_node_adapter(processor, adapter_spec)`: `adapter_spec` 있으면 `resolve_instance(adapter_spec)`, 없으면 `get_adapter(processor)`(processor 클래스명 기반 디폴트 — 문자열이면 `rpartition('.')[-1]`로 bare/`"module.ClassName"` 둘 다 처리, 클래스/인스턴스면 `.__name__`/`.__class__.__name__`)
   - GPU 판정(`need_gpu`)도 이 함수로 resolve — Trial은 `_make_jobs`가, 노드는 `_make_node_jobs`가 job 생성 시점에 이름당 1회 resolve해 `Job.need_gpu`에 박아 넣는다(executor 쪽엔 GPU 판정 캐시가 없다 — job 리스트가 이미 분류돼 있음)
   - **GPU 파라미터 주입도 같은 판정을 쓴다** — 각 어댑터의 `get_params`는 `gpu_id_list`가 있고 `get_gpu_usage(params) != GPU_NO`일 때만 `inject_gpu_id`를 부른다. CPU로 판정된 job도 GPU를 가진 프로세스에서 돌 수 있어서(단일 프로세스, 유휴 GPU 워커) 프로세스에 GPU가 있다는 것만으로는 근거가 안 된다
+  - GPU를 받았는데 `need_gpu`인 job이 하나도 없으면 `_common.note_unused_gpu`가 `logger.info`로 알린다(기본 로거는 `warning`을 화면에 안 보여줘서)
 - **CPU 스레드 분배(`n_threads`)**: `_execute_multi`가 `가용 코어 // 워커 수`(최소 1)를 `ProcessWorker`에 넘기고, `get_params(..., n_threads=)`로 어댑터에 닿는다. LightGBM/XGBoost는 `n_jobs`, CatBoost는 `thread_count`에 넣되 **사용자가 스레드 수를 (별칭으로라도) 지정했으면 안 건드린다**. 워커마다 전 코어를 잡으면 서로 밀어내 수십 배 느려지기 때문. 단일 프로세스는 `None` — 라이브러리 기본값 그대로. `get_fit_params`에는 안 넘어간다
 - **레지스트리** (`adapter/__init__.py`): `MODEL_ADAPTERS`(모델명→인스턴스), `get_adapter(model_or_name)`. `NNAdapter`는 TF를 top-level import하므로 **지연 로드** — `_LAZY_ADAPTERS`(`NNClassifier`/`NNRegressor`)로 first-use 시 인스턴스화·캐시, 모듈 `__getattr__`로 `NNAdapter` 심볼 노출 → `import mllabs`가 TF를 끌어오지 않음
 
@@ -1133,8 +1135,8 @@ Trial은 기록이다 — 버전이 바뀌어도 지우거나 다시 돌리지 �
   - `JobLogger`를 `DefaultLogger`의 공유 인스턴스로 끼운다 — probe 안에서 부른 `prj.exp()`도 진행 상황이 보인다
   - 실행은 토큰이 있어야 한다(Origin만으로는 안 된다 — 같은 컴퓨터의 다른 사용자가 꾸며낼 수 있어서)
 
-- `app.py`: FastAPI. `open_project`가 `project.db`를 확인한 뒤 `Project`를 연다(`Project(path)`는 없는 경로를 만들어 버리므로). Experimenter를 열면 데이터셋을 읽으므로 어느 화면도 열지 않는다
-  - 핸들러는 전부 `async def` — `Project`를 한 스레드에서만 쓰기 위해서다
+- `app.py`: FastAPI. `open_project`가 `project.db`를 확인한 뒤 `Project`를 연다(`Project(path)`는 없는 경로를 만들어 버리므로, 새로 만드는 건 `mllabd DIR --create`뿐). Experimenter를 열면 데이터셋을 읽으므로 어느 화면도 열지 않는다
+  - 핸들러는 전부 `async def` — `Project`를 한 스레드에서만 쓰기 위해서다. `/api/env`(`environment.py`)만 `def`다: `Project`를 안 쓰고 `nvidia-smi`를 기다린다
   - `127.0.0.1`에서만 듣고, 다른 Host와 다른 Origin의 쓰기를 거부한다. 본문의 HTML은 실행하지 않고, 래스터 이미지가 아닌 첨부는 내려받게만 한다
 - `records.py`: Trial·Experimenter·파이프라인·데이터셋·Trainer 조회. 각 store와 `ExperimenterRecords`만 읽는다(`project.experimenters`는 데이터를 읽으므로 쓰지 않는다). `leaderboard`(와 `project.status()`)만 Collector를 조립하고 나머지는 안 한다 — metric 함수의 모듈이 서버에 없어도 화면은 나와야 한다. `show()`는 참조 하나를 조회로 바꾼다(`Project.resolve`는 Experimenter를 열어서 안 쓴다)
 - `__main__.py`: 떠 있는 동안 `{prj}/__server.json`(주소·토큰·pid, 0600)을 둔다. 토큰이 틀리면 401 — 남은 파일이 다른 프로젝트의 서버를 가리켜도 그 답을 쓰지 않게. 읽기는 토큰 없이도 된다(브라우저). 쓰기는 맞는 토큰(명령)이나 같은 Origin(브라우저)이 있어야 한다

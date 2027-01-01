@@ -7,7 +7,7 @@ pip install ml-labs[server]
 mllabd ./prj
 ```
 
-Then open `http://127.0.0.1:8765`. The folder defaults to `./prj`, and `--port` picks another port. Stop it with Ctrl+C.
+Then open `http://127.0.0.1:8765`. The folder defaults to `./prj`, and `--port` picks another port. `--create` makes the project if the folder has none. Stop it with Ctrl+C.
 
 | Screen | Shows | Writes |
 |---|---|---|
@@ -19,6 +19,7 @@ Then open `http://127.0.0.1:8765`. The folder defaults to `./prj`, and `--port` 
 | Pipeline | each published version as a graph, and the definition of a node | nothing |
 | Datasets | versions, columns, and the Experimenters and Trainers that use them | nothing |
 | Trainers | the Predictors of each Trainer, their status and the Trial they came from | nothing |
+| Environment | CPU threads, memory, GPUs and library versions of the computer mllabd runs on | nothing |
 
 - References such as `@issue:3`, `@trial:b16` and `@node:std/v3` are links to the screen that shows them. Those screens list the issues that mention them.
 - The Trial list shows the mean test score of each `MetricCollector`. A Trial with fewer scored folds than the Experimenter has is sorted below the others. Click a column to sort by it; mllabd cannot know whether a lower score is better.
@@ -41,6 +42,7 @@ mllabs ls trials --exp cv              # also issues, probes, experimenters, dat
 mllabs show trial:b16                  # any reference: issue:3, node:std/v2, collector:cv/auc, ...
 mllabs leaderboard cv auc --params     # Trials ranked by a metric, with the params that differ
 mllabs errors --traceback              # failed nodes, Trials, Predictors and collections
+mllabs env                             # CPU threads, memory, GPUs and library versions
 ```
 
 It also writes issues:
@@ -52,10 +54,13 @@ EOF
 mllabs issue note 3 -m "Public score 0.8385"
 mllabs issue close 3 supported -m "Better on all five folds"    # or rejected, inconclusive
 mllabs issue reopen 3 -m "The data changed"
+mllabs issue edit 3 --old "0.8385" --new "0.8383"
 mllabs issue check                     # references and files that are gone
 ```
 
-The text comes from `-m` or from standard input. `add` prints the new issue as `@issue:3`, and `show issue:3` says which folder holds its files.
+The text comes from `-m` or from standard input. `add` prints the new issue as `@issue:3`, and `show issue:3` says which folder holds its files. `edit` replaces a piece of the text, which has to occur exactly once.
+
+Results need no copying by hand. `{{probe:gap/scores}}` on a line of its own is replaced by the table `scores` that the probe `gap` returned, and inside a sentence by a single number or text. The value is written into the issue together with a reference to the record, `@probe:gap/2`, so a later run does not change it. `{{probe:gap/1/scores}}` takes an earlier record. A table can have up to 50 rows. This works in `project.issues` and in the browser too.
 
 And it runs things:
 
@@ -76,6 +81,8 @@ mllabs restart
 Each of these is a job. mllabd runs one at a time, in order, in one process that keeps the project open. Use a probe for anything without a command of its own: its function is given that open project, and its code and results are kept (see [Probes](probes.md)).
 
 - A command waits for its job and shows the log. The exit code is not zero if the job failed. Ctrl+C stops the waiting, not the job; `mllabs wait 3` waits again. `--detach` does not wait at all.
+- `--gpu` says which GPUs may be used. A model uses one only if its params ask for it: `device='cuda'` for XGBoost and LightGBM, `task_type='GPU'` for CatBoost. The log says so when nothing does.
+- `probe run` shows the first 20 rows of a table, and `show probe:gap/2` up to 100.
 - `stop` ends a job within about ten seconds. Finished folds are kept, and running the same Trials again continues from there.
 - The process keeps the code it has loaded. After changing mllabs or a module of your own, use `mllabs restart`.
 - Jobs are recorded in `jobs/` in the project folder. When mllabd stops, a running job stops with it and is marked `interrupted`. It is not started again by itself.

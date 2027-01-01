@@ -118,7 +118,7 @@ function Composer({ draft, label, actions, send, withTitle = false }) {
         <Textarea
           label={label} autosize minRows={5} value={text} onPaste={paste}
           onChange={(e) => setText(e.currentTarget.value)}
-          description="Markdown. Link records with @trial:name, @issue:3, @data:name. Paste an image to attach it."
+          description="Markdown. Link records with @trial:name, @issue:3, @data:name. {{probe:name/key}} puts in a result of a probe. Paste an image to attach it."
         />
         {files.map((f) => (
           <Group key={f.key} gap="xs">

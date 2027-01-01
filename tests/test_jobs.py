@@ -113,6 +113,22 @@ class TestRuns:
         assert found['result']['values'] == {'n': '8', 't': '{"train": 1}'}
         assert project.probes.get('double', 2).params == {'n': 4}
 
+    def test_a_probe_shows_its_tables(self, run):
+        code = ('def f(prj, n=3):\n    import pandas as pd\n'
+                '    return {"t": pd.DataFrame({"score": range(100, 100 + n)}), "s": {1}, "x": "a\\nb"}\n')
+        shown = run('probe', 'run', 'table', '--code', '-', stdin=code)
+        assert 't (3 rows):' in shown and '102' in shown and 'more with' not in shown
+        assert 's: <set>' in shown and '  b\n' in shown
+        shown = run('probe', 'run', 'table', '-p', 'n=50')
+        assert '119' in shown and '120' not in shown
+        assert 'more with: mllabs show probe:table/2' in shown
+        assert '120' in run('show', 'probe:table/2')
+
+    def test_a_gpu_nothing_asks_for_is_noted(self, run):
+        assert 'GPU 0 was given, but nothing to run asks for one' in run(
+            'build', 'cv', '--rebuild', '--gpu', '0')
+        assert 'was given' not in run('build', 'cv', '--rebuild')
+
     def test_the_project_stays_open_until_a_restart(self, run):
         def pid(*args, **kwargs):
             return json.loads(run('probe', 'run', 'pid', *args, '--json', **kwargs))['result']['values']

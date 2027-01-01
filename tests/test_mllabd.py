@@ -19,6 +19,7 @@ uvicorn = pytest.importorskip('uvicorn')
 
 from fastapi.testclient import TestClient
 
+from mllabd import environment
 from mllabd.__main__ import announced, main
 from mllabd.app import create_app, open_project
 from mllabs import LockedError, Project, Trial, _issues
@@ -286,6 +287,26 @@ class TestAccess:
             main([str(tmp_path / 'no')])
         assert not (tmp_path / 'no').exists()
 
+    def test_create_makes_a_project_and_keeps_one(self, tmp_path):
+        open_project(tmp_path / 'new', create=True).issues.add('kept')
+        assert (tmp_path / 'new' / 'project.db').is_file()
+        assert len(open_project(tmp_path / 'new', create=True).issues) == 1
+
+
+class TestEnvironment:
+    def test_without_a_gpu(self, client, monkeypatch):
+        monkeypatch.setenv('PATH', '')
+        env = client.get('/api/env').json()
+        assert env['gpus'] == [] and env['cpu']['threads'] >= 1 and 'pandas' in env['packages']
+
+    def test_gpus(self, monkeypatch):
+        out = '0, NVIDIA RTX, 8192, 100, 7\n1, NVIDIA RTX, 8192, [N/A], [N/A]\n'
+        monkeypatch.setattr(environment.subprocess, 'run',
+                            lambda *a, **kw: subprocess.CompletedProcess(a, 0, out, ''))
+        assert environment.environment()['gpus'] == [
+            {'id': 0, 'name': 'NVIDIA RTX', 'memory_mb': 8192, 'used_mb': 100, 'busy_percent': 7},
+            {'id': 1, 'name': 'NVIDIA RTX', 'memory_mb': 8192, 'used_mb': None, 'busy_percent': None}]
+
 
 class TestIssueLock:
     def test_concurrent_notes_are_all_kept(self, project):
@@ -476,6 +497,17 @@ class TestClientCommand:
         with pytest.raises(SystemExit):
             write('close', '1', 'done', '-m', 'x')
         assert len(project.issues) == 1 and project.issues.get(1).text == before
+
+    def test_edit(self, project, write):
+        project.issues.add('t', '- 한글 one\n- two')
+        assert write('edit', '1', '--old', '- 한글 one\n', '--new', '') == '@issue:1\n'
+        assert project.issues.get(1).text == '- two'
+        with pytest.raises(SystemExit, match='found 0 times'):
+            write('edit', '1', '--old', 'three', '--new', 'x')
+
+    def test_env(self, run, answer):
+        assert 'threads' in run('env') and 'pandas: ' in run('env')
+        assert answer('env')['cpu']['threads'] >= 1
 
     def test_check(self, project, write):
         project.issues.add('t', '@trial:b16')

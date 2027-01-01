@@ -176,6 +176,76 @@ class TestReferences:
         assert [r['id'] for r in project.issues.list(ref='@trial:b16')] == [1]
 
 
+def results(prj, n=2):
+    import pandas as pd
+    table = pd.DataFrame({'auc': [0.123456789] * n, 'a|b': ['x\ny'] * n})
+    return {'t': table, 'named': table.set_axis([f'm{i}' for i in range(n)]).rename_axis('model'),
+            's': table['auc'], 'best': 0.987654321, 'n': 12, 'list': [1, 2], 'obj': {1, 2}}
+
+
+class TestProbeValues:
+    def test_a_table_is_written_with_its_source(self, project):
+        project.probes.run('r', results)
+        project.issues.add('t', 'Scores:\n{{probe:r/named}}\nend')
+        project.probes.run('r', results)
+        assert project.issues.get(1).text == (
+            'Scores:\n\n| model | auc | a\\|b |\n| --- | --- | --- |\n'
+            '| m0 | 0.123457 | x y |\n| m1 | 0.123457 | x y |\n\nFrom @probe:r/1, `named`\n\nend')
+        project.issues.note(1, '{{probe:r/1/t}}')
+        assert '| auc | a\\|b |\n| --- | --- |\n| 0.123457 | x y |' in project.issues.get(1).text
+        project.issues.note(1, '{{probe:r/s}}')
+        assert '| auc |\n| --- |\n| 0.123457 |' in project.issues.get(1).text
+        assert project.issues.get(1).refs == ['@probe:r/1', '@probe:r/2']
+
+    def test_a_polars_table(self, project):
+        pytest.importorskip('polars')
+        project.probes.run('pl', "def f(prj):\n    import polars as pl\n"
+                                 "    return {'t': pl.DataFrame({'a': [1, None], 'b': ['x', 'y']})}\n")
+        project.issues.add('t', '{{probe:pl/t}}')
+        assert project.issues.get(1).text.startswith('| a | b |\n| --- | --- |\n| 1 | x |\n|  | y |')
+
+    def test_a_number_goes_into_the_sentence(self, project):
+        project.probes.run('r', results)
+        project.issues.add('t', 'AUC {{probe:r/best}} of {{probe:r/1/n}}, `{{probe:no/x}}`')
+        assert project.issues.get(1).text == (
+            'AUC 0.987654 (@probe:r/1) of 12 (@probe:r/1), `{{probe:no/x}}`')
+
+    @pytest.mark.parametrize('text,error,why', [
+        ('see {{probe:r/t}}', ValueError, 'line of its own'), ('{{probe:r/list}}', ValueError, 'not a table'),
+        ('{{probe:r/obj}}', ValueError, 'it is a set'), ('{{probe:r}}', ValueError, 'name a value'),
+        ('{{probe:r/no}}', KeyError, "no 'no'"), ('{{probe:x/t}}', KeyError, 'No probe'),
+        ('{{probe:r/2/t}}', ValueError, '60 rows')])
+    def test_refused(self, project, text, error, why):
+        project.probes.run('r', results)
+        project.probes.run('r', results, n=60)
+        with pytest.raises(error, match=why):
+            project.issues.add('t', text.replace('r/t', 'r/1/t'))
+        assert len(project.issues) == 0
+
+
+class TestEdit:
+    def test_replaces_one_piece(self, project):
+        project.issues.add('t', 'AUC is 0.91 with @trial:b16')
+        project.issues.close(1, 'supported', 'done')
+        before = project.issues.get(1)
+        project.remove_trial('b16')
+        project.issues.edit(1, '0.91', '0.92 on @data:train')
+        after = project.issues.get(1)
+        assert after.text == before.text.replace('0.91', '0.92 on @data:train/v1')
+        assert after.meta == before.meta
+
+    def test_refusals_change_nothing(self, project):
+        project.issues.add('t', 'a b a')
+        before = _source(project, 1)
+        for old, new, why in [('a', 'x', 'found 2 times'), ('z', 'x', 'found 0 times'),
+                              ('', 'x', 'needs the text'), ('b', '@trial:no', '@trial:no')]:
+            with pytest.raises((ValueError, KeyError), match=why):
+                project.issues.edit(1, old, new)
+        with pytest.raises(KeyError):
+            project.issues.edit(9, 'a', 'b')
+        assert _source(project, 1) == before
+
+
 class TestFiles:
     def test_every_source(self, project, data, tmp_path):
         source = tmp_path / 'sol.txt'

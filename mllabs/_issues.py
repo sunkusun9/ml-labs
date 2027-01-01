@@ -9,7 +9,7 @@ from pathlib import Path
 from ._common import utc_now
 from ._lock import OperationLock
 from ._refs import (ProjectRefs, find_refs, format_ref, parse_ref, ref_matches,
-                    replace_links, replace_refs)
+                    replace_links, replace_refs, replace_values)
 
 OPEN = 'open'
 CLOSED_STATUSES = ('supported', 'rejected', 'inconclusive')
@@ -17,6 +17,7 @@ STATUSES = (OPEN,) + CLOSED_STATUSES
 
 LARGE_FILE = 10 * 1024 ** 2
 LOCK_WAIT = 10
+TABLE_ROWS = 50
 
 _FILE_NAME_RE = re.compile(r'^[^\s./\\()<>\[\]{}][^\s/\\()<>\[\]{}]*$')
 _HEAD_RE = re.compile(r'\A---\n(.*?)^---[ \t]*(?:\n|\Z)', re.S | re.M)
@@ -66,6 +67,38 @@ def _attachment_writer(name, value):
         f"Cannot attach {type(value).__name__} as {name!r}: give a file path, "
         f"a matplotlib figure or a DataFrame"
     )
+
+
+def _cell(value):
+    if isinstance(value, tuple):
+        return ' / '.join(_cell(v) for v in value)
+    if value is None:
+        return ''
+    if hasattr(value, 'item'):
+        value = value.item()
+    if isinstance(value, float) and abs(value) < 1e6:
+        value = f'{value:.6g}'
+    return ' '.join(str(value).split()).replace('|', '\\|')
+
+
+def _is_table(value):
+    return hasattr(value, 'to_frame') or hasattr(value, 'iter_rows') or hasattr(value, 'itertuples')
+
+
+def _markdown_table(value):
+    if hasattr(value, 'to_frame'):
+        value = value.to_frame()
+    header = list(value.columns)
+    if hasattr(value, 'iter_rows'):
+        rows = list(value.iter_rows())
+    else:
+        index = value.index
+        numbered = index.names == [None] and list(index) == list(range(len(index)))
+        rows = list(value.itertuples(index=not numbered, name=None))
+        if not numbered:
+            header.insert(0, tuple(n for n in index.names if n is not None))
+    lines = [header, ['---'] * len(header), *rows]
+    return '\n'.join('| ' + ' | '.join(map(_cell, line)) + ' |' for line in lines)
 
 
 class Issue:
@@ -148,6 +181,20 @@ class Issues:
     def note(self, id, text, files=None):
         with self._writing(id):
             self._append(id, 'Note', text, files, {})
+
+    def edit(self, id, old, new):
+        if not isinstance(old, str) or not old or not isinstance(new, str):
+            raise ValueError("Editing needs the text to replace and the text to put there")
+        with self._writing(id):
+            issue = self.get(id)
+            found = issue.text.count(old)
+            if found != 1:
+                raise ValueError(
+                    f"The text to replace is found {found} times in issue {id}. "
+                    + ("Give more of the text around it." if found else "Nothing was changed."))
+            text = self._text(issue.text.replace(old, new), {}, issue.files, id,
+                              written=issue._refs())
+            self._save(issue.path, issue.meta, text)
 
     def close(self, id, status, conclusion, files=None):
         if status not in CLOSED_STATUSES:
@@ -238,12 +285,31 @@ class Issues:
             writers[name] = _attachment_writer(name, value)
         return writers
 
-    def _text(self, text, writers, existing, id=None):
+    def _value(self, raw, name, key, alone):
+        probe = self._refs.resolve(format_ref('probe', name))
+        source = format_ref('probe', f'{probe.name}/{probe.number}')
+        value = probe[key]
+        if _is_table(value):
+            if not alone:
+                raise ValueError(f"{raw} is a table, so it needs a line of its own")
+            if len(value) > TABLE_ROWS:
+                raise ValueError(f"{raw} has {len(value)} rows, more than the {TABLE_ROWS} an issue "
+                                 f"takes. Return a shorter table from the probe, or attach a file.")
+            return f'\n{_markdown_table(value)}\n\nFrom {source}, `{key}`\n'
+        if value is None or not isinstance(value, (str, int, float)):
+            kind = probe._meta['values'][key]['kind']
+            raise ValueError(f"{raw} is not a table or a single value"
+                             + ('' if kind == 'plain' else f", it is a {kind}"))
+        return f'{_cell(value)} ({source})'
+
+    def _text(self, text, writers, existing, id=None, written=()):
         taken = sorted(set(writers) & set(existing))
         if taken:
             raise ValueError(f"Issue {id} already has a file named {', '.join(taken)}")
 
         def pin(kind, target):
+            if (kind, target) in written:
+                return kind, target
             if kind == 'file' and id is not None and target in {f'{id}/{n}' for n in writers}:
                 return kind, target
             return self._refs.pin(kind, target)
@@ -257,6 +323,7 @@ class Issues:
             return f'files/{name}'
 
         text = replace_links(replace_refs(text.strip(), pin), link)
+        text = replace_values(text, self._value).strip()
         rest = [f"{'!' if _is_image(n) else ''}[{n}](files/{n})" for n in writers if n not in used]
         return '\n\n'.join(([text] if text else []) + rest)
 

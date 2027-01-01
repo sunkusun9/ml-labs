@@ -30,6 +30,7 @@ def main(argv=None):
         prog='mllabd', description='Serve an mllabs project to the browser and the mllabs command.')
     parser.add_argument('path', nargs='?', default='./prj', help='project folder (default: ./prj)')
     parser.add_argument('--port', type=int, default=8765, help='0 picks a free one (default: 8765)')
+    parser.add_argument('--create', action='store_true', help='make the project if the folder has none')
     args = parser.parse_args(argv)
     try:
         import uvicorn
@@ -40,7 +41,7 @@ def main(argv=None):
     if not STATIC.is_dir():
         sys.exit("The pages are not built: run 'npm ci && npm run build' in mllabd/frontend")
     try:
-        project = open_project(args.path)
+        project = open_project(args.path, args.create)
     except FileNotFoundError as e:
         sys.exit(str(e))
     if os.getcwd() not in sys.path:

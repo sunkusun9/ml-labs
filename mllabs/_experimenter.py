@@ -13,7 +13,7 @@ from ._logger import resolve_logger
 from .collector import Collectors
 from ._os_log import OsLogMixin
 from ._lock import OperationLock, OperationMixin, operation
-from ._common import (resolve_common_status, require_built_pipeline,
+from ._common import (note_unused_gpu, resolve_common_status, require_built_pipeline,
                       require_published_pipeline)
 from ._pipeline import (Pipeline, data_edges_stale, pipeline_edges_stale,
                         split_inputs_changed)
@@ -554,6 +554,7 @@ class Experimenter(ExperimenterQueries, OperationMixin, OsLogMixin):
             return
 
         logger.info(f"Building {len(jobs)} job(s)")
+        note_unused_gpu(jobs, gpu_id_list, logger)
         n_jobs = min(n_jobs, len(jobs))
         tracker = NodeInfoTracker(
             LoggerExecuteTracker(len(jobs), n_jobs, logger),
@@ -785,6 +786,7 @@ class Experimenter(ExperimenterQueries, OperationMixin, OsLogMixin):
         from ._tracker import LoggerExecuteTracker
 
         trial_store = self._require_trial_store()
+        note_unused_gpu(jobs, gpu_id_list, logger)
         for c in collectors:
             c.on_attach(self)
             c._setup(len(self.outer_folds), len(self.outer_folds[0].train_data_flows))

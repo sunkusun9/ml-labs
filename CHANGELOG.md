@@ -17,6 +17,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The Jobs screen shows the progress and log as a job runs.
   Only one mllabd can serve a project at a time (#167)
 - `project.probes.run()` also takes the function as source code (#167)
+- `mllabs env` and the Environment screen show the CPU threads, memory, GPUs
+  and library versions of the computer mllabd runs on (#192)
+- `mllabd ./prj --create` makes the project if the folder has none (#192)
+- An issue takes results from a probe: `{{probe:name/key}}` in its text becomes
+  the table or number, with a reference to the record it came from (#192)
+- `project.issues.edit()` and `mllabs issue edit` replace a piece of an issue's
+  text (#192)
+- `build`, `exp`, `recollect` and `train` say so when GPUs are given and nothing
+  to run asks for one (#192)
+- `mllabs probe run` shows the tables a probe returned (#192)
 - Creating an Experimenter warns when its splitter gives different folds each
   time it runs, such as one that shuffles without a `random_state` (#167)
 

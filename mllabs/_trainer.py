@@ -14,7 +14,7 @@ from ._os_log import OsLogMixin
 from ._lock import OperationLock, OperationMixin, operation
 from ._pipeline import Pipeline, data_edges_stale, split_inputs_changed
 from ._serialize import _obj_to_ref, serialize_value
-from ._common import (resolve_common_status, require_built_pipeline,
+from ._common import (note_unused_gpu, resolve_common_status, require_built_pipeline,
                       require_published_pipeline)
 
 
@@ -751,6 +751,7 @@ class Trainer(TrainerQueries, OperationMixin, OsLogMixin):
             logger.info("No nodes to train")
             return
 
+        note_unused_gpu(node_jobs + predictor_jobs, gpu_id_list, logger)
         total = len(node_jobs) + len(predictor_jobs)
         n_jobs = min(n_jobs, total)
         base_tracker = LoggerExecuteTracker(total, n_jobs, logger)

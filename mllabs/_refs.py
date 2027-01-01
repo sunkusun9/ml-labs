@@ -14,6 +14,8 @@ _REF = (r'(?<![A-Za-z0-9_@])@(?P<kind>[a-z]+):'
 _REF_RE = re.compile(_REF)
 _TEXT_RE = re.compile(_CODE + '|' + _REF, re.M | re.S)
 _LINK_RE = re.compile(_CODE + r'|(?P<open>\]\()(?:files/)?(?P<link>[^\s()/]+)(?=[\s)])', re.M | re.S)
+_VALUE_RE = re.compile(_CODE + r'|\{\{probe:(?P<value>[^{}\n]*)\}\}', re.M | re.S)
+_VALUE_PATH_RE = re.compile(r'(?P<name>[^\s/]+)(?:/(?P<number>[1-9][0-9]*))?/(?P<key>.+)')
 _VERSION_RE = re.compile(r'^(?P<name>.+)/v(?P<version>\d+)$', re.S)
 
 
@@ -83,6 +85,21 @@ def replace_links(text, fn):
             return match[0]
         return match['open'] + fn(match['link'], match[0][len(match['open']):])
     return _LINK_RE.sub(sub, text)
+
+
+def replace_values(text, fn):
+    def sub(match):
+        if match['code'] is not None:
+            return match[0]
+        path = _VALUE_PATH_RE.fullmatch(match['value'].strip())
+        if path is None:
+            raise ValueError(f"{match[0]} has to name a value of a probe: "
+                             f"{{{{probe:name/key}}}} or {{{{probe:name/number/key}}}}")
+        before = text[text.rfind('\n', 0, match.start()) + 1:match.start()]
+        after = text[match.end():].partition('\n')[0]
+        name = path['name'] + (f"/{path['number']}" if path['number'] else '')
+        return fn(match[0], name, path['key'], not (before + after).strip())
+    return _VALUE_RE.sub(sub, text)
 
 
 def ref_matches(ref, query):
