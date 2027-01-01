@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `mllabs agent install` copies the prompt of ML Agent and its skills to the
+  folder you work in: `write-findings`, `write-content` and `publish-notebooks`.
+  Running it again brings them up to date and keeps files that you changed (#193)
 - `project.artifacts` keeps what a project hands out, such as notebooks, tables
   and model files, in numbered versions. Tables are stored as Parquet and nothing
   is pickled. Each names what it was made from, and tells when the content it

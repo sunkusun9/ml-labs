@@ -1,4 +1,5 @@
 import argparse
+import hashlib
 import json
 import os
 import secrets
@@ -8,10 +9,12 @@ import sys
 import time
 import unicodedata
 from contextlib import contextmanager
+from importlib.util import find_spec
 from pathlib import Path
 from urllib import error, parse, request
 
 SERVER_FILE = '__server.json'
+INSTALLED_FILE = 'mllabs-agent.json'
 TIMEOUT = 60
 LISTS = {
     'trials': '/api/trials', 'issues': '/api/issues', 'findings': '/api/findings', 'probes': '/api/probes',
@@ -576,6 +579,73 @@ def _code(path):
         raise ClientError(f'Cannot read {path}: {e}') from None
 
 
+def _agent_files():
+    spec = find_spec('mllabd')
+    for place in (spec.submodule_search_locations or ()) if spec else ():
+        root = Path(place) / 'agent'
+        found = {p.relative_to(root).as_posix(): p.read_bytes() for p in sorted(root.rglob('*'))
+                 if p.is_file() and '__pycache__' not in p.parts}
+        if found:
+            return found
+    raise ClientError('The agent files are not in this installation of ml-labs')
+
+
+def _install_agent(to, force):
+    to = Path(to)
+    record = to / INSTALLED_FILE
+    try:
+        before = json.loads(record.read_text()) if record.exists() else {}
+    except (OSError, ValueError) as e:
+        raise ClientError(f'Cannot read {record}: {e}') from None
+    files = _agent_files()
+    done = {'folder': str(to), 'written': [], 'removed': [], 'same': [], 'kept': []}
+    installed = {}
+
+    def sha(data):
+        return hashlib.sha256(data).hexdigest()
+
+    try:
+        for name in sorted(files.keys() | before.keys()):
+            path, new = to / name, files.get(name)
+            old = path.read_bytes() if path.exists() else None
+            ours = old is None or sha(old) == before.get(name)
+            if new is None and old is None:
+                continue
+            if old == new:
+                done['same'].append(name)
+            elif not ours and not force:
+                done['kept'].append(name)
+                if name in before:
+                    installed[name] = before[name]
+                continue
+            elif new is None:
+                path.unlink()
+                done['removed'].append(name)
+                continue
+            else:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(new)
+                done['written'].append(name)
+            installed[name] = sha(new)
+        to.mkdir(parents=True, exist_ok=True)
+        record.write_text(json.dumps(installed, indent=1) + '\n')
+    except OSError as e:
+        raise ClientError(f'Cannot write {e.filename}: {e.strerror}') from None
+    return done
+
+
+def _print_installed(found):
+    for what in ('written', 'removed'):
+        for name in found[what]:
+            print(f"{what}  {found['folder']}/{name}")
+    if found['same']:
+        print(f"{len(found['same'])} files are up to date")
+    for name in found['kept']:
+        print(f"kept     {found['folder']}/{name}, because it was changed here")
+    if found['kept']:
+        print('--force puts the version of ml-labs in their place')
+
+
 def _submit(server, args):
     if args.command == 'probe':
         body = {'name': args.name, 'code': _code(args.code), 'params': dict(args.param)}
@@ -710,6 +780,15 @@ def _parser():
     take.add_argument('--to', default='.', metavar='DIR', help='folder to put them in (default: this one)')
     take.add_argument('--force', action='store_true', help='replace files that are there')
 
+    help = 'the prompt of ML Agent and its skills'
+    agent = commands.add_parser('agent', help=help, description=help).add_subparsers(
+        dest='action', required=True, metavar='action')
+    help = 'copy them to this folder, or bring them up to date; needs no project'
+    install = agent.add_parser('install', help=help, description=help)
+    install.add_argument('--to', default='.claude', metavar='DIR', help='folder to put them in (default: .claude)')
+    install.add_argument('--force', action='store_true', help='replace files that were changed here too')
+    install.add_argument('--json', action='store_true', help='print the full answer as JSON')
+
     named = argparse.ArgumentParser(add_help=False)
     named.add_argument('name', help='name of the section')
     blocked = argparse.ArgumentParser(add_help=False)
@@ -752,6 +831,10 @@ def _parser():
 
 
 def _run(args):
+    if args.command == 'agent':
+        found = _install_agent(args.to, args.force)
+        print(json.dumps(found, ensure_ascii=False, indent=2)) if args.json else _print_installed(found)
+        return
     server = Server(args.project)
     if args.command == 'status':
         found, show = server.get('/api/status'), _print_status

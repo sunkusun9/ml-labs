@@ -49,4 +49,4 @@ py-modules = ["mllabs_client"]
 include = ["mllabs*", "mllabd"]
 
 [tool.setuptools.package-data]
-mllabd = ["static/**"]
+mllabd = ["static/**", "agent/**"]

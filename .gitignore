@@ -73,5 +73,12 @@ site/
 node_modules/
 mllabd/static/
 
+# installed by: mllabs agent install
+.claude/mllabs-agent.json
+.claude/agents/ml-agent.md
+.claude/skills/publish-notebooks/
+.claude/skills/write-content/
+.claude/skills/write-findings/
+
 # mllabs projects
 prj/
