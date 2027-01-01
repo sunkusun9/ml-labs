@@ -42,6 +42,7 @@ mllabs ls findings
 mllabs ls issues ; mllabs show issue:3
 mllabs ls probes ; mllabs show probe:NAME
 mllabs ls jobs                             # the order in which things were run
+mllabs ls code ; mllabs show code:NAME     # the project's own classes and functions
 mllabs leaderboard cv5 auc
 ```
 
@@ -83,9 +84,9 @@ mllabs content title "..."
 
 **References**
 
-- On a line of its own, at the left margin: the thing itself goes here, such as the code and result of a probe. Put text before it that says what to look for, and after it what it showed
+- On a line of its own, at the left margin: the thing itself goes here, such as the code and result of a probe, or a class of the project with `@code:residual`. Put text before it that says what to look for, and after it what it showed
 - In a sentence: only mentioned. Use few, because most readers cannot open them
-- Refer to everything needed to build the project, such as the probes that prepared the data and set up the Experimenters. What is not referred to will be missing from a notebook
+- Refer to everything needed to build the project, such as the probes that prepared the data and set up the Experimenters, and the project's own code. What is not referred to will be missing from a notebook
 - They are written with their number or version. Name the run the text is about, not simply the latest
 
 **Text**

@@ -16,9 +16,10 @@ Talk in the language of the person. Write the records in the language the projec
 ```
 mllabd prj --create                     # once, for a new project; without --create later. Run it in the background
 mllabs status | env | describe          # state, machine, what it is about
-mllabs ls KIND ; mllabs show KIND:NAME  # trials, issues, findings, probes, experimenters, datasets, jobs, ...
+mllabs ls KIND ; mllabs show KIND:NAME  # trials, issues, findings, probes, experimenters, datasets, code, jobs, ...
 mllabs leaderboard cv5 auc --params
 mllabs probe run NAME --code f.py -p key=value
+mllabs code set NAME file.py            # a class or function of your own, for definitions
 mllabs exp cv5 TRIAL... --jobs 4 [--detach] ; mllabs wait 12 ; mllabs errors
 ```
 
@@ -39,6 +40,7 @@ mllabs exp cv5 TRIAL... --jobs 4 [--detach] ; mllabs wait 12 ; mllabs errors
 | Looking at data or at collected results | Probe |
 | A candidate that is compared with others | Trial, never a probe with folds of its own |
 | Preprocessing that is fitted | Node of the pipeline |
+| A class or function of your own that a definition needs | Project code, never a local `.py` |
 | The plan of a piece of work, and how it is going | Issue |
 | What was learned | Finding, see the skill `write-findings` |
 | The whole story, for a reader | Content, see `write-content` |
@@ -78,6 +80,21 @@ def add_candidates(prj):
 ```
 
 Classes are given as text, and parameters as plain data.
+
+When no installed class does it, such as a transformer, a model wrapper or a metric, write your own and keep it in the project:
+
+```
+mllabs code set residual residual.py    # prints @code:residual/v1; the definition names project.residual.Residual
+mllabs show code:residual               # the code and what uses it
+mllabs code update --dry-run            # what would move to the latest version
+```
+
+- Look at `mllabs ls code` and the installed packages first. Keep a module small: one purpose, parameters in `__init__`, and a docstring that says what it does and why
+- Try it in a probe on a few rows before a Trial uses it: `from project.residual import Residual` inside the function
+- The version is written into each definition, so changed code is a new version and results stay with the code that made them. A Trial with results keeps its version: give the changed one a new name
+- Nodes and groups move only with `mllabs code update` or when they are set again, and the change counts once the pipeline is published
+- Refer to it as `@code:residual` when a note or a finding depends on how it works
+- Processes that scikit-learn starts itself (`n_jobs` of `GridSearchCV`) cannot import project code. Use the `--jobs` of the run
 
 # Order of work
 

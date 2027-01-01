@@ -20,6 +20,7 @@ mllabs content toc
 mllabs content read NAME             # every section
 mllabs show probe:NAME/3 --json      # code, arguments and results behind each reference
 mllabs show trial:NAME
+mllabs ls code                       # the project's own classes; mllabs show code:NAME/v2 has the code and its users
 mllabs ls jobs                       # what was run in which order, how long, with how many workers
 mllabs ls artifacts                  # notebooks published before: get them and change those
 ```
@@ -64,7 +65,8 @@ book.save('1_data', [
 
 - The first cell of every notebook opens the project: `prj = Project('prj')`. Only the first notebook makes the datasets
 - Definitions (datasets, pipeline, Experimenters, Collectors, Trials) have to be the same as in the project: same names, params and seeds
-- Turn a probe into ordinary cells. Keep what the text speaks about and leave out the rest. Keep seeds and the order of random draws, or the numbers will not match the text. Do not use `prj.probes`
+- A definition that names `project.NAME.…` needs that code. Store it in a cell before the definition, `prj.code.set('NAME', '''…''')`, and say in the text what the class does. If definitions use several versions, set the code of each one just before the definitions that use it. The numbers may differ from the original, because the comparison looks at the code
+- Turn a probe into ordinary cells. Keep what the text speaks about and leave out the rest. Keep seeds and the order of random draws, or the numbers will not match the text. Do not use `prj.probes`. Where a probe imports project code, write `NAME = prj.code.load('NAME')`
 - A result with a `view` in `mllabs show probe:NAME` was meant to be seen as that chart. Draw it with ordinary plotting code from the same columns (`x`, `y`, `hue`, `error`) when the text speaks about its shape, and leave `view(...)` itself out of the notebook
 - End a cell with the table that the next paragraph is about, rounded
 - Use the same `n_jobs` as the job did
