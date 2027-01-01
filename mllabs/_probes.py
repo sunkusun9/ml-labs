@@ -25,6 +25,7 @@ from ._common import utc_now
 from ._issues import _FILE_NAME_RE
 from ._pipeline import _validate_params
 from ._serialize import deserialize_value, serialize_value
+from ._view import View, view_settings
 
 RUNNING = 'running'
 DONE = 'done'
@@ -170,6 +171,13 @@ def _store_all(result, path, where):
         result = {'result': result}
     stored = {}
     for i, (key, value) in enumerate(result.items(), 1):
+        shown = None
+        if isinstance(value, View):
+            try:
+                shown = view_settings(value)
+            except Exception as e:
+                warnings.warn(f"{where}: {key!r} is stored without its view: {e}", stacklevel=4)
+            value = value.value
         plain, data = _as_plain(value)
         if plain:
             stored[str(key)] = {'kind': 'plain', 'value': data}
@@ -178,6 +186,8 @@ def _store_all(result, path, where):
         (path / 'files').mkdir(exist_ok=True)
         try:
             stored[str(key)] = _store(value, stem, path / 'files')
+            if shown:
+                stored[str(key)]['view'] = shown
         except Exception as e:
             warnings.warn(f"{where}: could not store {key!r}: {type(e).__name__}: {e}", stacklevel=4)
             stored[str(key)] = {'kind': 'not stored', 'error': f'{type(e).__name__}: {e}'}
@@ -215,6 +225,10 @@ class Probe:
     @property
     def code(self):
         return (self.path / 'code.py').read_text(encoding='utf-8')
+
+    @property
+    def views(self):
+        return {k: dict(v['view']) for k, v in self._meta['values'].items() if 'view' in v}
 
     def keys(self):
         return list(self._meta['values'])

@@ -35,3 +35,7 @@
 ::: mllabs.Probe
     options:
       show_if_no_docstring: true
+
+::: mllabs.view
+    options:
+      show_if_no_docstring: true

@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `view` says which chart a result of a probe is meant for, with its columns:
+  `view(df, 'line', x='trees', y='auc', hue='model')`. mllabd opens the result as
+  that chart. Any table or array of a probe can be switched between table and
+  chart: bars, lines, points, a heatmap or a histogram (#190)
 - `mllabs agent install` copies the prompt of ML Agent and its skills to the
   folder you work in: `write-findings`, `write-content` and `publish-notebooks`.
   Running it again brings them up to date and keeps files that you changed (#193)

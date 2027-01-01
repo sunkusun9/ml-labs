@@ -65,6 +65,7 @@ book.save('1_data', [
 - The first cell of every notebook opens the project: `prj = Project('prj')`. Only the first notebook makes the datasets
 - Definitions (datasets, pipeline, Experimenters, Collectors, Trials) have to be the same as in the project: same names, params and seeds
 - Turn a probe into ordinary cells. Keep what the text speaks about and leave out the rest. Keep seeds and the order of random draws, or the numbers will not match the text. Do not use `prj.probes`
+- A result with a `view` in `mllabs show probe:NAME` was meant to be seen as that chart. Draw it with ordinary plotting code from the same columns (`x`, `y`, `hue`, `error`) when the text speaks about its shape, and leave `view(...)` itself out of the notebook
 - End a cell with the table that the next paragraph is about, rounded
 - Use the same `n_jobs` as the job did
 - After `prj.exp(...)` put `assert not prj.error_trials()`, because a failed Trial does not raise

@@ -521,6 +521,8 @@ def _print_values(ref, values):
             _record({value['key']: value['text']})
         else:
             print(f"{value['key']}: <{value['kind']}>" + (f" {value['error']}" if 'error' in value else ''))
+        if 'view' in value:
+            print('  view: ' + ', '.join(f'{k}={v}' if k != 'kind' else v for k, v in value['view'].items()))
 
 
 def _print_end(server, job):

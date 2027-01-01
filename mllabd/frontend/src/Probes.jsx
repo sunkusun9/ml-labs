@@ -1,6 +1,12 @@
-import { Anchor, Code, Group, Image, Paper, Stack, Table, Text, Title } from '@mantine/core'
+import { lazy, Suspense, useState } from 'react'
+import {
+  Anchor, Code, Group, Image, Loader, Paper, SegmentedControl, Stack, Table, Text, Title,
+} from '@mantine/core'
 import { useApi } from './api.js'
 import { Loaded, Mentions, PageTitle, Problem, seconds, Status, When } from './common.jsx'
+import { VISUALS } from './visuals.js'
+
+const Chart = lazy(() => import('./Chart.jsx'))
 
 const pathOf = (p) => `${encodeURIComponent(p.name)}/${p.number}`
 
@@ -55,7 +61,13 @@ export const probeApi = (name, number) => `/api/probes/${encodeURIComponent(name
 
 export function RowCount({ of: v }) {
   if (v.rows == null) return null
-  return <Text size="sm" c="dimmed">{v.rows} rows{v.rows > 100 && ', first 100 shown'}</Text>
+  return (
+    <Text size="sm" c="dimmed">
+      {v.rows} rows{v.columns > 30 && ` and ${v.columns} columns`}
+      {(v.rows > 100 || v.columns > 30) && `, the table has the first ${
+        [v.rows > 100 && '100 rows', v.columns > 30 && '30 columns'].filter(Boolean).join(' and ')}`}
+    </Text>
+  )
 }
 
 function Value({ base, value: v }) {
@@ -67,6 +79,27 @@ function Value({ base, value: v }) {
   )
 }
 
+function TableOrChart({ base, value: v }) {
+  const [shown, setShown] = useState(v.view && VISUALS[v.view.kind] ? 'Chart' : 'Table')
+  return (
+    <Stack gap="sm">
+      <SegmentedControl size="xs" w="fit-content" data={['Table', 'Chart']} value={shown} onChange={setShown} aria-label={`How to show ${v.key}`} />
+      {shown === 'Table' ? (
+        <>
+          {v.view && !VISUALS[v.view.kind] && (
+            <Text size="sm" c="dimmed">This result asks for the chart {v.view.kind}, which this mllabd does not have</Text>
+          )}
+          <div className="markdown scroll" dangerouslySetInnerHTML={{ __html: v.html }} />
+        </>
+      ) : (
+        <Suspense fallback={<Loader size="sm" />}>
+          <Chart url={`${base}/data?key=${encodeURIComponent(v.key)}`} view={v.view} name={v.key} />
+        </Suspense>
+      )}
+    </Stack>
+  )
+}
+
 export function ValueBody({ base, value: v }) {
   const href = v.file && `${base}/files/${encodeURIComponent(v.file)}`
   return (
@@ -74,7 +107,7 @@ export function ValueBody({ base, value: v }) {
       {v.error && <Problem>{v.error}</Problem>}
       {v.text != null && <Text className="number wrap">{v.text}</Text>}
       {v.kind === 'figure' && <Image src={href} alt={v.key} w="auto" maw="100%" />}
-      {v.html && <div className="markdown scroll" dangerouslySetInnerHTML={{ __html: v.html }} />}
+      {v.html && <TableOrChart base={base} value={v} />}
       {href && v.kind !== 'figure' && !v.html && <Anchor href={href}>{v.file}</Anchor>}
     </>
   )

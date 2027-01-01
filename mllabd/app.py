@@ -9,10 +9,12 @@ from fastapi import Body, FastAPI, File, Form, HTTPException, Query, Request, Up
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from markdown_it import MarkdownIt
+from pandas import DataFrame
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from mllabs import Project
 from mllabs._refs import ProjectRefs, find_refs, format_ref, parse_ref, replace_links, split_version
+from mllabs._view import table_data
 
 from . import records
 from .environment import environment
@@ -25,6 +27,7 @@ SHOWN_IMAGES = {'image/png', 'image/jpeg', 'image/gif', 'image/webp'}
 TABLE_ROWS = 100
 TABLE_COLUMNS = 30
 TEXT_BYTES = 100_000
+DRAWN = ('DataFrame', 'Series', 'ndarray')
 CONTENT_WRITES = {
     'add': (('title', 'summary', 'text', 'under', 'after', 'before'), ('title', 'summary')),
     'update': (('title', 'summary'), ()),
@@ -78,11 +81,20 @@ def _probe_value(probe, key, stored):
     if 'file' not in stored:
         return {**shown, 'error': stored['error']}
     shown['file'] = stored['file']
-    if stored['kind'] in ('DataFrame', 'Series'):
+    if 'view' in stored:
+        shown['view'] = stored['view']
+    if stored['kind'] in DRAWN:
         try:
             value = probe[key]
+            if stored['kind'] == 'ndarray':
+                if value.ndim not in (1, 2):
+                    return {**shown, 'text': f"array of shape {value.shape}"}
+                value = DataFrame(value)
+                shown['columns'] = value.shape[1]
             table = value.to_frame() if stored['kind'] == 'Series' else value
             head = table.head(TABLE_ROWS)
+            if stored['kind'] == 'ndarray':
+                head = head.iloc[:, :TABLE_COLUMNS]
             shown['rows'] = len(table)
             pandas = hasattr(head, 'to_html')
             shown['html'] = head.to_html(border=0) if pandas else head._repr_html_()
@@ -503,6 +515,10 @@ def create_app(project, token=None):
     @app.get('/api/probes/{name}/{number}')
     async def probe(name: str, number: int):
         return _probe(project, name, number)
+
+    @app.get('/api/probes/{name}/{number}/data')
+    async def probe_data(name: str, number: int, key: str):
+        return table_data(project.probes.get(name, number)[key])
 
     @app.get('/api/probes/{name}/{number}/files/{file}')
     async def probe_file(name: str, number: int, file: str):

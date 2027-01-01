@@ -7,7 +7,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from mllabs import Project
+from mllabs import Project, view
+from mllabs._view import table_data, view_settings
 
 OUTSIDE = [1, 2]
 
@@ -303,3 +304,68 @@ class TestReferences:
         for ref in ('@probe:nope', '@probe:sum/9', '@probe:sum/x'):
             with pytest.raises(KeyError):
                 project.issues.add('t', ref)
+
+
+def viewed(prj):
+    import matplotlib.figure
+    import numpy as np
+    import pandas as pd
+    from mllabs import view
+    wide = pd.DataFrame([[1, 2]], index=['lgb'], columns=pd.MultiIndex.from_tuples([('mean', 'a'), ('mean', 'b')]))
+    return {'curve': view(pd.DataFrame({'trees': [1, 2], 'auc': [.5, .6], 0: [1, 2]}), 'line', x='trees', y=['auc', 0], hue=None),
+            'wide': view(wide, 'bar', x=('mean', 'a'), y='index', bins=np.int64(3)),
+            'array': view(np.zeros((2, 3)), 'heatmap', x=[0, 1, 2], y='index'),
+            'typo': view(pd.DataFrame({'a': [1]}), 'bar', x='b'),
+            'number': view(0.5, 'bar'),
+            'figure': view(matplotlib.figure.Figure(), 'bar'),
+            'cube': view(np.zeros((2, 2, 2)), 'heatmap'),
+            'plain': pd.DataFrame({'a': [1]})}
+
+
+class TestViews:
+    def test_kept_beside_the_result(self, project):
+        pytest.importorskip('matplotlib')
+        with pytest.warns(UserWarning, match='without its view') as warned:
+            project.probes.run('v', viewed)
+        r = Project(project.path).probes.get('v')
+        assert r.views == {'curve': {'kind': 'line', 'x': 'trees', 'y': ['auc', '0']},
+                           'wide': {'kind': 'bar', 'x': 'mean / a', 'y': 'index', 'bins': 3},
+                           'array': {'kind': 'heatmap', 'x': ['0', '1', '2'], 'y': 'index'}}
+        assert list(r['curve'].columns) == ['trees', 'auc', 0] and r['number'] == 0.5
+        assert r.status == 'done' and r['cube'].shape == (2, 2, 2) and list(r['typo']) == ['a']
+        said = [str(w.message) for w in warned if 'without its view' in str(w.message)]
+        assert len(said) == 4 and 'x: no column b. It has a, index' in said[0]
+
+    @pytest.mark.parametrize('settings', [{'bins': np.zeros(2)}, {'bins': float('nan')}, {'kind': 'bar'}])
+    def test_settings_are_plain_data(self, settings):
+        with pytest.raises(ValueError):
+            view_settings(view(pd.DataFrame({'a': [1]}), 'bar', **settings))
+
+    def test_data_for_a_chart(self):
+        df = pd.DataFrame({'n': [1.0, np.nan, np.inf], 'flag': [True, False, True], 'i': pd.array([1, None, 3], 'Int64'),
+                           'c': pd.Categorical(['x', None, 'y']), 'index': [1, 2, 3]})
+        found = table_data(df)
+        json.dumps(found, allow_nan=False)
+        assert [(c['name'], c['number'], c['values']) for c in found['columns']] == [
+            ('(index)', True, [0, 1, 2]), ('n', True, [1, None, None]), ('flag', False, ['True', 'False', 'True']),
+            ('i', True, [1, None, 3]), ('c', False, ['x', None, 'y']), ('index', True, [1, 2, 3])]
+        assert [c['name'] for c in table_data(np.arange(3))['columns']] == ['index', 'value']
+        pairs = pd.Series([1, 2], pd.MultiIndex.from_tuples([('a', 'b'), ('a', 'c')]))
+        assert [c['name'] for c in table_data(pairs)['columns']] == ['level_0', 'level_1', 'value']
+        with pytest.raises(ValueError, match='named a'):
+            table_data(pd.DataFrame([[1, 2]], columns=['a', 'a']))
+
+    def test_large_data_is_sampled(self):
+        found = table_data(pd.DataFrame({'a': np.arange(20_000)}))
+        values = found['columns'][1]['values']
+        assert (found['rows'], found['shown_rows'], len(values)) == (20_000, 5000, 5000)
+        assert values == sorted(values) and values[-1] > 15_000
+        wide = table_data(np.zeros((3000, 1000)))
+        assert (wide['shown_rows'], wide['shown_columns'], wide['all_columns']) == (1000, 200, 1001)
+
+    def test_polars(self):
+        pl = pytest.importorskip('polars')
+        df = pl.DataFrame({'a': [1, None], 'b': ['x', 'y']})
+        assert view_settings(view(df, 'bar', x='a', y='b')) == {'kind': 'bar', 'x': 'a', 'y': 'b'}
+        assert [c['values'] for c in table_data(df)['columns']] == [[0, 1], [1, None], ['x', 'y']]
+        assert [c['name'] for c in table_data(df['a'])['columns']] == ['index', 'a']
