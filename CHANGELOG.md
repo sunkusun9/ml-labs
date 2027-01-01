@@ -101,6 +101,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for example on an unknown version or a splitter that raises. With
   `exist='replace'` the old one was already deleted, and without it the name
   could stay taken (#204)
+- A Trainer drops the artifacts of every node that a new Pipeline version, new
+  data or `reset_nodes()` reaches. Nodes that no registered Predictor reads were
+  left out, so a Predictor added later could be trained on the output of an old
+  definition. `stale_nodes()` and `data_stale()` report these nodes too (#204)
 - A Collector that fails under several workers logs its error and traceback, as
   it does in a single process. Only its history had them (#204)
 

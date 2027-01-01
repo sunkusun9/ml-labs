@@ -585,7 +585,7 @@ columns(name, version, col, pos, dtype, since)                  PK(name, version
 - **아티팩트가 사라지는 경로가 둘이고, 뜻이 반대다**:
   - `reset_nodes(nodes)`: **초기화**. 하위 종속 노드 포함, 리셋된 노드를 읽는 Predictor도 같이. Pipeline 정의는 그대로라 그 Predictor는 같은 모델로 다시 학습된다 → `init`으로 복귀. 이미 `retired`인 건 안 건드림(재학습 요청은 부활이 아님)
   - `set_pipeline(newer)`: **폐기**. 입력 노드 정의가 실제로 달라져 같은 모델을 못 만드므로 `retired`(terminal) — `train()`이 Job을 안 만들고, 이름으로 지정하면 `ValueError`
-  - 판정(`_reach_of`)과 삭제(`_drop_artifacts`)가 분리돼 있어 미리보기와 실제가 같은 traversal을 탄다
+  - 판정(`_reach_of`)과 삭제(`_drop_artifacts`)가 분리돼 있어 미리보기와 실제가 같은 traversal을 탄다. 대상은 등록된 Predictor가 읽는 노드가 아니라 **Pipeline의 모든 노드**다 — Predictor 없이 학습하면 전 노드가 빌드되므로, 안 읽는 노드에도 아티팩트가 있을 수 있다
 - **`data_stale(version=None)`**: 데이터 버전을 옮기면 무엇이 영향받나 — 그 Predictor는 `init`으로("데이터 버전 이동" 섹션)
 - **`stale_nodes(pipeline)` / `retiring_predictors(pipeline)`**: 채택 전에 묻는 두 절반. `set_pipeline`이 후자를 실제로 호출하므로 미리보기가 실제와 갈라질 수 없다. 사후엔 답할 대상이 없음(아티팩트가 이미 없음)
 - **`_restamp_predictors(exclude)`**: 폐기를 면한 것만 채택 버전으로 옮긴다. 아티팩트가 살아남았다 = 읽는 노드가 두 버전에서 동일 정의 = 새 버전에서 학습해도 같은 모델이라 새 버전을 말해도 참. 폐기된 것은 실제로 학습된 버전을 계속 말한다

@@ -450,33 +450,15 @@ class TrainerQueries:
         :meth:`set_pipeline` acts on it, which is what keeps a preview from
         being a second opinion about the real thing.
         """
-        pipeline = self.pipeline
         predictor_names = set(self.predictor_names())
-        selected_set = set(self.selected_nodes) | predictor_names
-        affected = set(n for n in nodes if n in selected_set)
-
-        # Only Pipeline nodes have downstream nodes to cascade into; a
-        # Predictor is a leaf and is not part of the pipeline graph at all.
-        queue = [n for n in affected if n in pipeline.nodes]
-        while queue:
-            n = queue.pop(0)
-            for downstream in pipeline.nodes[n].output_edges:
-                if downstream in selected_set and downstream not in affected:
-                    affected.add(downstream)
-                    if downstream in pipeline.nodes:
-                        queue.append(downstream)
+        dropped = set(nodes) & set(self.pipeline.topo_order())
+        for name in list(dropped):
+            dropped |= self.pipeline.descendants(name)
 
         # A Predictor reading a dropped node cannot keep its own artifact:
         # the inputs that produced it are gone.
-        node_reset = affected & set(self.selected_nodes)
-        if node_reset:
-            for predictor in self.predictors:
-                if predictor.name in affected:
-                    continue
-                if predictor.node_names() & node_reset:
-                    affected.add(predictor.name)
-
-        return affected, predictor_names
+        readers = {p.name for p in self.predictors if p.node_names() & dropped}
+        return dropped | readers | (set(nodes) & predictor_names), predictor_names
 
 
 class TrainerRecords(TrainerQueries):
