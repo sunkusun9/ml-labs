@@ -12,8 +12,8 @@ from ._describer import desc_spec
 from ._logger import resolve_logger
 from .collector import Collectors
 from ._lock import operation
-from ._common import (note_unused_gpu, resolve_common_status, require_built_pipeline,
-                      require_published_pipeline)
+from ._common import (check_name, note_unused_gpu, resolve_common_status,
+                      require_built_pipeline, require_published_pipeline)
 from ._pipeline import Pipeline, data_edges_stale, pipeline_edges_stale
 from ._records import ExperimenterQueries
 from ._runner import Runner
@@ -144,6 +144,7 @@ class Experimenter(ExperimenterQueries, Runner):
             splitter_params=None, title=None,
             cache=None, trial_store=None, code=None
         ):
+        check_name(name, 'Experimenter')
         self._set_up(path, name, datastore, data, data_version, sp, sp_v,
                      splitter_params, title, cache, trial_store, code)
         raw_splits = self._compute_splits()

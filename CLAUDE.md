@@ -159,7 +159,7 @@ PipelineBuilder  — 가변. grps 계층, SQLite(pipeline.db), set_grp/set_node
   - `get_spec(grps)`: 그룹 속성과 노드 속성을 병합해 `ProcessorSpec` 반환 — `grps`는 부모 사슬만 있으면 된다
   - `diff(grp, processor, edges, method, adapter, params)`: 달라진 필드명 리스트 반환 (`desc` 제외)
   - `set_grp`/`set_node`: `desc` 파라미터 수락; exist='diff' skip 경로에서도 준 `desc`는 업데이트되고, 안 주면 저장된 것이 남는다
-  - 노드 이름은 `[A-Za-z_][A-Za-z0-9_]*`이고 `__`는 못 쓴다 — edges가 `name:(...)`로 가리킬 수 있는 이름이 이것뿐이라서. Trial/Predictor 이름은 `[a-z][a-z0-9_]*`, 100자까지다(`_validate_run_name`) — 폴더 이름으로 쓰이는데(Collector, `predictor_store`) 대소문자를 구분하지 않는 파일시스템이 있어서 소문자만 받고, 바꿔 주지 않고 거부한다
+  - 노드 이름은 `[A-Za-z_][A-Za-z0-9_]*`이고 `__`는 못 쓴다 — edges가 `name:(...)`로 가리킬 수 있는 이름이 이것뿐이라서. Trial/Predictor/Experimenter/Trainer/Collector/데이터셋 이름은 `[a-z][a-z0-9_]*`, 100자까지다(`_common.check_name`) — 폴더 이름으로 쓰이는데 대소문자를 구분하지 않는 파일시스템이 있어서 소문자만 받고, 바꿔 주지 않고 거부한다
   - `set_grp`도 아래 노드 하나하나가 processor/method/edges를 갖추는지 확인한다(`_require_whole`, `set_node`와 공용)
 
 - **ColSelector** (`_pipeline.py`): processor params(예: `cat_features`, `cat_cols`)에 쓰는 지연(lazy) 컬럼 선택자
@@ -496,7 +496,7 @@ trial_seq(id)  -- 오토인크리먼트뿐, next_name()의 전역 카운터
 versions(name, version, created_at, note, n_rows, rows_since)   PK(name, version)
 columns(name, version, col, pos, dtype, since)                  PK(name, version, col)
 ```
-- 파일은 `{path}/{name}/v{n}.pkl`, db는 `{path}/data.db`. 이름 규칙 `^[a-z][a-z0-9_]*$`(`check_data_name` — 대소문자 무시 파일시스템 때문에 소문자만). 번호는 **v1부터**(Pipeline의 v0 같은 "빈 상태"가 데이터엔 없다), `MAX+1`이라 지운 번호는 재사용 안 됨
+- 파일은 `{path}/{name}/v{n}.pkl`, db는 `{path}/data.db`. 이름 규칙은 `_common.check_name`. 번호는 **v1부터**(Pipeline의 v0 같은 "빈 상태"가 데이터엔 없다), `MAX+1`이라 지운 번호는 재사용 안 됨
 - **`set(name, data, note=None)`**: 최신 버전을 읽어 `DataWrapper.diff_from`으로 **값 비교**. 아무것도 안 다르면 **최신 번호를 그대로 반환하고 아무것도 안 쓴다**(`PipelineBuilder.build()`와 같은 규칙 — prep을 다시 돌려도 버전이 안 쌓임)
 - **`since`(컬럼별)**: 그 컬럼의 지금 값이 몇 번 버전부터인가. 새 버전에서 바뀐/추가된 컬럼은 새 번호, 나머지는 이전 `since`를 물려받는다. **행이 바뀌면 전 컬럼이 새 번호**. `rows_since`는 행 정체성의 같은 값
   - 그래서 두 버전 사이의 변화(`diff(name, old, new)`, `diff_from`과 같은 모양)를 **데이터를 안 읽고** `since` 비교만으로 답한다 — 건너뛴 버전(v2→v5)도 diff를 이어붙일 필요 없이 정확. 별도 diff 컬럼을 두지 않는 이유(한 사실은 한 곳)

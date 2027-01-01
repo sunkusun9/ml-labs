@@ -2,12 +2,22 @@
 import json
 import os
 import pickle as pkl
+import re
 import sqlite3
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
 PIPELINE_FILE = 'pipeline.pkl'
+_NAME_RE = re.compile(r'[a-z][a-z0-9_]{0,99}')
+
+
+def check_name(name, kind):
+    if not isinstance(name, str) or not _NAME_RE.fullmatch(name):
+        raise ValueError(
+            f"Invalid {kind} name {name!r}: use lowercase letters, digits and "
+            f"underscores, starting with a letter, 100 characters at most"
+        )
 
 
 @contextmanager

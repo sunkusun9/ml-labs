@@ -15,8 +15,8 @@ from ._lock import operation
 from ._pipeline import Pipeline, data_edges_stale
 from ._runner import Runner
 from ._serialize import _obj_to_ref, serialize_value
-from ._common import (note_unused_gpu, resolve_common_status, require_built_pipeline,
-                      require_published_pipeline)
+from ._common import (check_name, note_unused_gpu, resolve_common_status,
+                      require_built_pipeline, require_published_pipeline)
 
 
 class TrainFold:
@@ -100,6 +100,7 @@ class Trainer(TrainerQueries, Runner):
 
     def __init__(self, path, name, datastore, data, data_version=None, splitter=None,
                  splitter_params=None, cache=None, code=None):
+        check_name(name, 'Trainer')
         self._set_up(path, name, datastore, data, data_version, splitter, splitter_params,
                      cache, code)
         self.pipeline = Pipeline.empty()

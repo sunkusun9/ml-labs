@@ -199,12 +199,12 @@ class TestReferences:
         assert ids('@issue:1') == [2]
 
     def test_what_is_and_is_not_a_reference(self, project):
-        project.set_experimenter('한글 이름', 'train', sp=ShuffleSplit(1, random_state=0))
+        project.probes.run('한글', results)
         text = ('@trial:b16이 좋다. @someone me@trial:zzz `@trial:zzz`\n\n'
-                '```python\n@trial:zzz\n```\n\n@exp:{한글 이름}')
+                '```python\n@trial:zzz\n```\n\n@probe:{한글/1}')
         project.issues.add('t', text)
         issue = project.issues.get(1)
-        assert issue.refs == ['@trial:b16', '@exp:{한글 이름}']
+        assert issue.refs == ['@trial:b16', '@probe:{한글/1}']
         assert issue.text == text
         with pytest.raises(ValueError, match='braces'):
             project.issues.note(1, '@trial:한글')

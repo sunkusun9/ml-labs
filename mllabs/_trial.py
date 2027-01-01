@@ -1,9 +1,10 @@
 from itertools import product
 
+from ._common import check_name
 from ._edge_dsl import referenced_nodes
 from ._pipeline import (
     ProcessorSpec, _validate_processor, _validate_adapter, _validate_params,
-    _validate_run_name, _combine_edges,
+    _combine_edges,
 )
 from ._serialize import same_value
 
@@ -156,7 +157,7 @@ class Trial:
                  src_trial=None, grp=None):
         if processor is None and grp is None:
             raise TypeError(f"Trial {name!r} needs a processor, or a grp to inherit one from")
-        _validate_run_name(name, 'Trial')
+        check_name(name, 'Trial')
         where = f"Trial {name!r}"
         _validate_processor(processor, where)
         _validate_adapter(adapter, where)

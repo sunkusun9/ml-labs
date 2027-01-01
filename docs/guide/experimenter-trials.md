@@ -120,7 +120,7 @@ Keep hand-written names clear of that `{prefix}{number}` form: a minted name doe
 !!! warning "A Trial's name is its identity"
     `TrialStore` is project-wide and keyed by name, so a name is what history, results and every run's reference to it all hang on. Give a new configuration a new name.
 
-    A name is made of lowercase letters, digits and `_`, starts with a letter and has 100 characters at most. The same holds for a Predictor.
+    A name is made of lowercase letters, digits and `_`, starts with a letter and has 100 characters at most. The same holds for a Predictor, Experimenter, Trainer, Collector and dataset.
 
 A name that already ran successfully somewhere is frozen — `set_trial` raises rather than redefine it. The history is keyed by name and the model of a Trial is not kept, so a redefinition would silently leave the old results describing a definition that never produced them. Change one by giving it a new name, or `project.remove_trial(name)` to give up the results with it.
 

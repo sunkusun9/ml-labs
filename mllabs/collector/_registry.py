@@ -6,6 +6,7 @@ from pathlib import Path
 from ._collect_hist import CollectHist
 from ._store import CollectorEntity, CollectorStore, _validate_collector, _validate_connector
 from .._code import pin_params, pin_spec
+from .._common import check_name
 from .._lock import operation
 from .._serialize import resolve_processor, resolve_instance, resolve_ref_values
 from .._pipeline import _validate_params
@@ -151,6 +152,7 @@ class Collectors:
             TypeError: If *collector*/*connector*/*params* hold a live object
                 rather than plain data or a ref spec.
         """
+        check_name(name, 'Collector')
         where = f"set_collector({name!r})"
         _validate_collector(collector, where)
         _validate_connector(connector, where)

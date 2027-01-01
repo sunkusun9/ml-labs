@@ -4,7 +4,7 @@ import pandas as pd
 import pytest
 from sklearn.model_selection import KFold
 
-from mllabs import PipelineBuilder, Predictor, Project, Trial
+from mllabs import Experimenter, PipelineBuilder, Predictor, Project, Trainer, Trial
 from mllabs._data_wrapper import unwrap
 from mllabs._edge_dsl import parse, unparse
 
@@ -171,3 +171,33 @@ class TestBuild:
 @pytest.mark.parametrize('text', ['* - ({a} + {b})', '{a} + ({b} & *)', 'n:(* - (A.* + {b}))', '* - {a} + {b}'])
 def test_unparse_keeps_the_meaning(text):
     assert unparse(parse(text)) == text
+
+
+BAD_NAMES = ['', '.', '..', 'a/b', 'CV', '1st', 'a-b', 'a b', '한글', 'a\n', 'a' * 101]
+
+
+class TestNamesOfFolders:
+    @pytest.mark.parametrize('name', BAD_NAMES)
+    def test_refused_before_anything_is_written(self, prj, name):
+        before = sorted(prj.path.rglob('*'))
+        with pytest.raises(ValueError, match='Invalid Experimenter name'):
+            prj.set_experimenter(name, 'd', sp=KFold(3))
+        with pytest.raises(ValueError, match='Invalid Trainer name'):
+            prj.set_trainer(name, 'd')
+        with pytest.raises(ValueError, match='Invalid dataset name'):
+            prj.datasets.set(name, pd.DataFrame({'a': [1]}))
+        assert [p for p in sorted(prj.path.rglob('*')) if p.name not in ('exp', 'trainers')] == before
+
+    @pytest.mark.parametrize('name', BAD_NAMES)
+    def test_collector(self, prj, name):
+        e = _exp(prj)
+        with pytest.raises(ValueError, match='Invalid Collector name'):
+            e.collectors.set_collector(name, 'mllabs.collector.StackingCollector', None,
+                                       params={'output_var': '*'})
+        assert e.collectors.names() == []
+
+    def test_without_a_project(self, prj, tmp_path):
+        for cls in (Experimenter, Trainer):
+            with pytest.raises(ValueError, match=f'Invalid {cls.__name__} name'):
+                cls(tmp_path / 'run', 'CV', prj.datasets, 'd')
+        assert not (tmp_path / 'run').exists()

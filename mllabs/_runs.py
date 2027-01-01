@@ -1,6 +1,7 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from ._common import check_name
 from ._directory_store import ExperimenterStore, TrainerStore
 from ._experimenter import Experimenter
 from ._lock import removing
@@ -62,6 +63,8 @@ class Runs:
 
     def set(self, name, data, data_version, pipeline_version, exist, options):
         managed = name in self.names()
+        if not managed:
+            check_name(name, self.KIND)
         if managed or self.STORE.stored_at(self.path(name)):
             if exist == 'skip' and managed:
                 return self.all()[name]
