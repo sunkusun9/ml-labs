@@ -4,7 +4,7 @@ The content of a project is one ordered document. It tells what was done and poi
 
 It is made to be changed without reading all of it: look at the table of contents, read the section you need, and change only the piece that has to change.
 
-```python
+````python
 c = project.content
 c.set_title('Fraud detection, S6E11')
 c.add('eda', 'A look at the data', summary='The share of fraud changes with each year of age')
@@ -17,10 +17,10 @@ The share of fraud jumps from one year of age to the next.
 train.groupby('age')['is_fraud'].mean().plot()
 ```
 ''')
-```
+````
 
 - A reference on a line of its own, starting at the left margin, says that the thing itself goes here: the code and result of a probe, the definition of a Trial. Inside a sentence or a list it is only mentioned.
-- References are checked and written with their number or version, as in an issue, so `@probe:value_jumps` becomes `@probe:value_jumps/1`. Running the probe again does not change what the content points to.
+- [References](issues.md#references) are checked and written with their number or version, so `@probe:value_jumps` becomes `@probe:value_jumps/1`. Running the probe again does not change what the content points to.
 - Code can be written directly as well, for what the project has no record of.
 - A section has a name, a title, a one-line summary and a list of blocks. Sections can be nested to any depth.
 - The name stays the same when sections are added or moved. The number shown in the table of contents does not.

@@ -14,7 +14,7 @@ mllabs agent install
 claude --agent ml-agent
 ```
 
-Then say what you want, for example "Predict churn from data/train.csv. The metric is ROC AUC." Keep mllabd open in the browser to follow the work.
+Then say what you want, for example "Predict churn from data/train.csv. The metric is ROC AUC." The agent starts mllabd itself. Open `http://127.0.0.1:8765` in the browser to follow the work.
 
 ## What is installed
 
@@ -25,7 +25,7 @@ Then say what you want, for example "Predict churn from data/train.csv. The metr
 | `.claude/skills/write-content` | Write or change the [content](content.md) of the project |
 | `.claude/skills/publish-notebooks` | Make notebooks from the content, run and compare them, and publish them as an [artifact](artifacts.md) |
 
-Plans and progress go into issues, and what was discovered goes into findings. So you can look at the findings to decide on the next direction, and at the issues to see how far the work is.
+Plans and progress go into [issues](issues.md), and what was discovered goes into findings. So you can look at the findings to decide on the next direction, and at the issues to see how far the work is.
 
 The agent asks before it deletes or replaces something, moves to another version, starts a run longer than about half an hour, trains the final models, or sends anything out, such as a submission.
 

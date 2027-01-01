@@ -32,6 +32,7 @@ pip install ml-labs[all]         # All optional dependencies
 - **Trainer**: Trains **Predictors** — the candidates you chose — and exports a standalone `Inferencer`
 - **Collectors**: Extensible collection — metrics, stacking outputs, model attributes, SHAP values, raw outputs — with a per-fold history of what each one did
 - **Analysis**: Leaderboards and fold aggregation over what the Collectors kept
+- **Your own code**: classes and functions kept in the project in numbered versions, so results stay with the code that made them
 - **Records of the work**: issues for the plan, probes for quick experiments, findings for what was learned, one ordered content that tells it all, and artifacts to hand out
 - **mllabd and the `mllabs` command**: read a project in the browser or the terminal, and run builds, Trials and probes as jobs
 - **ML Agent**: `mllabs agent install` adds a prompt and skills with which Claude Code works in a project with you
@@ -123,7 +124,7 @@ predictions = inferencer.process(new_df)
 Full documentation is available at **https://sunkusun9.github.io/ml-labs/**
 
 - [Concepts](https://sunkusun9.github.io/ml-labs/concepts/architecture/) — Architecture, Pipeline, State model, Data flow
-- [User Guide](https://sunkusun9.github.io/ml-labs/guide/project-pipeline/) — Project & Pipeline, edges DSL, Experimenter & Trials, Collectors, Analysis, Probes, Findings, Content, Artifacts, mllabd, ML Agent, Trainer & Predictors, Adapters, Processors, Neural Networks
+- [User Guide](https://sunkusun9.github.io/ml-labs/guide/project-pipeline/) — Project & Pipeline, edges DSL, Experimenter & Trials, Collectors, Analysis, Your own code, Probes, Issues, Findings, Content, Artifacts, mllabd, ML Agent, Trainer & Predictors, Adapters, Processors, Neural Networks
 - [Serving Guide](https://sunkusun9.github.io/ml-labs/serving/inferencer/) — Inferencer export and inference
 - [API Reference](https://sunkusun9.github.io/ml-labs/reference/) — Full API reference
 

@@ -1,6 +1,6 @@
 # mllabd
 
-mllabd shows a project in the browser and lets you write its issues.
+mllabd serves a project: you read it and write its issues in the browser, and read, write and run things with the [`mllabs` command](#the-mllabs-command).
 
 ```
 pip install ml-labs[server]
@@ -11,7 +11,7 @@ Then open `http://127.0.0.1:8765`. The folder defaults to `./prj`, and `--port` 
 
 | Screen | Shows | Writes |
 |---|---|---|
-| Issues | the list, each issue with its files, and the issues that mention it | new issues, notes, conclusions, reopening, attached files |
+| Issues | the [issues](issues.md), each with its files, and the issues that mention it | new issues, notes, conclusions, reopening, attached files |
 | Findings | the [findings](findings.md) by status, tag or word, each with its evidence | nothing |
 | Content | the [content](content.md) by section, with a word search; the probes and Trials it refers to are shown in place | nothing |
 | Artifacts | the [artifacts](artifacts.md) and their versions, with tables, figures and files to download, and which of their sections changed since | nothing |
@@ -25,7 +25,7 @@ Then open `http://127.0.0.1:8765`. The folder defaults to `./prj`, and `--port` 
 | Trainers | the Predictors of each Trainer, their status and the Trial they came from | nothing |
 | Environment | CPU threads, memory, GPUs and library versions of the computer mllabd runs on | nothing |
 
-- References such as `@issue:3`, `@trial:b16` and `@node:std/v3` are links to the screen that shows them. Those screens list the findings and issues that mention them.
+- [References](issues.md#references) such as `@issue:3`, `@trial:b16` and `@node:std/v3` are links to the screen that shows them. Those screens list the findings and issues that mention them.
 - The Trial list shows the mean test score of each `MetricCollector`. A Trial with fewer scored folds than the Experimenter has is sorted below the others. Click a column to sort by it; mllabd cannot know whether a lower score is better.
 - The screens read the project's records only. No dataset or model is loaded.
 - A reference you write is checked as in `project.issues`: a name the project does not have is refused, and the text stays in the box.
@@ -45,14 +45,30 @@ While mllabd runs, the `mllabs` command asks it about the project from a termina
 
 ```
 mllabs status                          # what is built, run and outdated
-mllabs ls trials --exp cv              # also issues, probes, experimenters, datasets, pipelines, trainers
+mllabs ls trials --exp cv              # Trials, with their scores and status
+mllabs ls issues --ref trial:b16       # issues that mention something; findings too
 mllabs show trial:b16                  # any reference: issue:3, node:std/v2, collector:cv/auc, ...
 mllabs leaderboard cv auc --params     # Trials ranked by a metric, with the params that differ
 mllabs errors --traceback              # failed nodes, Trials, Predictors and collections
 mllabs env                             # CPU threads, memory, GPUs and library versions
 ```
 
-It also writes issues:
+- `ls` lists `trials`, `issues`, `findings`, `probes`, `experimenters`, `datasets`, `pipelines`, `trainers`, `jobs`, `artifacts` and `code`.
+- `show` takes any [reference](issues.md#references), with or without the `@`, and `job:3`.
+- `leaderboard` sorts the highest score first. `--ascending` is for a metric where lower is better, `--sort valid` takes another split, and `--trial b16`, repeatable, shows only the Trials you name.
+- Every command explains its options with `--help`.
+
+`ls --status` shows only those with one status:
+
+| | Statuses |
+|---|---|
+| `trials` | `done`, `error`, `partial`, `not_started`, `mismatched` ([what they mean](project-pipeline.md#where-the-project-stands)) |
+| `issues` | `open`, `supported`, `rejected`, `inconclusive` |
+| `findings` | `tentative`, `confirmed`, `overturned` |
+| `probes` | `running`, `done`, `error` |
+| `jobs` | `queued`, `running`, `done`, `failed`, `stopped`, `interrupted` |
+
+It also writes [issues](issues.md):
 
 ```
 mllabs issue add "Shallow trees are enough" --file plot.png <<'EOF'
@@ -99,9 +115,13 @@ mllabs content search fraud age
 mllabs content add eda_age "Age" --summary "One year makes a large difference" --under eda < age.md
 mllabs content load draft.md                   # many sections at once
 mllabs content edit eda_age --old "mean()" --new "median()"
-mllabs content replace eda_age 2 < block.md    # also insert, drop, write, update, move, remove
+mllabs content replace eda_age 2 < block.md    # one block
+mllabs content insert eda_age --after 2 -m "One more paragraph."
+mllabs content move eda_age --after models     # or --under, --before
 mllabs content check
 ```
+
+`write` replaces a whole section, `drop` takes out a block, `update` changes the title or summary of a section, `remove` takes out a section, and `title` sets the title of the content.
 
 [Artifacts](artifacts.md) are published from files and copied out again:
 

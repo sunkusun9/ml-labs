@@ -20,6 +20,8 @@ Project ─────────── owns the directory layout and what is 
 - the **datasets** — a `DataStore` of named, versioned datasets that runs and Collectors refer to by `(name, version)`
 - the pipeline — one per project, with its version lifecycle
 - the `TrialStore` — every Trial definition and every fold outcome, from every Experimenter
+- the project's [own code](../guide/code.md) — classes and functions in numbered versions, which definitions name
+- the records of the work — [issues](../guide/issues.md), [probes](../guide/probes.md), [findings](../guide/findings.md), [content](../guide/content.md) and [artifacts](../guide/artifacts.md)
 - the shared `DataCache`
 - the Experimenters and Trainers it manages: `list_experimenters()` for the names, `experimenters` for the objects
 

@@ -24,6 +24,14 @@
     options:
       show_if_no_docstring: true
 
+::: mllabs.Issues
+    options:
+      show_if_no_docstring: true
+
+::: mllabs.Issue
+    options:
+      show_if_no_docstring: true
+
 ::: mllabs.Findings
     options:
       show_if_no_docstring: true
