@@ -219,7 +219,7 @@ class NodeStore(ArtifactStore):
                 Defaults to now. Distinct from ``info['started_at']`` (when
                 ``_process()`` began running): a row can be written well
                 after the run that produced it started.
-            info (dict, optional): Everything ``_process()``/``_prep_error_info``
+            info (dict, optional): Everything the run
                 produced besides ``status`` — ``build_id``,
                 ``definition``, ``started_at``, ``fit_time``, ``edges``,
                 ``train_shape``, ``warnings``, and, on failure, ``error``.
@@ -261,8 +261,8 @@ class NodeStore(ArtifactStore):
             for r in self.get_hist(node_name=node_name)
         }
 
-    def remove_hist(self, node_name=None):
-        delete_hist(self.db_path, 'node_hist', node_name=node_name)
+    def remove_hist(self, node_name=None, status=None):
+        delete_hist(self.db_path, 'node_hist', node_name=node_name, status=status)
 
     def __repr__(self):
         return f"<NodeStore {self.path}>"

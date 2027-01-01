@@ -1,11 +1,11 @@
 from functools import cached_property
 from pathlib import Path
 
-from ._common import error_payload, require_built_pipeline
+from ._common import as_names, error_payload, require_built_pipeline
 from ._edge_dsl import referenced_nodes
 from ._directory_store import ExperimenterStore, TrainerStore
-from ._pipeline import Pipeline
-from ._predictor_store import PredictorStore
+from ._pipeline import Pipeline, pipeline_edges_stale
+from ._predictor_store import ERROR, INIT, TRAINED, PredictorStore
 from ._store import NodeStore
 from .collector import CollectHist, Collectors, CollectorStore
 
@@ -106,7 +106,7 @@ class ExperimenterQueries:
         if collectors is None:
             rows = hist.get_errors()
         else:
-            rows = [row for c in self._collectors_named(collectors)
+            rows = [row for c in self.collectors.resolve(collectors)
                     for row in hist.get_errors(collector_name=c.name)]
         return [{'collector_name': r['collector_name'],
                  'node_name': r['node_name'],
@@ -116,16 +116,6 @@ class ExperimenterQueries:
                  'data_version': r['data_version'],
                  **(r['info'] or {})}
                 for r in rows]
-
-    def _collectors_named(self, collectors):
-        """Registered Collectors for a name or a list of them.
-
-        A bare string is wrapped rather than iterated — ``resolve`` takes a
-        list, so passing one name straight through would ask for its letters.
-        """
-        if isinstance(collectors, str):
-            collectors = [collectors]
-        return self.collectors.resolve(collectors)
 
     def uncollected_trials(self, collectors=None):
         """Trials a Collector matches but has no result for, per Collector.
@@ -167,7 +157,7 @@ class ExperimenterQueries:
         for r in trial_store.get_hist(experimenter=self.name, status='built'):
             built.setdefault(r['trial_name'], []).append((r['outer_idx'], r['inner_idx']))
 
-        targets = {c.name for c in self._collectors_named(collectors)}
+        targets = {c.name for c in self.collectors.resolve(collectors)}
         result = {name: [] for name in targets}
         for trial in trial_store.list_trials():
             folds = built.get(trial.name)
@@ -199,7 +189,7 @@ class ExperimenterQueries:
             a node's ``info`` (definition, edges, fit_time…) is not here — that
             is ``node_store.get_hist()``.
         """
-        node_set = None if nodes is None else set(nodes)
+        node_set = None if nodes is None else set(as_names(nodes))
         return [
             {'node_name': r['node_name'],
              'outer_idx': r['outer_idx'],
@@ -358,14 +348,10 @@ class TrainerQueries:
     def stale_nodes(self, pipeline):
         """Pipeline nodes adopting *pipeline* would reset, sorted.
 
-        The node half of what a version switch costs;
-        :meth:`retiring_predictors` is the other. They are different kinds of
-        loss and are worth asking for separately — a node comes back on the
-        next :meth:`train`, a retired Predictor does not come back at all.
-
-        Same traversal :meth:`set_pipeline` acts on, so this is a preview
-        rather than a second opinion about it. The counterpart to
-        ``Experimenter.stale_nodes``, which a Trainer had no equivalent of.
+        The node half of what a version switch costs; :meth:`stale_predictors`
+        is the other. They are different kinds of loss and are worth asking
+        for separately — a node comes back on the next :meth:`train`, a
+        Predictor is removed.
 
         Args:
             pipeline (Pipeline): The version being considered.
@@ -373,14 +359,34 @@ class TrainerQueries:
         Returns:
             list[str]: Node names, sorted.
         """
+        return self._adoption_reach(pipeline)[0]
+
+    def stale_predictors(self, pipeline):
+        """Predictors adopting *pipeline* would remove, sorted.
+
+        Those that read a stale node, or a DataSource column the two schemas
+        do not share: the inputs of their models do not exist under the new
+        definition. One that reads only what both versions define identically
+        stays, and is restamped onto the new version.
+
+        Nothing is stale while nothing is adopted.
+
+        Args:
+            pipeline (Pipeline): The version being considered.
+
+        Returns:
+            list[str]: Predictor names, sorted.
+        """
+        return self._adoption_reach(pipeline)[1]
+
+    def _adoption_reach(self, pipeline):
         require_built_pipeline(pipeline)
         if self.pipeline.is_empty:
-            return []
+            return [], []
         stale = pipeline.diff_from(self.pipeline)
-        if not stale:
-            return []
-        affected, predictor_names = self._reach_of(sorted(stale))
-        return sorted(affected - predictor_names)
+        predictors = [p.name for p in self.predictors
+                      if pipeline_edges_stale(p.edges, stale, self.pipeline, pipeline)]
+        return sorted(stale & set(self.pipeline.topo_order())), sorted(predictors)
 
     @property
     def predictors(self):
@@ -405,13 +411,15 @@ class TrainerQueries:
         return {p.name: p.get_spec() for p in self.predictors}
 
     def predictor_status(self, name):
-        """Where *name* stands: ``init`` / ``trained`` / ``retired`` /
-        ``error``, or ``None`` if it is not registered here."""
-        return self.predictor_defs.get_status(name)
+        """Where *name* stands: ``init`` / ``trained`` / ``error``, or ``None``
+        if it is not registered here."""
+        return self.predictor_statuses().get(name)
 
     def predictor_statuses(self):
         """``{name: status}`` for every registered Predictor."""
-        return self.predictor_defs.list_status()
+        states = node_states(self.predictor_store, self.predictor_names(), self._folds)
+        return {name: {BUILT: TRAINED, FAILED: ERROR}.get(state, INIT)
+                for name, (state, _) in states.items()}
 
     def _nodes_for(self, predictors):
         """Pipeline nodes *predictors* need, topologically ordered.
@@ -438,27 +446,14 @@ class TrainerQueries:
                     selected.add(source_node)
                     self._collect_upstream(pipeline, source_node, selected)
 
-    def _reach_of(self, nodes):
-        """Everything dropping *nodes* would take with it.
-
-        Returns ``(affected, predictor_names)``: the node and Predictor names
-        the drop reaches, and the set of names among them that are Predictors
-        rather than Pipeline nodes.
-
-        Split out from the dropping so that asking and doing run the same
-        traversal — :meth:`retiring_predictors` previews with it and
-        :meth:`set_pipeline` acts on it, which is what keeps a preview from
-        being a second opinion about the real thing.
-        """
-        predictor_names = set(self.predictor_names())
-        dropped = set(nodes) & set(self.pipeline.topo_order())
-        for name in list(dropped):
-            dropped |= self.pipeline.descendants(name)
-
-        # A Predictor reading a dropped node cannot keep its own artifact:
-        # the inputs that produced it are gone.
-        readers = {p.name for p in self.predictors if p.node_names() & dropped}
-        return dropped | readers | (set(nodes) & predictor_names), predictor_names
+    def _reach_of(self, names):
+        """``(nodes, predictors)`` that lose their artifacts when those of *names* go."""
+        names = set(names)
+        nodes = names & set(self.pipeline.topo_order())
+        for name in list(nodes):
+            nodes |= self.pipeline.descendants(name)
+        return nodes, {p.name for p in self.predictors
+                       if p.name in names or p.node_names() & nodes}
 
 
 class TrainerRecords(TrainerQueries):
@@ -473,4 +468,5 @@ class TrainerRecords(TrainerQueries):
         self._folds = [(i, 0) for i in range(1 if split_indices is None else len(split_indices))]
         self.pipeline = store.load_pipeline() or Pipeline.empty()
         self.node_store = NodeStore(self.path)
+        self.predictor_store = NodeStore(self.path / '__predictors')
         self.predictor_defs = PredictorStore(self.path / '__predictors')

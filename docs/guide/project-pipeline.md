@@ -115,7 +115,7 @@ An Experimenter counts every registered Trial in exactly one of:
 | `trials_not_started` | never run here — Trials are project-wide, so this includes any not meant for this Experimenter |
 | `trials_mismatched` | unfinished, and `exp()` would refuse it: defined against another pipeline version, or its finished folds are no longer reproducible |
 
-`error`, `partial` and `not_started` together are what `pending_trials(name)` lists. Two counts are separate: `trials_not_reproducible` is how many of the done Trials are [no longer reproducible](experimenter-trials.md#moving-to-another-version), and `trials_uncollected` is how many `recollect(name)` would fill. A Trainer counts its Predictors by status: `trained`, `init`, `error`, `retired`.
+`error`, `partial` and `not_started` together are what `pending_trials(name)` lists. Two counts are separate: `trials_not_reproducible` is how many of the done Trials are [no longer reproducible](experimenter-trials.md#moving-to-another-version), and `trials_uncollected` is how many `recollect(name)` would fill. A Trainer counts its Predictors by status: `trained`, `init`, `error`.
 
 It reads the records of the project only and loads no dataset. mllabd and `mllabs ls trials` show the same states.
 
@@ -288,7 +288,7 @@ report['trainers']           # {} — not touched by default
 
 Building an unchanged definition returns the version it already has, so calling it out of habit costs nothing and moves nothing.
 
-**Trainers stay out unless asked for.** The two sides do not pay the same price: an Experimenter loses node files the next `build()` makes again, while adopting on a Trainer *retires* every Predictor whose inputs changed, and that is terminal. Work moves the other way round anyway — experiment, read the results, then promote into a Trainer.
+**Trainers stay out unless asked for.** The two sides do not pay the same price: an Experimenter loses node files the next `build()` makes again, while adopting on a Trainer *removes* every Predictor whose inputs changed, model and all. The report names them under `'removed'`. Work moves the other way round anyway — experiment, read the results, then promote into a Trainer.
 
 ```python
 project.publish_pipeline(dry_run=True, trainers=True)   # price it first
@@ -311,7 +311,7 @@ project.stale_nodes()
 
 This is how a question stays a question — `stale_nodes()` and `publish_pipeline(dry_run=True)` both lean on it, so asking what an edit would cost is not what commits the edit. A draft cannot be adopted: without a number, nothing that ran against it could say what that was.
 
-The two sides answer under separate keys because `exp/{name}` and `trainers/{name}` are separate namespaces — one name can exist in both. Pass `experimenter=` or `trainer=` to narrow to exactly one, and the other side comes back empty. Both report **nodes**, which understates a Trainer: for the retirements too, use `publish_pipeline(dry_run=True, trainers=True)`.
+The two sides answer under separate keys because `exp/{name}` and `trainers/{name}` are separate namespaces — one name can exist in both. Pass `experimenter=` or `trainer=` to narrow to exactly one, and the other side comes back empty. Both report **nodes**, which understates a Trainer: for the Predictors too, use `publish_pipeline(dry_run=True, trainers=True)`.
 
 `PipelineBuilder()` constructed without a path has nowhere to publish, so `build()` raises there; `draft()` is how you get the snapshot.
 

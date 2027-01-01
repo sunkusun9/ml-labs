@@ -5,18 +5,18 @@ from ._code import CodeBundle, pin_definition, used_code
 from ._data_wrapper import wrap, unwrap, DataWrapperProvider
 from ._flow import TrainDataFlow
 from ._store import NodeStore
-from ._predictor_store import PredictorStore, INIT, TRAINED, RETIRED, ERROR
+from ._predictor_store import PredictorStore
 from ._directory_store import TrainerStore
 from ._trial import Trial
-from ._records import TrainerQueries
+from ._records import BUILT, TrainerQueries, node_states
 from ._edge_dsl import parse, eval_expr
 from ._logger import resolve_logger
 from ._lock import operation
 from ._pipeline import Pipeline, data_edges_stale
 from ._runner import Runner
 from ._serialize import _obj_to_ref, serialize_value
-from ._common import (check_name, note_unused_gpu, resolve_common_status,
-                      require_built_pipeline, require_published_pipeline)
+from ._common import (as_names, check_name, note_unused_gpu, require_built_pipeline,
+                      require_published_pipeline, resolve_common_status, unchanged_on_error)
 
 
 class TrainFold:
@@ -26,8 +26,6 @@ class TrainFold:
     NodeStore (the Trainer's own, at its own base path, so it never collides
     with an Experimenter's even while both use natural split_idx/outer_idx
     values), told apart only by ``split_idx``.
-
-    get_test_data() returns None (Trainer has no separate test set).
     """
 
     def __init__(self, split_idx, store, data, train_idx, valid_idx=None, cache=None):
@@ -42,9 +40,6 @@ class TrainFold:
                 inner_idx=0,
             )
         ]
-
-    def get_test_data(self, edges, inner_idx=0):
-        return None
 
 
 class Trainer(TrainerQueries, Runner):
@@ -104,7 +99,7 @@ class Trainer(TrainerQueries, Runner):
         self._set_up(path, name, datastore, data, data_version, splitter, splitter_params,
                      cache, code)
         self.pipeline = Pipeline.empty()
-        self.train_folds = self._make_train_folds(self._make_splits())
+        self.train_folds = self._make_train_folds(self._make_splits(self.data))
         with self._lock.hold('create', f"Trainer {name!r}"):
             self._save()
             self._mark_changed()
@@ -165,13 +160,12 @@ class Trainer(TrainerQueries, Runner):
     # split / fold setup
     # ------------------------------------------------------------------
 
-    def _make_splits(self):
+    def _make_splits(self, data):
         if self.splitter is None:
             return None
-        data_native = unwrap(self.data)
-        split_params = {'X': data_native}
+        split_params = {'X': unwrap(data)}
         for k, v in self.splitter_params.items():
-            split_params[k] = unwrap(self.data.select_columns(v))
+            split_params[k] = unwrap(data.select_columns(v))
         return [
             (train_idx, valid_idx)
             for train_idx, valid_idx in self.splitter.split(**split_params)
@@ -198,6 +192,10 @@ class Trainer(TrainerQueries, Runner):
     def _flows(self):
         return [fold.train_data_flows[0] for fold in self.train_folds]
 
+    @property
+    def _folds(self):
+        return [(flow.outer_idx, 0) for flow in self._flows]
+
     # ------------------------------------------------------------------
     # node selection
     # ------------------------------------------------------------------
@@ -220,23 +218,20 @@ class Trainer(TrainerQueries, Runner):
         definition is exactly what adopting that version is for.
 
         The Pipeline is written to this Trainer's own ``pipeline.pkl``, which
-        :meth:`load` reads back — reopening needs only this directory, never
-        a Project.
+        :meth:`load_trainer` reads back — reopening needs only this directory,
+        never a Project.
 
         Which nodes are actually selected depends on the Predictors — pass
         them to :meth:`train`.
 
-        Diffs the two Pipelines (:meth:`Pipeline.diff_from`) and resets the
-        node artifacts the change invalidated via :meth:`reset_nodes`, which
-        also cascades into any selected Predictor that reads a reset node —
-        unlike ``Experimenter.set_pipeline``, a Trainer has no notion of a
-        past execution to preserve, so a Predictor trained against a
-        since-changed node is simply stale.
+        Nodes the change reaches are reset (:meth:`stale_nodes`), and the next
+        :meth:`train` makes them again. Predictors it reaches are removed —
+        definition, models and history (:meth:`stale_predictors`): the inputs
+        of their models are gone, so the same model cannot be made again. The
+        other Predictors move onto the adopted version.
 
-        The Predictors already registered here move onto the adopted version
-        with it (see ``_restamp_predictors``): adopting is what says which
-        definition this Trainer trains against, and stranding them behind would
-        leave their artifacts deleted and unrebuildable.
+        The data is not checked here but by :meth:`train`, so that a Pipeline
+        can be adopted before the data version it was written for.
 
         Args:
             pipeline (Pipeline): Already-built, already-published Pipeline.
@@ -246,111 +241,32 @@ class Trainer(TrainerQueries, Runner):
         """
         require_built_pipeline(pipeline)
         require_published_pipeline(pipeline)
-        pipeline.check_data_compatibility(self.data)
-        # See Experimenter.set_pipeline: the empty Pipeline means nothing has
-        # been adopted, so there is nothing to invalidate against.
-        retiring = self.retiring_predictors(pipeline)
-        if not self.pipeline.is_empty:
-            stale = pipeline.diff_from(self.pipeline)
-            if stale:
-                affected, predictor_names = self._reach_of(sorted(stale))
-                self._drop_artifacts(affected, predictor_names)
+        nodes, predictors = self._adoption_reach(pipeline)
+        self._drop_artifacts(nodes, [])
+        for name in predictors:
+            self.remove_predictor(name)
         self.pipeline = pipeline
         self._store.save_pipeline(pipeline)
         self.save()
-        for name in retiring:
-            self.predictor_defs.set_status(name, RETIRED)
-        self._restamp_predictors(exclude=retiring)
+        self._restamp_predictors()
         return pipeline
 
-    def retiring_predictors(self, pipeline):
-        """Which Predictors adopting *pipeline* would retire, before adopting.
+    def _restamp_predictors(self):
+        """Move the Predictors onto the version just adopted.
 
-        The question has to be asked beforehand, because afterwards there is
-        nothing left to ask: the artifacts are gone and the only record of why
-        is the status this call decides. Same shape as
-        ``Experimenter.stale_nodes``, and for the same reason — this is the
-        code :meth:`set_pipeline` acts on, not a second opinion about it.
-
-        A Predictor is retired when the change reaches a node it reads, which
-        means the inputs that produced its artifact no longer exist under the
-        adopted definition. One that reads only nodes defined identically in
-        both versions keeps its artifact and is restamped onto the new version
-        instead: training it there would produce the same model, so claiming
-        the new version is true.
-
-        Nothing is retired twice, and adopting onto an empty Pipeline retires
-        nothing — there is no previous definition to have diverged from.
-
-        Args:
-            pipeline (Pipeline): The version being considered.
-
-        Returns:
-            list[str]: Predictor names, sorted.
-        """
-        require_built_pipeline(pipeline)
-        if self.pipeline.is_empty:
-            return []
-        stale = pipeline.diff_from(self.pipeline)
-        if not stale:
-            return []
-        affected, predictor_names = self._reach_of(sorted(stale))
-        statuses = self.predictor_defs.list_status()
-        return sorted(name for name in affected & predictor_names
-                      if statuses.get(name) != RETIRED)
-
-    def _restamp_predictors(self, exclude=()):
-        """Move the surviving Predictors onto the version just adopted.
-
-        Only the survivors. A Predictor whose artifact came through the switch
-        reads nodes defined identically in both versions, so it would train to
-        the same model under the new one and naming it is accurate. A retired
-        one is the opposite case — its inputs really did change — and it goes
-        on naming the version it was actually trained against, which is the
-        only true thing left to say about it.
+        What is left reads nodes defined identically in both versions, so it
+        would train to the same model under the new one and naming it is
+        accurate.
 
         The gate in :meth:`train` is not weakened by this, because it guards a
         different motion — a Predictor arriving from elsewhere, promoted from a
         Trial evaluated against some other version. That one is still refused,
         which is the case where training would ship something unmeasured.
-
-        Args:
-            exclude (iterable[str]): Names not to move — the ones being
-                retired by this same adoption.
         """
-        exclude = set(exclude)
-        statuses = self.predictor_defs.list_status()
-        for predictor in self.predictor_defs.list_predictors():
-            if predictor.name in exclude:
-                continue
-            if statuses.get(predictor.name) == RETIRED:
-                continue
+        for predictor in self.predictors:
             if predictor.pipeline_version != self.pipeline_version:
                 predictor.pipeline_version = self.pipeline_version
                 self.predictor_defs.register(predictor)
-
-    def _observed_status(self, name):
-        """The status implied by what is on disk right now.
-
-        Retirement is never among the answers, and cannot be: retiring drops
-        the artifacts and leaves the history rows, which is exactly what a
-        reset leaves behind too. That is the whole reason the status is
-        stored rather than derived — this method covers the other three.
-        """
-        if any(s == 'error' for s in self.predictor_store.get_status(name).values()):
-            return ERROR
-        n = len(self.train_folds)
-        built = sum(1 for i in range(n)
-                    if self.predictor_store.status(name, i, 0) == 'built')
-        return TRAINED if n and built == n else INIT
-
-    def _sync_predictor_status(self, names):
-        """Write back what training left on disk, retirement excepted."""
-        statuses = self.predictor_defs.list_status()
-        for name in names:
-            if statuses.get(name) == RETIRED:
-                continue
-            self.predictor_defs.set_status(name, self._observed_status(name))
 
     def _has_pending(self, name):
         """Whether any split of *name* still needs training."""
@@ -394,60 +310,43 @@ class Trainer(TrainerQueries, Runner):
                 return (r['info'] or {}).get('error')
         return None
 
-    def _drop_artifacts(self, affected, predictor_names):
-        """Delete the artifacts of *affected*, and forget them in every flow.
-
-        Says nothing about what it means — :meth:`reset_nodes` calls it to
-        return a Predictor to ``init`` and :meth:`set_pipeline` calls it to
-        retire one. The files removed are the same either way; the difference
-        is the status written afterwards, and whether a Job is ever built
-        again.
-        """
-        for name in affected:
+    def _drop_artifacts(self, nodes, predictors):
+        """Delete artifacts and recorded errors, and forget them in every flow."""
+        for name in nodes:
             for flow in self._flows:
-                if name in predictor_names:
-                    self.predictor_store.reset_node(name, flow.outer_idx, 0)
-                    flow.node_objs.pop(name, None)
-                    flow._node_edges.pop(name, None)
-                else:
-                    flow.reset_node(name)
+                flow.reset_node(name)
+            self.node_store.remove_hist(node_name=name, status='error')
+        for name in predictors:
+            for flow in self._flows:
+                self.predictor_store.reset_node(name, flow.outer_idx, 0)
+                flow.node_objs.pop(name, None)
+                flow._node_edges.pop(name, None)
+            self.predictor_store.remove_hist(node_name=name, status='error')
 
         if self.cache is not None:
-            self.cache.clear_nodes(affected)
+            self.cache.clear_nodes({*nodes, *predictors})
 
     @operation
     def reset_nodes(self, nodes):
-        """Drop *nodes*' artifacts so the next :meth:`train` rebuilds them.
+        """Drop the artifacts of *nodes* so the next :meth:`train` rebuilds them.
 
-        This is the initialising sense of the word, and it is deliberately
-        not the retiring one. Asking for a rebuild leaves the Pipeline
-        definition untouched, so a Predictor caught by the cascade will be fed
-        exactly the inputs it had before and would train to the same model —
-        there is nothing to end, and it goes back to ``init``.
+        Nodes below them go too, and so does every Predictor that reads one.
+        The Pipeline definition is untouched, so those Predictors keep their
+        definition and go back to ``init`` — unlike a version switch
+        (:meth:`set_pipeline`), which removes them.
 
-        A version switch is the other case, and takes the other path: there
-        the inputs really did change, the same model cannot be produced again,
-        and the Predictor is retired rather than reset (:meth:`set_pipeline`).
-        A Predictor already retired stays that way — a rebuild request is not
-        a resurrection.
+        Args:
+            nodes (str | list[str]): Node or Predictor names.
+
+        Raises:
+            KeyError: If a name is neither.
         """
-        affected,predictor_names = self._reach_of(nodes)
-        self._drop_artifacts(affected, predictor_names)
-        for name in affected & predictor_names:
-            if self.predictor_defs.get_status(name) != RETIRED:
-                self.predictor_defs.set_status(name, INIT)
-        self.save()
-
-    def _data_reach(self, version):
-        splits, nodes, old, new = self._data_change(version)
-        known = set(self.pipeline.nodes)
-        predictors = {
-            p.name for p in self.predictors
-            if splits or p.node_names() - known
-            or data_edges_stale(p.edges, nodes, old, new)
-        }
-        affected, predictor_names = self._reach_of(sorted(nodes | predictors))
-        return splits, affected, predictor_names
+        names = as_names(nodes)
+        unknown = sorted(set(names) - set(self.pipeline.topo_order())
+                         - set(self.predictor_names()))
+        if unknown:
+            raise KeyError(f"No nodes or Predictors named {unknown} on Trainer '{self.name}'")
+        self._drop_artifacts(*self._reach_of(names))
 
     def data_stale(self, version=None):
         """What moving to *version* of the dataset would invalidate, without moving.
@@ -456,9 +355,8 @@ class Trainer(TrainerQueries, Runner):
         ``DataStore.since`` alone — with Predictors in place of Trials: a
         Predictor reading a stale node or a changed column is affected, along
         with everything :meth:`reset_nodes` would cascade to. Affected
-        Predictors go back to ``init`` (retrained on the next ``train()``),
-        not ``retired`` — their definition still holds. Already retired ones
-        are left out.
+        Predictors go back to ``init`` and are retrained by the next
+        ``train()``: their definition still holds.
 
         Args:
             version (int, optional): Target version of this Trainer's dataset.
@@ -474,13 +372,11 @@ class Trainer(TrainerQueries, Runner):
         version = self.datastore.resolve_version(self.data_name, version)
         if version == self.data_version:
             return {'splits': False, 'nodes': [], 'predictors': []}
-        splits, affected, predictor_names = self._data_reach(version)
-        return {
-            'splits': splits,
-            'nodes': sorted(affected - predictor_names),
-            'predictors': sorted(n for n in affected & predictor_names
-                                 if self.predictor_defs.get_status(n) != RETIRED),
-        }
+        splits, nodes, old, new = self._data_change(version)
+        readers = {p.name for p in self.predictors
+                   if splits or data_edges_stale(p.edges, nodes, old, new)}
+        nodes, predictors = self._reach_of(nodes | readers)
+        return {'splits': splits, 'nodes': sorted(nodes), 'predictors': sorted(predictors)}
 
     @operation
     def _move_data(self, version):
@@ -490,16 +386,12 @@ class Trainer(TrainerQueries, Runner):
         data = wrap(self.datastore.get(self.data_name, version))
         self.pipeline.check_data_compatibility(data)
 
-        splits, affected, predictor_names = self._data_reach(version)
-        self._drop_artifacts(affected, predictor_names)
-        for name in plan['predictors']:
-            self.predictor_defs.set_status(name, INIT)
+        split_indices = (self._make_splits(data) if plan['splits']
+                         else self._current_split_indices())
 
-        split_indices = None if splits else self._current_split_indices()
+        self._drop_artifacts(plan['nodes'], plan['predictors'])
         self.data_version = version
         self.data = data
-        if splits:
-            split_indices = self._make_splits()
         self.train_folds = self._make_train_folds(split_indices)
         self.save()
         return plan
@@ -514,26 +406,14 @@ class Trainer(TrainerQueries, Runner):
         """Erase *name* from this Trainer entirely — definition, artifacts,
         history.
 
-        Retiring deliberately leaves all three standing: the definition is the
-        inscription on the tombstone, and the history says what ran before it.
-        They accumulate, so clearing them is a separate act with its own call
-        rather than a side effect of the switch that ended the Predictor —
-        the shape ``Project.remove_trial`` has, for the same reason.
-
-        Works on any status, not only retired ones.
+        Raises:
+            KeyError: If no such Predictor is registered here.
         """
-        self._drop_artifacts([name], {name})
+        if self.predictor_defs.get_by_name(name) is None:
+            raise KeyError(f"No Predictor named '{name}' on Trainer '{self.name}'")
+        self._drop_artifacts([], [name])
         self.predictor_store.remove_hist(node_name=name)
         self.predictor_defs.remove(name)
-        self.save()
-
-    @operation
-    def purge_retired(self):
-        """Remove every retired Predictor. Returns the names removed."""
-        names = self.predictor_defs.list_names(status=RETIRED)
-        for name in names:
-            self.remove_predictor(name)
-        return names
 
     # ------------------------------------------------------------------
     # train
@@ -551,21 +431,13 @@ class Trainer(TrainerQueries, Runner):
         A split is skipped only if its artifact is already built — the same
         disk-based test :meth:`_make_node_jobs` uses. :meth:`train` has
         already refused a definition other than the one that built it.
-
-        A retired Predictor is skipped whole. Its artifacts are gone, so the
-        disk test alone would hand it a Job for every split and train it back
-        into existence, which is precisely what retirement means not to
-        happen. Disk cannot tell that case from a reset one; the status can.
         """
         from ._executor import Job
         from .adapter import needs_gpu
 
-        statuses = self.predictor_defs.list_status()
         jobs = []
         for predictor in predictors:
             name = predictor.name
-            if statuses.get(name) == RETIRED:
-                continue
             spec = predictor.get_spec()
             need_gpu = needs_gpu(spec)
             jobs.extend(Job(name, spec, flow.outer_idx, 0, flow, need_gpu=need_gpu)
@@ -611,9 +483,9 @@ class Trainer(TrainerQueries, Runner):
         Raises:
             TypeError: If *predictors* holds a :class:`~mllabs.Trial`.
             ValueError: If a Predictor is defined against a different Pipeline
-                version than the adopted one, is retired, or has a trained
-                split under its name from a different definition. Nothing is
-                registered in any of these cases.
+                version than the adopted one, or has a trained split under its
+                name from a different definition. Nothing is registered then,
+                and the given Predictors stay as they were.
         """
         from ._tracker import LoggerExecuteTracker, NodeInfoTracker
 
@@ -621,65 +493,13 @@ class Trainer(TrainerQueries, Runner):
         pipeline = self.pipeline
         pipeline.check_data_compatibility(self.data)
 
-        statuses = self.predictor_defs.list_status()
-        if predictors is None:
-            # Resuming: retired names are not work left over, they are over.
-            predictors = [p for p in self.predictors
-                          if statuses.get(p.name) != RETIRED]
-        else:
-            by_name = {}
-            for p in predictors:
-                if isinstance(p, Trial):
-                    raise TypeError(
-                        f"train() got a Trial ({p.name!r}); promote it with "
-                        f"Predictor.from_trial(trial, experimenter=...) first"
-                    )
-                pin_definition(p, self.code)
-                if statuses.get(p.name) == RETIRED:
-                    raise ValueError(
-                        f"Predictor '{p.name}' is retired: a Pipeline version "
-                        f"switch changed the nodes it reads, so the model it "
-                        f"held cannot be produced again. Register the same "
-                        f"specification under another name to train it against "
-                        f"version {self.pipeline_version}."
-                    )
-                if by_name.setdefault(p.name, p).get_spec() != p.get_spec():
-                    raise ValueError(
-                        f"train() got two different definitions named "
-                        f"'{p.name}'. Give one of them another name."
-                    )
-                stored = self.predictor_defs.get_by_name(p.name)
-                if (stored is not None and self._has_built(p.name)
-                        and stored.get_spec() != p.get_spec()):
-                    raise ValueError(
-                        f"Predictor '{p.name}' is already trained from a "
-                        f"different definition. Give the new one another name, "
-                        f"or drop the trained model with "
-                        f"reset_nodes(['{p.name}']) first."
-                    )
-                if p.pipeline_version is None:
-                    p.pipeline_version = self.pipeline_version
-            predictors = list(by_name.values())
-        for p in predictors:
-            # Only what would actually be trained. A Predictor whose splits
-            # are all built files no Job, so its version is a record of what
-            # produced it rather than a claim about what is about to run —
-            # and after a version switch that record is deliberately left
-            # behind (see _restamp_predictors).
-            if p.pipeline_version != self.pipeline_version and self._has_pending(p.name):
-                raise ValueError(
-                    f"Predictor '{p.name}' is defined against pipeline version "
-                    f"{p.pipeline_version}, and this Trainer has adopted "
-                    f"version {self.pipeline_version}. Training it here would "
-                    f"ship a definition that was never evaluated — adopt that "
-                    f"version with set_pipeline(project.load_pipeline("
-                    f"{p.pipeline_version!r}))."
-                )
+        predictors = self.predictors if predictors is None else list(predictors)
+        with unchanged_on_error(predictors):
+            predictors = self._checked(predictors)
+            nodes = self._nodes_for(predictors)
         self.predictor_defs.register_all(predictors)
 
-        # Node staleness is settled when a Pipeline is adopted
-        # (set_pipeline); Predictor staleness is checked per job below.
-        node_jobs = self._make_node_jobs(self._nodes_for(predictors), gpu_id_list)
+        node_jobs = self._make_node_jobs(nodes, gpu_id_list)
         predictor_jobs = self._make_predictor_jobs(predictors)
 
         if not node_jobs and not predictor_jobs:
@@ -727,8 +547,44 @@ class Trainer(TrainerQueries, Runner):
         else:
             logger.info(f"Train complete: {len(target_all)} node(s)")
 
-        self._sync_predictor_status([p.name for p in predictors])
-        self.save()
+    def _checked(self, predictors):
+        by_name = {}
+        for p in predictors:
+            if isinstance(p, Trial):
+                raise TypeError(
+                    f"train() got a Trial ({p.name!r}); promote it with "
+                    f"Predictor.from_trial(trial, experimenter=...) first"
+                )
+            pin_definition(p, self.code)
+            if by_name.setdefault(p.name, p).get_spec() != p.get_spec():
+                raise ValueError(
+                    f"train() got two different definitions named "
+                    f"'{p.name}'. Give one of them another name."
+                )
+            stored = self.predictor_defs.get_by_name(p.name)
+            if (stored is not None and self._has_built(p.name)
+                    and stored.get_spec() != p.get_spec()):
+                raise ValueError(
+                    f"Predictor '{p.name}' is already trained from a "
+                    f"different definition. Give the new one another name, "
+                    f"or drop the trained model with "
+                    f"reset_nodes(['{p.name}']) first."
+                )
+            if p.pipeline_version is None:
+                p.pipeline_version = self.pipeline_version
+            # Only what would actually be trained: with every split built the
+            # version is a record of what produced it, not a claim about what
+            # is about to run.
+            if p.pipeline_version != self.pipeline_version and self._has_pending(p.name):
+                raise ValueError(
+                    f"Predictor '{p.name}' is defined against pipeline version "
+                    f"{p.pipeline_version}, and this Trainer has adopted "
+                    f"version {self.pipeline_version}. Training it here would "
+                    f"ship a definition that was never evaluated — adopt that "
+                    f"version with set_pipeline(project.load_pipeline("
+                    f"{p.pipeline_version!r}))."
+                )
+        return list(by_name.values())
 
     # ------------------------------------------------------------------
     # process
@@ -743,20 +599,35 @@ class Trainer(TrainerQueries, Runner):
 
         Yields:
             DataFrame: Concatenated Predictor outputs for each split.
+
+        Raises:
+            RuntimeError: If a registered Predictor, or a node one reads, is
+                not built in every split.
         """
-        data = wrap(data)
+        self._require_trained()
+        return self._process(wrap(data), v)
+
+    def _require_trained(self):
+        unbuilt = [n for store, names in ((self.node_store, self.selected_nodes),
+                                          (self.predictor_store, self.predictor_names()))
+                   for n, (state, _) in node_states(store, names, self._folds).items()
+                   if state != BUILT]
+        if unbuilt:
+            raise RuntimeError(
+                f"{unbuilt} are not built in every split. Run train() first, or take a "
+                f"Predictor out with remove_predictor().")
+
+    def _process(self, data, v):
         predictor_edges = {p.name: p.edges for p in self.predictors}
         for fold in self.train_folds:
             flow = fold.train_data_flows[0]
             outputs = []
             memo = {}
-            for name in self.predictor_names():
+            for name in predictor_edges:
                 if name not in flow.node_objs:
                     # A Predictor's model is in a store of its own, so the
                     # flow's own lazy load would never find it — put it in
                     # node_objs directly, which is consulted before the store.
-                    if self.predictor_store.status(name, fold.split_idx, 0) != 'built':
-                        continue
                     flow.node_objs[name] = self.predictor_store.get_obj(
                         name, fold.split_idx, 0)
                 # _resolve needs the edges too, and neither the artifact nor
@@ -809,24 +680,17 @@ class Trainer(TrainerQueries, Runner):
             RuntimeError: If any selected node is not built.
         """
         from ._inferencer import Inferencer
-        pipeline = self.pipeline
+        self._require_trained()
+        nodes, predictors = self.selected_nodes, self.predictor_names()
+        node_objs = {
+            name: [store.get_obj(name, *fold) for fold in self._folds]
+            for store, names in ((self.node_store, nodes), (self.predictor_store, predictors))
+            for name in names
+        }
 
-        all_selected = self.selected_nodes + self.predictor_names()
-        for name in all_selected:
-            if self.get_status(name) != 'built':
-                raise RuntimeError(f"Node '{name}' is not built. Run train() first.")
-
-        node_objs = {}
-        for name in all_selected:
-            store = self._store_for(name)
-            node_objs[name] = [
-                store.get_obj(name, fold.split_idx, 0) for fold in self.train_folds
-            ]
-
-        node_specs = {n: pipeline.get_node_spec(n) for n in self.selected_nodes}
+        node_specs = {n: self.pipeline.get_node_spec(n) for n in nodes}
         node_specs.update(self.predictor_specs())
-        return Inferencer(node_specs, list(self.selected_nodes), self.predictor_names(),
-                          self.get_n_splits(), node_objs, v=v,
+        return Inferencer(node_specs, nodes, predictors, self.get_n_splits(), node_objs, v=v,
                           trainer_spec=self._trainer_spec(),
                           code=CodeBundle.of(set().union(*(
                               used_code(s.processor, s.adapter, s.params)

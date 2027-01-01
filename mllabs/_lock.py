@@ -1,4 +1,5 @@
 import functools
+import inspect
 import json
 import os
 import shutil
@@ -122,9 +123,12 @@ def removing(path, owner):
 
 
 def operation(method):
+    signature = inspect.signature(method)
+
     @functools.wraps(method)
     def locked(self, *args, **kwargs):
-        with self._operation(method.__name__, kwargs.get('logger')):
+        given = signature.bind(self, *args, **kwargs).arguments
+        with self._operation(method.__name__, given.get('logger')):
             return method(self, *args, **kwargs)
     return locked
 

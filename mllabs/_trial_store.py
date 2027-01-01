@@ -33,7 +33,7 @@ Nothing on disk can disagree with that, and rerunning a fold is
 force a rerun.
 
 ``experiment_hist`` also carries an ``info`` column — everything
-``_process()``/``_prep_error_info`` produced besides ``status``
+the run produced besides ``status``
 (``build_id``, ``definition``, ``started_at``, ``fit_time``, ``edges``,
 ``train_shape``, ``warnings``, and, on failure, ``error``), JSON-encoded, recorded by
 ``TrialHistTracker``. It is a Trial's only post-mortem, and is queryable
@@ -345,7 +345,7 @@ class TrialStore(ArtifactStore):
                 Defaults to now. Distinct from ``info['started_at']`` (when
                 ``_process()`` began running): a row can be written well
                 after the run that produced it started.
-            info (dict, optional): Everything ``_process()``/``_write_prep_error``
+            info (dict, optional): Everything the run
                 produced besides ``status`` — ``build_id``,
                 ``definition``, ``started_at``, ``fit_time``, ``edges``,
                 ``train_shape``, ``warnings``, and, on failure, ``error``.

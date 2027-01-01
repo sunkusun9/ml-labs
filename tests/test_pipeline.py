@@ -1107,7 +1107,7 @@ class TestCheckDataCompatibility:
         with pytest.raises(ValueError, match='missing_col'):
             e.build()
 
-    def test_trainer_select_head_raises_on_missing_column(self, tmp_path, sample_data):
+    def test_trainer_train_raises_on_missing_column(self, tmp_path, sample_data):
         from mllabs._trainer import Trainer
         from mllabs._cache import DataCache
         from mllabs import DataStore
@@ -1120,8 +1120,9 @@ class TestCheckDataCompatibility:
         ds.set('train', sample_data)
         t = Trainer(name='t1', datastore=ds, data='train', path=tmp_path / 'trainer',
                     splitter=None, splitter_params={}, cache=DataCache())
+        t.set_pipeline(pl.build())
         with pytest.raises(ValueError, match='missing_col'):
-            t.set_pipeline(pl.build())
+            t.train()
 
 
 class TestDraft:

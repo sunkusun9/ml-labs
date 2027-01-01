@@ -28,7 +28,7 @@ project.set_collector('cv5', 'hits', 'project.metric.MyMetric', connector,
 | Trial | a Trial with results keeps its version. Use a new name for the new code |
 | Trial group | its Trials keep what they have. New Trials take what the group says then |
 | Collector | keeps its version. `exist='replace'` moves it and drops its results |
-| Trainer | adopting a Pipeline with the new code retires the Predictors that read the node |
+| Trainer | adopting a Pipeline with the new code removes the Predictors that read the node |
 | Probe | the record keeps the version, and running the stored code again uses that one |
 
 A [Connector](collectors.md#connector-what-a-collector-attaches-to) is the exception. `Connector(processor='project.model.Tree')` matches every version, so a Collector also gets the Trials of newer code. Name a version to match only that one.

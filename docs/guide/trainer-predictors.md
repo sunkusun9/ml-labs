@@ -37,7 +37,7 @@ t.data_stale()                       # {'splits': ..., 'nodes': [...], 'predicto
 project.update_data(trainers=True)
 ```
 
-- A Predictor reached by the change goes back to `init`, not `retired`. Its definition is unchanged, so retraining it gives the same kind of model on the new data — unlike a Pipeline version switch, where the inputs themselves changed.
+- A Predictor reached by the change goes back to `init`. Its definition is unchanged, so the next `train()` trains it on the new data — unlike a Pipeline version switch, which [removes it](#resetting-and-removing).
 - If the split inputs changed, the stored split indices are recomputed and saved.
 
 `project.update_data()` leaves Trainers alone unless asked (`trainers=True`), for the same reason `publish_pipeline` does.
@@ -55,7 +55,7 @@ project.train('final', n_jobs=2)                                 # trains whatev
 
 - the Trial has folds not built on that Experimenter, so naming it as the source would be untrue
 - the Trainer has adopted another pipeline version
-- the Trainer already holds a retired Predictor of that name, or one trained from a different definition — clear it with `t.remove_predictor(name)`
+- the Trainer already holds a Predictor of that name trained from a different definition — clear it with `t.remove_predictor(name)`
 
 Promoting the same definition again keeps what was trained. `project.train` captures native library output to `trainers/{name}/__worker_logs/`; pass `os_log=False` to leave it on the console. With `n_jobs > 1`, node workers write `worker_{i}.log` and Predictor workers `predictor_{i}.log`; `t.get_worker_logs()` returns them under `0, 1, ...` and `'predictor_0', 'predictor_1', ...`.
 
@@ -116,21 +116,18 @@ t.selected_nodes        # the Pipeline nodes those Predictors read
 
 ## Where a Predictor stands
 
-Each one carries a status, and `train()` writes back what it left on disk:
+The status of each is read from its files and history, so it is right after an interrupted `train()` too:
 
 | | |
 |---|---|
 | `init` | registered, with at least one split still to train |
 | `trained` | every split built — this is what `to_inferencer()` can ship |
-| `retired` | ended by a version switch its inputs did not survive. Terminal |
 | `error` | at least one split failed. One bad fold is a bad Predictor |
 
 ```python
 t.predictor_status('lgb_final')     # 'trained'
 t.predictor_statuses()              # {name: status}
 ```
-
-Three of the four could be read off disk, but `retired` could not: retiring drops the files and leaves the history rows standing, which is exactly what a reset leaves behind. Without the status recorded, a retired Predictor looks like one waiting to be trained, and `train()` would build it back into existence.
 
 ## Two stores, on purpose
 
@@ -144,7 +141,7 @@ Separating them tells a node from a Predictor structurally rather than by which 
 ## Checking on it
 
 ```python
-t.get_status('scale')          # 'built' / 'error' / None / 'inconsistent'
+t.get_status('scale')          # 'built' / None / 'inconsistent' (built in some splits)
 t.get_node_error('lgb_final')  # {type, message, traceback, fold} or None
 ```
 
@@ -164,7 +161,7 @@ for split_output in t.process(test_df, v='1:'):   # drop the first output column
 
 `v` is a [DSL string](edges-dsl.md) filtering the Predictor output columns. With several Predictors, their outputs are concatenated column-wise.
 
-Only `X` is read, so the data needs no target columns.
+Only `X` is read, so the data needs no target columns. Every Predictor must be trained in every split, or it raises, as `to_inferencer()` does: run `train()`, or take one out with `remove_predictor()`.
 
 ## Exporting an Inferencer
 
@@ -177,9 +174,9 @@ inf.save('inferencers/v1')
 
 See [Inferencer](../serving/inferencer.md) for serving.
 
-## Resetting, and retiring
+## Resetting, and removing
 
-Two things drop a Predictor's file, and they are not the same thing.
+Two things drop a Predictor's model, and they are not the same thing.
 
 **Resetting** is asking for a rebuild:
 
@@ -187,34 +184,35 @@ Two things drop a Predictor's file, and they are not the same thing.
 t.reset_nodes(['scale'])
 ```
 
-Downstream nodes go with it, and so does any Predictor reading one of them. The Pipeline definition is untouched, so those Predictors would train to the same model as before — they go back to `init`, and the next `train()` makes them again.
+Downstream nodes go with it, and so does any Predictor reading one of them. The Pipeline definition is untouched, so those Predictors would train to the same model as before — they go back to `init`, and the next `train()` makes them again. A name that is neither a node nor a Predictor raises `KeyError`.
 
-**Retiring** is what a version switch does:
+**Removing** is what a version switch does:
 
 ```python
 t.set_pipeline(project.load_pipeline())     # the latest
 ```
 
-Here the definitions really did change. A Predictor whose inputs are gone cannot be trained back to the model it held, so it is retired rather than reset: terminal, skipped by `train()`, and refused if you name it explicitly. Wanting the same specification again means registering it under another name, against the version that can serve it.
+Here the definitions really did change. A Predictor that reads a changed node or column cannot be trained back to the model it held, so its definition, model and history are deleted. The name is free again: promote or train a Predictor for the new version under it.
+
+Adopting does not look at the data; `train()` raises if the bound version lacks a column the Pipeline declares. So when a column is renamed, adopt the new Pipeline first and then move the data with `project.update_data(trainers=True)`.
 
 Ask before you commit to it:
 
 ```python
 candidate = project.pipeline.draft()
 
-t.stale_nodes(candidate)            # nodes that would be reset
-t.retiring_predictors(candidate)    # Predictors that would end
+t.stale_nodes(candidate)         # nodes that would be reset
+t.stale_predictors(candidate)    # Predictors that would be removed
 ```
 
 Both run the traversal `set_pipeline` acts on, so a preview cannot disagree with the effect. Afterwards there is nothing left to ask — the files are gone, and the staleness went into deciding to delete them.
 
-A Predictor that comes through the switch is **restamped** onto the adopted version: its file survived, which means the nodes it reads are defined identically in both versions, so it would train to the same model there. A retired one keeps naming the version it actually trained against, that being the only true thing left to say about it.
+A Predictor that comes through the switch is **restamped** onto the adopted version: its file survived, which means the nodes it reads are defined identically in both versions, so it would train to the same model there.
 
-Retiring leaves the definition and the history standing, as the record of what was there. Clear them when you want to:
+To remove one yourself:
 
 ```python
 t.remove_predictor('lgb_final')     # definition, files, history
-t.purge_retired()                   # every retired one; returns the names
 ```
 
 ## Samplers

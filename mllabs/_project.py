@@ -19,11 +19,11 @@ from ._code import (CodeStore, loaded_code, pickled_code, pin_definition, pin_pa
 from ._data_store import DataStore
 from ._data_wrapper import wrap
 from ._predictor import Predictor
-from ._predictor_store import ERROR, INIT, RETIRED, TRAINED
+from ._predictor_store import ERROR, INIT, TRAINED
 from ._trial import Trial, TrialGroup, resolve_trial_grp
 from ._trial_store import TrialStore
 from ._project_store import ProjectStore
-from ._common import error_payload
+from ._common import error_payload, unchanged_on_error
 from ._content import Content
 from ._artifacts import Artifacts
 from ._findings import Findings
@@ -492,9 +492,14 @@ class Project:
         holding one frozen name changes nothing at all rather than leaving
         half of itself registered. Stamping comes first for the same reason —
         an unstamped Trial and the stored one differ in a field, so comparing
-        before stamping would call every Trial changed.
+        before stamping would call every Trial changed. A refused Trial stays
+        as it was given.
         """
         trials = list(trials)
+        with unchanged_on_error(trials):
+            return self._set_trials(trials)
+
+    def _set_trials(self, trials):
         for trial in trials:
             self._stamp_version(trial)
             pin_definition(trial, self.code)
@@ -756,13 +761,12 @@ class Project:
         for name in self.list_trainers():
             t = self._trainer_records(name)
             statuses = t.predictor_statuses()
-            nodes = t._nodes_for([p for p in t.predictors if statuses[p.name] != RETIRED])
-            counts = dict.fromkeys((TRAINED, INIT, ERROR, RETIRED), 0)
+            counts = dict.fromkeys((TRAINED, INIT, ERROR), 0)
             for status in statuses.values():
                 counts[status] += 1
             trainers[name] = {
                 **bindings(t),
-                **self._node_counts(t.node_store, nodes, t._folds),
+                **self._node_counts(t.node_store, t.selected_nodes, t._folds),
                 **{f'predictors_{status}': n for status, n in counts.items()},
             }
 
@@ -979,11 +983,6 @@ class Project:
                     f"definition again under a new name."
                 )
             predictor = Predictor.from_trial(trial, experimenter=experimenter)
-            if t.predictor_status(name) == RETIRED:
-                raise ValueError(
-                    f"Predictor '{name}' is retired on Trainer '{trainer}'. "
-                    f"Clear it with remove_predictor('{name}') first."
-                )
             if t._has_built(name) and not t.predictor_defs.has(predictor):
                 raise ValueError(
                     f"Predictor '{name}' is already trained on Trainer "
@@ -1061,8 +1060,8 @@ class Project:
 
         **Nodes only, on both sides — and that understates a Trainer.** A
         node named here comes back on the next ``build()`` / ``train()``,
-        whereas adopting also retires every Predictor whose inputs changed,
-        which is terminal. For the whole price of a publish, ask
+        whereas adopting also removes every Predictor whose inputs changed.
+        For the whole price of a publish, ask
         ``publish_pipeline(dry_run=True, trainers=True)``; this stays about
         nodes, as its name says.
 
@@ -1149,7 +1148,7 @@ class Project:
                 self.trials.remove(name)
                 self.trials.remove_hist(trial_name=name)
                 for exp in experimenters:
-                    exp.remove_trial_result(name)
+                    exp._remove_trial_result(name)
 
     def remove_error_trials(self, experimenter=None):
         """Find every Trial with an errored fold and remove it entirely.
@@ -1220,10 +1219,10 @@ class Project:
         **Trainers stay out unless asked for.** The two sides do not pay the
         same price. An Experimenter loses node artifacts, which the next
         ``build()`` makes again. A Trainer loses trained models: adopting
-        retires every Predictor whose inputs changed, and retirement is
-        terminal. Work usually moves the other way round anyway — experiment,
-        read the results, then promote into a Trainer — so a publish during
-        experimentation should not reach into what has already been trained.
+        removes every Predictor whose inputs changed. Work usually moves the
+        other way round anyway — experiment, read the results, then promote
+        into a Trainer — so a publish during experimentation should not reach
+        into what has already been trained.
 
         Leaving one behind strands nothing. A Trainer keeps its own Pipeline
         copy and its Predictors carry the version they were trained against,
@@ -1239,7 +1238,7 @@ class Project:
         nothing left to ask, the artifacts being gone and the staleness
         consumed in deciding to delete them. The two losses are reported
         apart because they are not the same loss (see
-        :meth:`Trainer.retiring_predictors`).
+        :meth:`Trainer.stale_predictors`).
 
         Every run it moves is locked before anything is built, so a busy one
         refuses the whole call. Propagation itself is sequential: if one
@@ -1261,8 +1260,9 @@ class Project:
         Returns:
             dict: ``{'version', 'experimenters', 'trainers'}``, where
             ``experimenters`` is ``{name: [node...]}`` and ``trainers`` is
-            ``{name: {'nodes': [...], 'retired': [...]}}``. ``version`` is
-            ``None`` for a dry run — a draft carries no number.
+            ``{name: {'nodes': [...], 'removed': [...]}}``, the second being
+            the Predictors that are removed. ``version`` is ``None`` for a dry
+            run — a draft carries no number.
         """
         exps, chosen_trainers = self._selected(experimenters, trainers, dry_run)
         runs = [*exps.values(), *chosen_trainers.values()]
@@ -1273,7 +1273,7 @@ class Project:
                 'experimenters': {name: exp.stale_nodes(pipeline)
                                   for name, exp in exps.items()},
                 'trainers': {name: {'nodes': t.stale_nodes(pipeline),
-                                    'retired': t.retiring_predictors(pipeline)}
+                                    'removed': t.stale_predictors(pipeline)}
                              for name, t in chosen_trainers.items()},
             }
             if not dry_run:

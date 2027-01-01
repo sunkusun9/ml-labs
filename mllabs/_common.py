@@ -20,6 +20,22 @@ def check_name(name, kind):
         )
 
 
+def as_names(names):
+    return [names] if isinstance(names, str) else list(names)
+
+
+@contextmanager
+def unchanged_on_error(definitions):
+    before = [(d, {slot: getattr(d, slot) for slot in d.__slots__}) for d in definitions]
+    try:
+        yield
+    except BaseException:
+        for definition, values in before:
+            for slot, value in values.items():
+                setattr(definition, slot, value)
+        raise
+
+
 @contextmanager
 def open_db(path):
     with closing(sqlite3.connect(str(path))) as conn, conn:

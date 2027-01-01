@@ -754,15 +754,11 @@ class TestCollectorWithExperimenter:
         pd.testing.assert_series_equal(result_orig, result_loaded)
 
     def test_experimenter_reset_nodes_does_not_clear_collectors(self, built_exp):
-        """Collectors are no longer owned by Experimenter — they live in the
-        project's separate Collectors registry — so Experimenter.reset_nodes
-        (NodeStore + cache only) has no way to cascade into one. Clearing a
-        Collector's own state is a separate, explicit reset_nodes call on it."""
         mc = built_exp.e.collectors.set_collector(
             'acc', 'mllabs.MetricCollector', 'mllabs._connector.Connector', params={'output_var': None, 'metric_func': {'__callable__': 'test_collector.accuracy_metric'}})
         _run(built_exp, collectors=[mc.name])
         assert mc.has_node('dt')
-        built_exp.e.reset_nodes(['dt'])
+        built_exp.e.reset_nodes(['scaler'])
         assert mc.has_node('dt')
         mc.reset_nodes(['dt'])
         assert not mc.has_node('dt')

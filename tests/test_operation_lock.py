@@ -114,10 +114,10 @@ def test_changes_during_training_are_refused(project, hook):
         return [_refused(fn) for fn in (
             lambda: t.set_pipeline(other.load_pipeline(0)), lambda: t._move_data(1), t.train,
             lambda: t.reset_nodes(['std']), lambda: t.remove_predictor('dt'),
-            t.purge_retired, t.save, lambda: other.remove_trainer('final'))]
+            t.save, lambda: other.remove_trainer('final'))]
     calls = hook(attempts)
     project.train('final', [Predictor('dt', TREE, EDGES)], os_log=False)
-    assert len(calls[0]) == 8 and t.predictor_status('dt') == 'trained'
+    assert len(calls[0]) == 7 and t.predictor_status('dt') == 'trained'
 
 
 def test_what_stays_possible_during_a_run(project, hook):

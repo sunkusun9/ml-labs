@@ -12,7 +12,7 @@ from ._describer import desc_spec
 from ._logger import resolve_logger
 from .collector import Collectors
 from ._lock import operation
-from ._common import (check_name, note_unused_gpu, resolve_common_status,
+from ._common import (as_names, check_name, note_unused_gpu, resolve_common_status,
                       require_built_pipeline, require_published_pipeline)
 from ._pipeline import Pipeline, data_edges_stale, pipeline_edges_stale
 from ._records import ExperimenterQueries
@@ -35,8 +35,6 @@ def _same_splits(a, b):
     return len(a) == len(b) and all(np.array_equal(x, y) for x, y in zip(a, b))
 
 
-
-
 class OuterFold:
     """One outer fold: test indices and per-inner-fold TrainDataFlows.
 
@@ -48,9 +46,7 @@ class OuterFold:
     """
 
     def __init__(self, outer_idx, store, data, test_idx, train_idx_list, cache=None):
-        self.outer_idx = outer_idx
         self.test_idx = test_idx
-        self.data = data
         self.train_data_flows = [
             TrainDataFlow(
                 store=store,
@@ -62,13 +58,6 @@ class OuterFold:
             )
             for j, (train_idx, valid_idx) in enumerate(train_idx_list)
         ]
-
-    def get_data(self, data, edges, inner_idx=0):
-        return self.train_data_flows[inner_idx].get_data(data, edges)
-
-    def get_test_data(self, edges, inner_idx=0):
-        return self.train_data_flows[inner_idx].get_test(edges)
-
 
 
 class Experimenter(ExperimenterQueries, Runner):
@@ -129,7 +118,7 @@ class Experimenter(ExperimenterQueries, Runner):
         pipeline (Pipeline): The adopted Pipeline, kept as this Experimenter's own
             ``pipeline.pkl``. ``pipeline_version`` is recorded too, but only
             as provenance — it names the published version this copy was
-            taken from, and is ``None`` for an unpublished draft.
+            taken from, and is ``None`` until one is adopted.
 
     Note:
         ``build``, ``exp`` and other node-graph-aware methods use
@@ -147,8 +136,8 @@ class Experimenter(ExperimenterQueries, Runner):
         check_name(name, 'Experimenter')
         self._set_up(path, name, datastore, data, data_version, sp, sp_v,
                      splitter_params, title, cache, trial_store, code)
-        raw_splits = self._compute_splits()
-        if not _same_splits(raw_splits, self._compute_splits()):
+        raw_splits = self._compute_splits(self.data)
+        if not _same_splits(raw_splits, self._compute_splits(self.data)):
             warnings.warn(
                 f"Experimenter {name!r}: the splitter gives different folds each time it "
                 f"runs. This Experimenter keeps the folds it was created with, but creating "
@@ -178,15 +167,15 @@ class Experimenter(ExperimenterQueries, Runner):
         del fresh['_lock']
         self.__dict__.update(fresh)
 
-    def _compute_splits(self):
+    def _compute_splits(self, data):
         split_params = {}
         for k, v in self.splitter_params.items():
-            split_params[k] = unwrap(self.data.select_columns(v))
+            split_params[k] = unwrap(data.select_columns(v))
 
         raw_splits = []
-        for outer_train_idx, test_idx in self.sp.split(unwrap(self.data), **split_params):
+        for outer_train_idx, test_idx in self.sp.split(unwrap(data), **split_params):
             if self.sp_v is not None:
-                train_data = self.data.iloc(outer_train_idx)
+                train_data = data.iloc(outer_train_idx)
                 inner_split_params = {'X': unwrap(train_data)}
                 for k, v in self.splitter_params.items():
                     inner_split_params[k] = unwrap(train_data.select_columns(v))
@@ -267,7 +256,7 @@ class Experimenter(ExperimenterQueries, Runner):
                     title=meta['title'], cache=cache, trial_store=trial_store, code=code,
                     **splitters)
         exp.outer_folds = exp._make_outer_folds(
-            exp._compute_splits() if split_indices is None
+            exp._compute_splits(exp.data) if split_indices is None
             else _map_splits(lambda idx: idx.astype(np.intp), split_indices))
         exp.pipeline = store.load_pipeline() or Pipeline.empty()
         return exp
@@ -292,10 +281,8 @@ class Experimenter(ExperimenterQueries, Runner):
         anyway: an unchanged definition builds to the number it already has.
 
         The Pipeline is written to this Experimenter's own ``pipeline.pkl``,
-        which is what the constructor reads back — reopening needs only this
-        directory, never a Project. Persisting requires an
-        ``experimenter_store``; without one this Experimenter keeps the
-        Pipeline in memory only, the same way it skips saving its meta.
+        which is what :meth:`load_experimenter` reads back — reopening needs
+        only this directory, never a Project.
 
         Moving between versions diffs the two Pipelines (:meth:`Pipeline.diff_from`)
         and drops exactly the node artifacts the change invalidates: nodes
@@ -318,8 +305,7 @@ class Experimenter(ExperimenterQueries, Runner):
         require_published_pipeline(pipeline)
         stale = self.stale_nodes(pipeline)
         self._mark_trials(self.stale_trials(pipeline))
-        if stale:
-            self.reset_nodes(stale)
+        self._reset(stale)
         self.pipeline = pipeline
         self._store.save_pipeline(pipeline)
         self._store.set('pipeline_version', self.pipeline_version)
@@ -396,14 +382,13 @@ class Experimenter(ExperimenterQueries, Runner):
         data = wrap(self.datastore.get(self.data_name, version))
         self.pipeline.check_data_compatibility(data)
 
-        self._mark_trials(plan['trials'])
-        self.reset_nodes(plan['nodes'])
+        raw_splits = self._compute_splits(data) if plan['splits'] else self._current_splits()
 
-        raw_splits = None if plan['splits'] else self._current_splits()
+        self._mark_trials(plan['trials'])
+        self._reset(plan['nodes'])
         self.data_version = version
         self.data = data
-        self.outer_folds = self._make_outer_folds(
-            self._compute_splits() if raw_splits is None else raw_splits)
+        self.outer_folds = self._make_outer_folds(raw_splits)
         for collector in self.collectors:
             collector._experimenter = None
         self._save()
@@ -436,13 +421,10 @@ class Experimenter(ExperimenterQueries, Runner):
         ``TrialStore.get_status(trial_name, experimenter)``.
 
         Returns:
-            ``'built'``, ``'error'``, ``None`` (init), or ``'inconsistent'``.
+            ``'built'``, ``None`` (not built, or failed — :meth:`error_nodes`
+            tells which), or ``'inconsistent'``.
         """
-        return resolve_common_status(
-            status
-            for flow in self._flows
-            if (status := flow.status(node_name)) is not None
-        )
+        return resolve_common_status(flow.status(node_name) for flow in self._flows)
 
     @operation
     def reset_nodes(self, nodes):
@@ -459,25 +441,32 @@ class Experimenter(ExperimenterQueries, Runner):
         none to remove; :meth:`remove_trial_result` is its counterpart.
 
         Args:
-            nodes (list[str]): Node names to reset.
+            nodes (str | list[str]): Node names to reset.
 
         Returns:
-            list[str]: Every node reset, in topological order where the
-            adopted Pipeline knows it.
-        """
-        affected = set(nodes)
-        for name in nodes:
-            affected |= self.pipeline.descendants(name)
-        order = [n for n in self.pipeline.topo_order() if n in affected]
-        reset = order + sorted(affected - set(order))
+            list[str]: Every node reset, in topological order.
 
-        for name in reset:
+        Raises:
+            KeyError: If the adopted Pipeline has no node of that name.
+        """
+        affected = set(as_names(nodes))
+        order = self.pipeline.topo_order()
+        unknown = sorted(affected - set(order))
+        if unknown:
+            raise KeyError(f"No nodes named {unknown} in the adopted Pipeline")
+        for name in list(affected):
+            affected |= self.pipeline.descendants(name)
+        reset = [n for n in order if n in affected]
+        self._reset(reset)
+        return reset
+
+    def _reset(self, nodes):
+        for name in nodes:
             for flow in self._flows:
                 flow.reset_node(name)
-
+            self.node_store.remove_hist(node_name=name, status='error')
         if self.cache is not None:
-            self.cache.clear_nodes(reset)
-        return reset
+            self.cache.clear_nodes(nodes)
 
     @operation
     def remove_trial_result(self, name):
@@ -500,7 +489,23 @@ class Experimenter(ExperimenterQueries, Runner):
 
         Args:
             name (str): Trial name.
+
+        Raises:
+            KeyError: If no such Trial is defined and nothing of it is here.
         """
+        if not self._knows_trial(name):
+            raise KeyError(f"No Trial named '{name}', and no results of one on "
+                           f"Experimenter '{self.name}'")
+        self._remove_trial_result(name)
+
+    def _knows_trial(self, name):
+        if self.collectors.hist.get_hist(node_name=name):
+            return True
+        store = self.trial_store
+        return store is None or store.get_by_name(name) is not None or bool(
+            store.get_hist(trial_name=name, experimenter=self.name))
+
+    def _remove_trial_result(self, name):
         self.collectors.remove_results(name)
         if self.trial_store is not None:
             self.trial_store.remove_hist(trial_name=name, experimenter=self.name)
@@ -652,7 +657,7 @@ class Experimenter(ExperimenterQueries, Runner):
         logger = resolve_logger(logger)
         self.pipeline.check_data_compatibility(self.data)
         trial_store = self._require_trial_store()
-        targets = {c.name: c for c in self._collectors_named(collectors)}
+        targets = {c.name: c for c in self.collectors.resolve(collectors)}
 
         explicit = trials is not None
         if isinstance(trials, str):
@@ -732,7 +737,7 @@ class Experimenter(ExperimenterQueries, Runner):
         note_unused_gpu(jobs, gpu_id_list, logger)
         for c in collectors:
             c.on_attach(self)
-            c._setup(len(self.outer_folds), len(self.outer_folds[0].train_data_flows))
+            c._setup(self._fold_counts)
         n_jobs = min(n_jobs, len(jobs))
         tracker = make_tracker(LoggerExecuteTracker(len(jobs), n_jobs, logger))
 
@@ -754,6 +759,7 @@ class Experimenter(ExperimenterQueries, Runner):
         so a typo is not a silent "collected nothing" either.
         """
         if names is not None:
+            names = as_names(names)
             bad = [n for n in names if not isinstance(n, str)]
             if bad:
                 raise TypeError(
@@ -820,7 +826,7 @@ class Experimenter(ExperimenterQueries, Runner):
             if name in seen:
                 continue
             seen.add(name)
-            trial =trial_store.get_by_name(name)
+            trial = trial_store.get_by_name(name)
             if trial is None:
                 raise KeyError(
                     f"Trial '{name}' is not registered. Add it with "
@@ -860,12 +866,11 @@ class Experimenter(ExperimenterQueries, Runner):
         return self.outer_folds[o_idx].train_data_flows[i_idx].get_valid(edges)
 
     def get_test_data(self, edges, o_idx=0, i_idx=0):
-        return self.outer_folds[o_idx].get_test_data(edges, i_idx)
+        return self.outer_folds[o_idx].train_data_flows[i_idx].get_test(edges)
 
     def get_node_info(self):
         pipeline = self.pipeline
-        lines = [f"# Experiment Pipeline Summary\n"]
-        lines.append(f"- **DataSource**\n")
+        lines = ["# Experiment Pipeline Summary\n", "- **DataSource**\n"]
 
         for name in pipeline.nodes.keys():
             if name is None:

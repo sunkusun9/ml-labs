@@ -742,12 +742,11 @@ class TestTrialLeavesNoArtifact:
         exp.exp(_folds(_dt(), exp))
         assert _trial_built(project.trials, 'dt', exp)
 
-    def test_reset_nodes_on_a_trial_name_is_inert(self, exp, project):
-        """It has nothing to remove, so it cannot leave history asserting a
-        result whose artifact is gone (#127)."""
+    def test_reset_nodes_refuses_a_trial_name(self, exp, project):
         trial = _dt()
         exp.exp(_folds(trial, exp))
-        exp.reset_nodes(['dt'])
+        with pytest.raises(KeyError, match='dt'):
+            exp.reset_nodes(['dt'])
         assert set(project.trials.get_status('dt', exp.name).values()) == {'built'}
 
 

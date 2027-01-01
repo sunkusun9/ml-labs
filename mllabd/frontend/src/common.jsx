@@ -7,7 +7,7 @@ const STATUS_COLORS = {
   open: 'blue', supported: 'green', rejected: 'red', inconclusive: 'gray',
   running: 'blue', done: 'green', error: 'red', partial: 'yellow', not_started: 'gray',
   mismatched: 'orange', not_built: 'gray', empty: 'yellow',
-  built: 'green', trained: 'green', init: 'gray', retired: 'gray',
+  built: 'green', trained: 'green', init: 'gray',
   confirmed: 'green', tentative: 'yellow', overturned: 'red',
   queued: 'gray', failed: 'red', stopped: 'yellow', interrupted: 'yellow',
 }

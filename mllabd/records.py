@@ -5,9 +5,7 @@ from pathlib import Path
 
 from mllabs._code import project_imports
 from mllabs._common import error_payload
-from mllabs._directory_store import TrainerStore
 from mllabs._edge_dsl import referenced_nodes
-from mllabs._predictor_store import PredictorStore
 from mllabs._records import FAILED, MISMATCHED, NOT_STARTED, PARTIAL, TRIAL_STATES, node_states
 from mllabs._refs import format_ref
 from mllabs._serialize import serialize_value
@@ -395,16 +393,14 @@ def code(project, name, version=None):
 def trainers(project):
     result = []
     for name in project.list_trainers():
-        path = project.trainer_path(name)
-        meta = TrainerStore(path).fetch()
-        store = PredictorStore(path / '__predictors')
-        statuses = store.list_status()
+        t = project._trainer_records(name)
+        statuses = t.predictor_statuses()
         result.append({
-            **{k: meta[k] for k in ('name', 'data_name', 'data_version', 'pipeline_version')},
+            **{k: getattr(t, k) for k in ('name', 'data_name', 'data_version', 'pipeline_version')},
             'predictors': [{
                 'name': p.name, **_spec(p), 'tag': p.tag, 'status': statuses[p.name],
                 'src_trial': p.src_trial, 'src_experimenter': p.src_experimenter,
                 'pipeline_version': p.pipeline_version,
-            } for p in store.list_predictors()],
+            } for p in t.predictors],
         })
     return result

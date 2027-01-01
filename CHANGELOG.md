@@ -104,8 +104,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the definition (#204)
 - `Experimenter.build(nodes=[...])` raises `KeyError` for a node that the Pipeline
   does not have, instead of building nothing (#204)
+- **Breaking:** adopting a Pipeline in a Trainer removes the Predictors that read a
+  changed node or column: definition, model and history. They were kept as
+  `retired`, and one of them made `to_inferencer()` fail. The name can be used
+  again at once. `stale_predictors()` replaces `retiring_predictors()`, and
+  `publish_pipeline()` reports them under `'removed'` (#204)
+- **Breaking:** `reset_nodes()`, `remove_predictor()`, `remove_trial_result()` and
+  `remove_collector()` raise `KeyError` for a name that does not exist. A misspelled
+  one did nothing (#204)
+- **Breaking:** `Trainer.process()` raises when a Predictor is not trained in every
+  split. It was left out, so splits could give different columns (#204)
+- A Trainer adopts a Pipeline without looking at its data, as an Experimenter does,
+  and `train()` checks it. After a column was renamed, neither the Pipeline nor the
+  data could be moved first (#204)
+- `Experimenter.get_status()` gives `'inconsistent'` for a node built in some folds,
+  as a Trainer does. It said `'built'` (#204)
 
 ### Fixed
+
+- A Collector stores the results of every outer fold when the outer folds have
+  different numbers of inner folds. Some were lost, or stored before they were
+  complete (#204)
+- `update_data()` changes nothing when the splitter cannot split the new data. The
+  nodes were already deleted (#204)
+- The errors of a node go away when its definition changes, it is removed or it is
+  reset (#204)
+- The status of a Predictor is right after `train()` was interrupted (#204)
+- `exp()`, `recollect()`, `reset_nodes()`, `error_nodes()` and `collect_errors()` take
+  one name as a string. Some read it letter by letter (#204)
+- Trials and Predictors that `set_trials()` or `train()` refuses stay as you gave
+  them. They kept the version of the refused call (#204)
+- `train()` registers nothing when a Predictor reads a node that does not exist.
+  `project.status()` failed after that (#204)
 
 - Interrupting a run with several workers stops them at once. It used to wait
   up to 10 seconds for each (#167)
@@ -155,6 +185,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `mllabs.col.get_origin_var`, which nothing used or documented (#204)
 - `Pipeline.subset()` and `PipelineBuilder.get_parents()`, which nothing used
   (#204)
+- The `retired` state of a Predictor and `Trainer.purge_retired()` (#204)
 
 ## [0.13.0] - 2026-12-31
 
