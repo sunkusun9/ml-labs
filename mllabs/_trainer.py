@@ -827,8 +827,9 @@ class Trainer(TrainerQueries, Runner):
         return Inferencer(node_specs, list(self.selected_nodes), self.predictor_names(),
                           self.get_n_splits(), node_objs, v=v,
                           trainer_spec=self._trainer_spec(),
-                          code=CodeBundle.of(used_code(*(
-                              (s.processor, s.adapter, s.params) for s in node_specs.values()))))
+                          code=CodeBundle.of(set().union(*(
+                              used_code(s.processor, s.adapter, s.params)
+                              for s in node_specs.values()))))
 
     # ------------------------------------------------------------------
     # save / load

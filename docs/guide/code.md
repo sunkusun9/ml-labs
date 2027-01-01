@@ -40,6 +40,8 @@ MySplit = project.code.load('split').MySplit
 project.set_experimenter('cv', 'train', sp=MySplit(5))
 ```
 
+Inside a probe, write `from project import split` instead. `load()` without a version is refused there, because the record would not say which version ran.
+
 ## What a module may import
 
 - Installed packages
@@ -89,4 +91,4 @@ An [Inferencer](../serving/inferencer.md) carries the code it uses in its file.
 
 - Two projects open in one process may have the same name and version with different code. Using it raises an `ImportError`, so open them in separate processes.
 - scikit-learn starts processes of its own for `n_jobs`, as in `GridSearchCV(n_jobs=4)`, and those cannot import code of a project. Use `n_jobs` of `exp()` or `build()` instead, or run scikit-learn in threads inside your class: `with joblib.parallel_config(backend='threading')`.
-- `project` as the first part of a module name belongs to this. A package of your own with that name cannot be used in definitions of a project.
+- `project` as the first part of a module name belongs to this. A module or package of your own with that name cannot be used in definitions, and cannot be imported while a project that has code is open. Import it before that and project code fails instead, so give yours another name.

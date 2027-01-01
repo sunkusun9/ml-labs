@@ -105,6 +105,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   data or `reset_nodes()` reaches. Nodes that no registered Predictor reads were
   left out, so a Predictor added later could be trained on the output of an old
   definition. `stale_nodes()` and `data_stale()` report these nodes too (#204)
+- `project.data_bindings()` and `remove_data_version()` do not make the folder of
+  an Experimenter or Trainer again after it was deleted by hand (#204)
 - A Collector that fails under several workers logs its error and traceback, as
   it does in a single process. Only its history had them (#204)
 

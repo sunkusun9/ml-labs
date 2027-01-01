@@ -13,7 +13,7 @@ import types
 import warnings
 from pathlib import Path
 
-from ._code import local_imports, pin_imports
+from ._code import local_imports, pin_imports, unversioned_loads
 from ._common import utc_now
 from ._files import FILE_NAME_RE, numbered, write_json
 from ._pipeline import _validate_params
@@ -73,6 +73,14 @@ def _check(name, code):
         raise ValueError(
             f"Probe '{name}' uses names from outside the function: {', '.join(outside)}. "
             f"Import or define them inside it, or pass them as arguments."
+        )
+    loads = unversioned_loads(code)
+    if loads:
+        module = loads[0].strip("'")
+        raise ValueError(
+            f"Probe '{name}' loads project code without a version: {', '.join(loads)}. The "
+            f"record would not say which one ran. Import it inside the function, as in "
+            f"'from project import {module}', or give load() the version."
         )
     local = local_imports(code)
     if local:

@@ -161,6 +161,7 @@ In [`score()`](analysis.md#scoring-blends) a group's name stands for the average
 
 ```python
 project.trials.list_trials(processor='lightgbm.LGBMClassifier')
+project.trials.list_trials(processor='project.model.Tree')         # your own code, every version
 project.trials.list_trials(tag='baseline', pipeline_version=2)
 project.trials.list_trials(src_trial='lgb_base')                   # what was chained from it
 project.trials.list_trials(desc='wide')                            # substring match

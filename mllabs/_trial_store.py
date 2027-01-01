@@ -46,6 +46,7 @@ import re
 import sqlite3
 from pathlib import Path
 
+from ._code import any_version_glob
 from ._common import delete_hist, open_db, select_hist, utc_now
 from ._store import ArtifactStore
 from ._trial import Trial, TrialGroup
@@ -243,8 +244,10 @@ class TrialStore(ArtifactStore):
         substring of another (e.g. ``'b'`` inside ``'ab'``'s JSON encoding).
         """
         where, params = [], []
-        for column, value in (('name', name), ('processor', processor),
-                              ('method', method),
+        if processor is not None:
+            where.append("(processor = ? OR processor GLOB ?)")
+            params += [processor, any_version_glob(processor)]
+        for column, value in (('name', name), ('method', method),
                               ('pipeline_version', pipeline_version),
                               ('src_trial', src_trial), ('grp', grp)):
             if value is not None:

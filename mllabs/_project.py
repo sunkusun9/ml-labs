@@ -14,8 +14,8 @@ from contextlib import ExitStack, contextmanager, nullcontext
 from pathlib import Path
 
 from ._cache import DataCache
-from ._code import (CodeStore, pin_definition, pin_params, pin_spec, project_imports,
-                    used_code)
+from ._code import (CodeStore, loaded_code, pickled_code, pin_definition, pin_params, pin_spec,
+                    project_imports, used_code)
 from ._data_store import DataStore
 from ._data_wrapper import wrap
 from ._predictor import Predictor
@@ -135,8 +135,8 @@ class Project:
         from .collector import Collectors
         out = {}
         for runs in (self._experimenters, self._trainers):
-            for name in runs.names():
-                meta = runs.STORE(runs.path(name)).fetch()
+            for name, path in runs.stored():
+                meta = runs.STORE(path).fetch()
                 if meta is not None:
                     out[(runs.KIND.lower(), name)] = (meta['data_name'], meta['data_version'])
         for exp_name in self._experimenters.names():
@@ -184,35 +184,35 @@ class Project:
         from .collector import CollectorStore
 
         def of(d):
-            return used_code((d.processor, d.adapter, d.params))
+            return used_code(d.processor, d.adapter, d.params)
 
         for kind, held in (('grp', self.pipeline.grps), ('node', self.pipeline.nodes)):
             for name, d in held.items():
                 if name is not None:
                     yield kind, name, of(d)
         for row in self.list_pipeline_versions():
-            yield 'pipeline', row['version'], used_code(Path(row['path']).read_bytes())
+            yield 'pipeline', row['version'], pickled_code(Path(row['path']).read_bytes())
         for grp in self.trials.list_grps():
             yield 'trial_grp', grp.name, of(grp)
         for trial in self.trials.list_trials():
             yield 'trial', trial.name, of(trial)
         for runs in (self._experimenters, self._trainers):
-            for name in runs.names():
-                path = runs.path(name)
+            for name, path in runs.stored():
                 pipeline = path / 'pipeline.pkl'
-                yield runs.KIND.lower(), name, used_code(
-                    runs.STORE(path).splits_blob(),
-                    pipeline.read_bytes() if pipeline.is_file() else None)
-        for name in self._experimenters.names():
-            store = CollectorStore(self._experimenters.path(name) / 'collectors')
+                pickles = [runs.STORE(path).splits_blob(),
+                           pipeline.read_bytes() if pipeline.is_file() else None]
+                yield runs.KIND.lower(), name, set().union(*(pickled_code(p) for p in pickles if p))
+        for name, path in self._experimenters.stored():
+            store = CollectorStore(path / 'collectors')
             for e in store.list_entities():
                 yield 'collector', (name, e.name), used_code(
                     e.collector, e.connector, store.get_params(e.name))
-        for name in self._trainers.names():
-            for p in PredictorStore(self._trainers.path(name) / '__predictors').list_predictors():
+        for name, path in self._trainers.stored():
+            for p in PredictorStore(path / '__predictors').list_predictors():
                 yield 'predictor', (name, p.name), of(p)
         for probe in self.probes._records():
-            yield 'probe', (probe.name, probe.number), project_imports(probe.code)
+            code = probe.code
+            yield 'probe', (probe.name, probe.number), project_imports(code) | loaded_code(code)
         for c in self.code.list():
             for v in c['versions']:
                 yield 'code', (c['name'], v), project_imports(self.code.get(c['name'], v))

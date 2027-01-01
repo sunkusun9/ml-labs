@@ -23,6 +23,11 @@ class Runs:
     def names(self):
         return self.project.store.names(self.TABLE)
 
+    def stored(self):
+        """``(name, path)`` of those whose directory is still there."""
+        found = ((name, self.path(name)) for name in self.names())
+        return [(name, path) for name, path in found if self.STORE.stored_at(path)]
+
     def path(self, name):
         return self.project.path / self.FOLDER / name
 
