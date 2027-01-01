@@ -36,6 +36,7 @@ nav:
     - guide/analysis.md
     - guide/probes.md
     - guide/findings.md
+    - guide/content.md
     - guide/mllabd.md
     - guide/trainer-predictors.md
     - guide/adapters.md

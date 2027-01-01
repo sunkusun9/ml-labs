@@ -14,6 +14,7 @@ from ._predictor_store import PredictorStore
 from ._project import Project
 from ._lock import LockedError
 from ._data_store import DataStore
+from ._content import Content
 from ._findings import Finding, Findings
 from ._issues import Issue, Issues
 from ._probes import Probe, Probes
@@ -55,6 +56,7 @@ __all__ = [
     'Project',
     'LockedError',
     'DataStore',
+    'Content',
     'Finding',
     'Findings',
     'Issue',

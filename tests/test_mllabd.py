@@ -505,6 +505,50 @@ class TestClientCommand:
         client_main(['ls', 'findings', '--tag', 'other', '--project', str(project.path)])
         assert capsys.readouterr().out == 'No findings\n'
 
+    def test_describe(self, project, write, capsys):
+        write('--title', 'S6E11', '-m', '-', command='describe', stdin='사기를 **맞힌다**.\n')
+        assert write('--title', 'Fraud', command='describe', stdin='not read') == 'Fraud\n'
+        client_main(['status', '--project', str(project.path)])
+        assert capsys.readouterr().out.startswith('Fraud\npipeline v0')
+        assert write(command='describe', stdin='not read') == 'Fraud\n\n사기를 **맞힌다**.\n'
+        found = TestClient(create_app(Project(project.path)), base_url=URL).get('/api/project').json()
+        assert found['name'] == 'Fraud' and '<strong>맞힌다</strong>' in found['html']
+
+    def test_content_from_start_to_end(self, project, write):
+        def run(*args, **kw):
+            return write(*args, command='content', **kw)
+
+        assert run('toc') == 'No sections\n'
+        run('title', 'S6E11')
+        assert run('add', 'eda', '살펴보기', '--summary', '나이의 효과',
+                   stdin='나이\n\n```python\nx = 1\n```\n') == 'eda  blocks changed: 1, 2\n'
+        run('add', 'age', '나이', '--summary', 's', '--under', 'eda', '-m', '@trial:b16')
+        run('add', 'intro', '소개', '--summary', 's', '--before', 'eda')
+        shown = run('toc')
+        assert shown.startswith('S6E11\n\n1 intro') and '\n  2.1 age' in shown and '1 text, 1 code, 5 lines' in shown
+        assert 'age' not in run('toc', '--depth', '1') and run('toc', 'age').splitlines()[-1].startswith('2.1 age')
+        assert '[2] code\n```python\nx = 1\n```' in run('read', 'eda')
+        assert run('read', 'eda', '2') == '```python\nx = 1\n```\n'
+        assert run('search', 'x', '1') == 'eda [2]  살펴보기\n  1: x = 1\n'
+        assert run('edit', 'eda', '--old', 'x = 1', '--new', 'x = 2') == 'eda  blocks changed: 2\n'
+        run('insert', 'eda', '--after', '0', stdin='처음')
+        run('replace', 'eda', '2', stdin='```python\ny = 1\n```')
+        run('insert', 'eda', '-m', '끝')
+        assert run('drop', 'eda', '3') == 'eda  written\n'
+        assert project.content.read('eda').source == '처음\n\n나이\n\n```python\ny = 1\n```'
+        run('update', 'eda', '--title', 'EDA')
+        run('move', 'age', '--after', 'eda')
+        run('write', 'age', '-m', 'new')
+        run('remove', 'intro')
+        assert [(r['number'], r['name'], r['title']) for r in project.content.toc()] == [
+            ('1', 'eda', 'EDA'), ('2', 'age', '나이')]
+        assert run('check') == 'No problems\n'
+        for args, why in ((('read', 'no'), "No section 'no'"), (('read', 'eda', '9'), 'it has 2'),
+                          (('write', 'eda'), 'nothing to write'), (('update', 'eda'), 'Nothing to update'),
+                          (('replace', 'eda', '2', '-m', '```python\nx =\n```'), 'not valid Python')):
+            with pytest.raises(SystemExit, match=why):
+                run(*args)
+
     def test_an_issue_from_start_to_end(self, project, write, tmp_path, capsys):
         image, table = tmp_path / '그림.png', tmp_path / 'a.csv'
         image.write_bytes(PNG + b'\r\n--x\r\n')

@@ -76,6 +76,26 @@ mllabs finding check                           # references that are gone
 
 `update` keeps the text unless `-m` gives a new one, and `-m -` reads it from standard input. `mllabs show` lists the findings that mention what it shows.
 
+`mllabs describe` shows what the project is about, and writes it with `--title` or `-m`. In the browser, click the name of the project. In Python it is `project.describe(title, description)`:
+
+```
+mllabs describe --title "Kaggle S6E11" -m "Predict fraud. The metric is ROC AUC."
+```
+
+Keep it to what does not change, such as the task, the metric and where the data came from. Without `-m` the description is kept, and `-m -` reads it from standard input.
+
+[Content](content.md) is read and written by section and block:
+
+```
+mllabs content toc --depth 1                   # also: toc eda
+mllabs content read eda_age 2                  # one block; without the number, the section
+mllabs content search fraud age
+mllabs content add eda_age "Age" --summary "One year makes a large difference" --under eda < age.md
+mllabs content edit eda_age --old "mean()" --new "median()"
+mllabs content replace eda_age 2 < block.md    # also insert, drop, write, update, move, remove
+mllabs content check
+```
+
 And it runs things:
 
 ```

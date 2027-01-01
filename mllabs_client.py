@@ -170,6 +170,8 @@ def _counts(run, prefix):
 
 
 def _print_status(found):
+    if found['title']:
+        print(found['title'])
     pipeline = found['pipeline']
     print(f"pipeline v{pipeline['latest']}" + (', with unpublished edits' * pipeline['unpublished']))
     print('datasets ' + (', '.join(f'{n} v{v}' for n, v in found['datasets'].items()) or 'none'))
@@ -345,6 +347,69 @@ def _print_problems(kind, found):
         print(f"@{kind}:{row['id']}  {row['target']}: {row['problem']}")
     if not found:
         print('No problems')
+
+
+def _read_content(server, args):
+    if args.action == 'toc':
+        return server.get('/api/content/toc', name=args.name, depth=args.depth), _print_toc
+    if args.action == 'read':
+        found = server.get('/api/content/read', name=args.name, block=args.block)
+        if args.block is not None:
+            return found, lambda found: print(found['blocks'][0]['text'])
+        return found, _print_section
+    if args.action == 'search':
+        return server.get('/api/content/search', words=' '.join(args.words)), _print_places
+    return server.get('/api/content/check'), _print_content_problems
+
+
+def _write_content(server, args):
+    body = {k: getattr(args, k) for k in ('name', 'title', 'summary', 'under', 'after', 'before',
+                                          'block', 'old', 'new') if hasattr(args, k)}
+    if hasattr(args, 'message'):
+        body['text'] = _text(args)
+    return server.order(f'/api/content/{args.action}', body)
+
+
+def _print_toc(found):
+    if found['title']:
+        print(found['title'] + '\n')
+    top = min((s['depth'] for s in found['sections']), default=1)
+    rows = [('  ' * (s['depth'] - top) + f"{s['number']} {s['name']}", s['title'], s['summary'],
+             s['problem'] or f"{s['text']} text, {s['code']} code, {s['lines']} lines") for s in found['sections']]
+    widths = [max(map(_width, column)) for column in zip(*rows)]
+    for row in rows:
+        print('  '.join(c + ' ' * (w - _width(c)) for c, w in zip(row, widths)).rstrip())
+    if not rows:
+        print('No sections')
+
+
+def _print_section(found):
+    print(f"{found['number']} {found['name']}: {found['title']}\n{found['summary']}")
+    for block in found['blocks']:
+        print(f"\n[{block['block']}] {block['kind']}\n{block['text']}")
+
+
+def _print_places(found):
+    for row in found:
+        print(f"{row['name']}" + (f" [{row['block']}]" if row['block'] else '') + f"  {row['title']}")
+        if row['block']:
+            print('\n'.join(f"  {line['line']}: {_short(line['text'], 120)}" for line in row['lines']))
+    if not found:
+        print('Nothing found')
+
+
+def _print_content_problems(found):
+    for row in found:
+        place = (row['name'] or 'content') + (f" [{row['block']}]" if row['block'] else '')
+        print(f"{place}  {row['problem']}")
+    if not found:
+        print('No problems')
+
+
+def _print_written(found):
+    changed = found['changed']
+    print((found['name'] or 'content')
+          + (f"  blocks changed: {', '.join(map(str, changed))}" if changed else '  written'))
 
 
 def _progress(job):
@@ -565,6 +630,47 @@ def _parser():
     add('edit', 'replace a piece of the text, which has to occur once', finding, [which, replacing])
     add('search', 'find findings that have all these words', finding).add_argument('words', nargs='+')
     add('check', 'find references that are gone', finding)
+
+    describe = add('describe', 'show what the project is about, or write its title and description')
+    describe.add_argument('--title', metavar='TEXT')
+    describe.add_argument('-m', '--message', metavar='TEXT',
+                          help='the description, - for standard input; without it, it is kept')
+
+    named = argparse.ArgumentParser(add_help=False)
+    named.add_argument('name', help='name of the section')
+    blocked = argparse.ArgumentParser(add_help=False)
+    blocked.add_argument('block', type=int, help='number of the block, as shown by read')
+    said = argparse.ArgumentParser(add_help=False)
+    said.add_argument('-m', '--message', metavar='TEXT',
+                      help='Markdown, with code in ```python blocks; without it, it is read from standard input')
+    placed = argparse.ArgumentParser(add_help=False)
+    for place in ('under', 'after', 'before'):
+        placed.add_argument(f'--{place}', metavar='NAME', help=f'put it {place} this section')
+    help = "read and write the project's content: ordered sections of text and code"
+    content = commands.add_parser('content', help=help, description=help).add_subparsers(
+        dest='action', required=True, metavar='action')
+    toc = add('toc', 'the table of contents', content)
+    toc.add_argument('name', nargs='?', help='only this section and what is under it')
+    toc.add_argument('--depth', type=int, metavar='N', help='only this many levels')
+    add('read', 'print a section, or one block of it', content, [named]).add_argument(
+        'block', type=int, nargs='?', help='number of the block')
+    add('search', 'find the blocks that have all these words', content).add_argument('words', nargs='+')
+    add('check', 'find broken references, code that is not valid and files out of place', content)
+    add('title', 'set the title of the content', content).add_argument('title')
+    new = add('add', 'add a section, at the end unless told where', content, [named, said, placed])
+    new.add_argument('title')
+    new.add_argument('--summary', required=True, metavar='TEXT', help='what it says, in one line')
+    update = add('update', 'change the title or summary of a section', content, [named])
+    update.add_argument('--title', metavar='TEXT')
+    update.add_argument('--summary', metavar='TEXT')
+    add('move', 'move a section with what is under it', content, [named, placed])
+    add('remove', 'remove a section', content, [named])
+    add('write', 'write all of a section anew', content, [named, said])
+    add('edit', 'replace a piece of a section, which has to occur once', content, [named, replacing])
+    add('replace', 'put a new text in place of a block', content, [named, blocked, said])
+    add('insert', 'put in new blocks, at the end unless told where', content, [named, said]).add_argument(
+        '--after', type=int, metavar='BLOCK', help='after this block, 0 for the start')
+    add('drop', 'take out a block', content, [named, blocked])
     return parser
 
 
@@ -604,6 +710,17 @@ def _run(args):
     elif args.command == 'errors':
         found = server.get('/api/errors', experimenter=args.experimenter)
         show = lambda found: _print_errors(found, args.traceback)
+    elif args.command == 'describe' and args.title is None and args.message is None:
+        found = server.get('/api/project')
+        show = lambda found: print(f"{found['name']}\n\n{found['description'] or 'No description'}")
+    elif args.command == 'describe':
+        text = None if args.message is None else _text(args)
+        found = server.order('/api/project', {'title': args.title, 'description': text})
+        show = lambda found: print(found['title'] or 'written')
+    elif args.command == 'content' and args.action in ('toc', 'read', 'search', 'check'):
+        found, show = _read_content(server, args)
+    elif args.command == 'content':
+        found, show = _write_content(server, args), _print_written
     elif args.action == 'check':
         found = server.get(f'/api/{args.command}s/check')
         show = lambda found: _print_problems(args.command, found)

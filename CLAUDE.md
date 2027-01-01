@@ -33,6 +33,7 @@ Project(path, cache_maxsize)         경로·데이터·캐시 소유 + 관리 �
   │           ──stacking(exp, col)─► StackingAnalyzer  블렌드 채점
   ├─ issues ──Issues──►             가설·결론 기록 (issues/{id}/issue.md). `@kind:name`으로 프로젝트 객체를 가리킴
   ├─ findings ──Findings──►         알아낸 것 (findings/{id}.md). 방향을 정할 때와 콘텐츠를 쓸 때 본다
+  ├─ content ──Content──►           글과 코드로 된 문서 하나 ({폴더 이름}_content/). 절·블록 단위로 읽고 고친다
   ├─ TrialStore                     Trial 정의 + 실행 이력 (프로젝트 전역 — 결과 비교가 목적)
   ├─ ProjectStore                   이름 목록만 (experimenters / trainers)
   ├─ experimenters{name: Experimenter}   CV 실험 (exp/{name}/) — Trial을 평가
@@ -314,6 +315,17 @@ PipelineBuilder  — 가변. grps 계층, SQLite(pipeline.db), set_grp/set_node
 - `project.findings`: `add(conclusion, text, tags, status)` → 번호 / `update(id, ...)`(준 것만 바꾼다) / `edit(id, old, new)` / `get` → `Finding` / `list(status=, tag=, ref=)`(본문 없이 결론만) / `search(words)`(단어가 다 있는 것과 해당 줄) / `check()`. 삭제 메소드는 없다
 - 상태는 `tentative`/`confirmed`/`overturned`. 뒤의 둘은 결론이나 본문에 참조가 하나는 있어야 하고, 뒤집을 땐 본문을 새로 줘야 한다
 - 저장 형식, 참조 고정, `{{probe:}}`는 이슈와 같은 함수를 쓴다(`_issues.py`의 `probe_value`/`replace_once`/`broken_refs`). 첨부는 없다
+
+### Content (`_content.py`)
+프로젝트당 하나인, 순서 있는 글과 코드. 코드를 처음부터 실행하면 프로젝트가 단계별로 만들어지는 문서다. 전체를 읽지 않고 필요한 곳만 읽고 고치는 것이 목적이라 모든 메소드가 절이나 블록 단위다.
+
+- `project.content`: `toc(name=, depth=)`/`read(name, block=)` → `Section`·`Block`/`search(words)`(단어가 다 든 블록과 해당 줄)/`check()`, `set_title`/`add`/`update`/`move`/`remove`(목차), `write`/`edit`/`replace`/`insert`/`drop`(내용 — **바뀐 블록 번호를 돌려준다**)
+- 저장은 프로젝트 폴더 **옆**의 `{폴더 이름}_content/`: `content.json`(제목 + 목차 트리)과 절마다 `{name}.md`. git에 남기려고 `prj/` 밖에 두고, 이름에 폴더 이름을 넣어 나란한 두 프로젝트가 같은 콘텐츠를 가리키지 않게 한다. lock은 `{prj}/__lock`이라 콘텐츠 폴더에는 안 생긴다
+- 절은 변하지 않는 이름으로, 블록은 절 안의 번호로 가리킨다. 목차 번호는 위치에서 계산한다
+- 왼쪽 끝에서 시작하는 ` ```python ` 블록만 코드다(`parse_blocks`). 읽은 형태 그대로 쓴다 — 코드 블록을 코드 없는 글로 `replace`하면 거부한다
+- 쓸 때 새로 들어온 참조가 있는지와 코드의 문법을 검사한다. 참조에 버전을 박지 않고 `{{probe:}}`도 바꾸지 않는다
+
+`Project.describe(title=, description=)`는 `project.md`에 프로젝트 소개를 쓴다(준 것만 바꾼다). `title`/`description` property로 읽는다. `status()`에는 제목만 나온다.
 
 ### Probes (`_probes.py`)
 Trial이 아닌 빠른 실험의 코드·인자·결과를 프로젝트에 남긴다. 함수는 `def f(prj, **인자)`이고 `{이름: 값}`을 돌려준다.
@@ -1064,6 +1076,8 @@ Trial은 기록이다 — 버전이 바뀌어도 지우거나 다시 돌리지 �
                                     # 이 프로젝트가 무엇을 관리하나(멤버십). 나머지는 각자 디렉토리에
   trials.db                         # trials + experiment_hist
   issues/{id}/issue.md              # Issues — 머리말 + 본문 + 노트 + 결론. 첨부는 {id}/files/
+  project.md                        # Project.describe — 제목 + 설명
+  ../{폴더 이름}_content/           # Content — content.json + {절 이름}.md. 프로젝트 폴더 옆(git에 남긴다)
   findings/{id}.md                  # Findings — 머리말(결론·상태·태그) + 본문
   probes/{name}/{n}/                # Probes — code.py + record.json + files/
   jobs/{n}/                         # mllabd의 작업 기록 — job.json + log.txt

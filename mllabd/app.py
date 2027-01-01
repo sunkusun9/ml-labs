@@ -23,6 +23,17 @@ STATIC = Path(__file__).parent / 'static'
 HOSTS = ['127.0.0.1', 'localhost']
 SHOWN_IMAGES = {'image/png', 'image/jpeg', 'image/gif', 'image/webp'}
 TABLE_ROWS = 100
+CONTENT_WRITES = {
+    'add': (('title', 'summary', 'text', 'under', 'after', 'before'), ('title', 'summary')),
+    'update': (('title', 'summary'), ()),
+    'move': (('under', 'after', 'before'), ()),
+    'remove': ((), ()),
+    'write': (('text',), ('text',)),
+    'edit': (('old', 'new'), ('old', 'new')),
+    'replace': (('block', 'text'), ('block', 'text')),
+    'insert': (('text', 'after'), ('text',)),
+    'drop': (('block',), ('block',)),
+}
 
 _markdown = MarkdownIt('commonmark', {'html': False}).enable('table')
 
@@ -259,7 +270,49 @@ def create_app(project, token=None):
     @app.get('/api/project')
     async def about():
         path = project.path.resolve()
-        return {'name': path.name if path.name != 'prj' else path.parent.name, 'path': str(path)}
+        name = path.name if path.name != 'prj' else path.parent.name
+        text = project.description
+        return {'name': project.title or name, 'path': str(path),
+                'description': text, 'html': _markdown.render(text)}
+
+    @app.post('/api/project')
+    async def describe(body: dict = Body(...)):
+        project.describe(**_fields(body, ('title', 'description')))
+        return {'title': project.title}
+
+    @app.get('/api/content/toc')
+    async def content_toc(name: str = None, depth: int = None):
+        return {'title': project.content.title, 'folder': str(project.content.path),
+                'sections': project.content.toc(name, depth)}
+
+    @app.get('/api/content/read')
+    async def content_read(name: str, block: int = None):
+        section = project.content.read(name)
+        blocks = [{'block': i, 'kind': b.kind, 'text': b.source} for i, b in enumerate(section.blocks, 1)]
+        if block is not None:
+            project.content.read(name, block)
+            blocks = [blocks[block - 1]]
+        return {'name': name, 'number': section.number, 'title': section.title,
+                'summary': section.summary, 'blocks': blocks}
+
+    @app.get('/api/content/search')
+    async def content_search(words: str):
+        return project.content.search(words)
+
+    @app.get('/api/content/check')
+    async def content_check():
+        return project.content.check()
+
+    @app.post('/api/content/{action}')
+    async def content_write(action: str, body: dict = Body(...)):
+        if action == 'title':
+            project.content.set_title(**_fields(body, ('title',), 'title'))
+            return {'name': None, 'changed': None}
+        if action not in CONTENT_WRITES:
+            raise KeyError(f"No action {action!r}")
+        known, required = CONTENT_WRITES[action]
+        fields = _fields(body, ('name', *known), 'name', *required)
+        return {'name': fields['name'], 'changed': getattr(project.content, action)(**fields)}
 
     @app.get('/api/env')
     def env():

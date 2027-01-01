@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react'
-import { AppShell, Burger, Group, NavLink, Text } from '@mantine/core'
+import { Anchor, AppShell, Burger, Group, NavLink, Text } from '@mantine/core'
 import { useDisclosure } from '@mantine/hooks'
 import { useApi } from './api.js'
-import { Problem } from './common.jsx'
+import { Loaded, Markdown, PageTitle, Problem } from './common.jsx'
 import { IssueList, IssueNew, IssuePage } from './Issues.jsx'
 import { DatasetList, DatasetPage } from './Datasets.jsx'
 import { EnvironmentPage } from './Environment.jsx'
@@ -42,6 +42,22 @@ function useRoute(onChange) {
   return route
 }
 
+function AboutPage() {
+  const project = useApi('/api/project')
+  return (
+    <Loaded from={project}>
+      {(p) => (
+        <>
+          <PageTitle>{p.name}</PageTitle>
+          {p.html ? <Markdown html={p.html} refs={[]} />
+            : <Text c="dimmed">No description yet. Write one with: mllabs describe -m "..."</Text>}
+          <Text size="sm" c="dimmed" mt="lg" className="number wrap">{p.path}</Text>
+        </>
+      )}
+    </Loaded>
+  )
+}
+
 function Page({ parts: [section, first, second], query }) {
   if (section === 'issues' && first === 'new') return <IssueNew />
   if (section === 'issues' && first) return <IssuePage key={first} id={first} />
@@ -62,6 +78,7 @@ function Page({ parts: [section, first, second], query }) {
   if (section === 'trainers' && first) return <TrainerPage name={first} />
   if (section === 'trainers') return <TrainerList />
   if (section === 'environment') return <EnvironmentPage />
+  if (section === 'about') return <AboutPage />
   return <Problem>No such page</Problem>
 }
 
@@ -86,7 +103,7 @@ export default function App() {
       </AppShell.Header>
       <AppShell.Navbar p="sm">
         <Text fw={700} size="lg" px="sm" visibleFrom="sm">mllabd</Text>
-        <Text size="sm" c="dimmed" px="sm" mb="md" truncate title={project?.path}>{project?.name}</Text>
+        <Anchor href="#/about" size="sm" c="dimmed" px="sm" mb="md" truncate title={project?.path}>{project?.name}</Anchor>
         {SECTIONS.map(([key, label]) => (
           <NavLink key={key} href={`#/${key}`} label={label} active={route.parts[0] === key} />
         ))}

@@ -22,8 +22,9 @@ from ._trial import Trial, TrialGroup, resolve_trial_grp
 from ._trial_store import TrialStore
 from ._project_store import ProjectStore
 from ._common import error_payload
+from ._content import Content
 from ._findings import Findings
-from ._issues import Issues
+from ._issues import LOCK_WAIT, Issues, _format, _parse_head
 from ._lock import OperationLock, removing
 from ._probes import Probes
 from ._refs import ProjectRefs
@@ -78,11 +79,41 @@ class Project:
         self.analysis = ProjectAnalysis(self)
         self.issues = Issues(self)
         self.findings = Findings(self)
+        self.content = Content(self)
         self.probes = Probes(self)
         self._pipeline = None
         self._experimenters = {}
         self._trainers = {}
         self._seed_base_version()
+
+    def _about(self):
+        path = self.path / 'project.md'
+        meta, text = _parse_head(path.read_text(encoding='utf-8')) if path.is_file() else ({}, '')
+        return str(meta.get('title') or ''), text
+
+    @property
+    def title(self):
+        return self._about()[0]
+
+    @property
+    def description(self):
+        return self._about()[1]
+
+    def describe(self, title=None, description=None):
+        if title is None and description is None:
+            raise ValueError("Nothing to write: give a title or a description")
+        if title is not None and (not isinstance(title, str) or not title.strip() or '\n' in title.strip()):
+            raise ValueError("The title of a project has to be one line of text")
+        if description is not None and not isinstance(description, str):
+            raise ValueError("The description of a project has to be a string")
+        with OperationLock(self.path).hold('describe', 'project', wait=LOCK_WAIT):
+            old_title, old_text = self._about()
+            path = self.path / 'project.md'
+            tmp = path.with_name('project.md.tmp')
+            tmp.write_text(_format({'title': old_title if title is None else title.strip()},
+                                   old_text if description is None else description.strip()),
+                           encoding='utf-8')
+            tmp.replace(path)
 
     # ------------------------------------------------------------------
     # data
@@ -786,6 +817,7 @@ class Project:
             }
 
         return {
+            'title': self.title,
             'pipeline': {
                 'latest': published.version,
                 'unpublished': not _same_definition(self.pipeline.draft(), published),
