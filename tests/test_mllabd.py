@@ -22,9 +22,10 @@ from fastapi.testclient import TestClient
 
 from mllabd import environment
 from mllabd.__main__ import announced, main
-from mllabd.app import create_app, open_project
+from mllabd.app import SHOWN, create_app, open_project
 from mllabs import LockedError, Project, Trial, _issues
 from mllabs._lock import OperationLock
+from mllabs._refs import KINDS
 from mllabs_client import LISTS as client_lists, _print_values, main as client_main
 
 URL = 'http://127.0.0.1:8765'
@@ -652,6 +653,9 @@ class TestClientCommand:
         ('code:util', 'def scaled(x)'), ('code:util/v1', 'version: 1')])
     def test_show(self, run, ref, expected):
         assert expected in run('show', ref)
+
+    def test_every_kind_has_a_way_to_be_shown(self):
+        assert set(SHOWN) == set(KINDS)
 
     @pytest.mark.parametrize('ref', ['trial:no', 'issue:9', 'issue:x', 'probe:no', 'probe:p/x', 'exp:no',
                                      'node:no', 'node:std/v9', 'data:no', 'pipeline:v9', 'pipeline:1',

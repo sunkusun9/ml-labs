@@ -180,36 +180,66 @@ def _artifact(project, id, version=None):
             **_mentions(project, 'artifact', f'{id}/v{artifact.version}')}
 
 
+def _show_issue(project, target):
+    if not target.isdigit():
+        return None
+    issue = project.issues.get(int(target))
+    return {**_issue(issue), 'folder': str((issue.path / 'files').resolve()) if issue.files else None}
+
+
+def _show_probe(project, target):
+    name, _, number = target.partition('/')
+    if number and not number.isdigit():
+        raise KeyError(f"No probe record {target!r}, expected 'name/number'")
+    return _probe(project, name, int(number) if number else None)
+
+
+def _show_artifact(project, target):
+    id, version = split_version(target)
+    return _artifact(project, int(id), version)
+
+
+def _show_section(project, target):
+    section = project.content.read(target)
+    return {'number': section.number, 'title': section.title, 'summary': section.summary,
+            'text': section.source}
+
+
+SHOWN = {
+    'trial': records.trial,
+    'exp': records.experimenter,
+    'trainer': records.trainer,
+    'data': lambda project, target: records.dataset(project, *split_version(target)),
+    'code': lambda project, target: records.code(project, *split_version(target)),
+    'node': lambda project, target: records.node(project, *split_version(target)),
+    'pipeline': lambda project, target: (
+        records.pipeline(project, int(target[1:])) if target[:1] == 'v' and target[1:].isdigit() else None),
+    'collector': lambda project, target: records.collector(project, *_owned(target)),
+    'predictor': lambda project, target: records.predictor(project, *_owned(target)),
+    'issue': _show_issue,
+    'finding': lambda project, target: _finding(project, int(target)) if target.isdigit() else None,
+    'probe': _show_probe,
+    'artifact': _show_artifact,
+    'section': _show_section,
+    'file': lambda project, target: None,
+}
+
+
+def _owned(target):
+    owner, _, name = target.partition('/')
+    return owner, name
+
+
 def _show(project, ref):
     kind, target = parse_ref(ref if ref.startswith('@') else '@' + ref)
-    if kind == 'issue' and target.isdigit():
-        issue = project.issues.get(int(target))
-        found = {**_issue(issue), 'folder': str((issue.path / 'files').resolve()) if issue.files else None}
-        found.pop('html')
-    elif kind == 'finding' and target.isdigit():
-        found = _finding(project, int(target))
-        found.pop('html')
-    elif kind == 'probe':
-        name, _, number = target.partition('/')
-        if number and not number.isdigit():
-            raise KeyError(f"No probe record {target!r}, expected 'name/number'")
-        found = _probe(project, name, int(number) if number else None)
-        for value in found['values']:
-            value.pop('html', None)
-    elif kind in ('artifact', 'section'):
+    if kind == 'artifact':
         kind, target = ProjectRefs(project).pin(kind, target)
-        if kind == 'section':
-            section = project.content.read(target)
-            found = {'number': section.number, 'title': section.title, 'summary': section.summary,
-                     'text': section.source}
-        else:
-            id, version = split_version(target)
-            found = _artifact(project, int(id), version)
-            found.pop('html')
-            for item in found['items']:
-                item.pop('html', None)
-    else:
-        found = records.show(project, kind, target)
+    found = SHOWN[kind](project, target)
+    if found is None:
+        raise KeyError(f"Nothing to show for {format_ref(kind, target)}")
+    found.pop('html', None)
+    for shown in found.get('values', []) + found.get('items', []):
+        shown.pop('html', None)
     return {'ref': format_ref(kind, target), **found, **_mentions(project, kind, target)}
 
 

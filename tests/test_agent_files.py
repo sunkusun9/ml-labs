@@ -11,6 +11,7 @@ from sklearn.model_selection import KFold
 
 import mllabs_client
 from mllabs import Project, Trial
+from mllabs._refs import KINDS
 from mllabs_client import main
 
 NAMES = {'agents/ml-agent.md', 'skills/write-findings/SKILL.md', 'skills/write-content/SKILL.md',
@@ -164,6 +165,12 @@ def test_a_notebook_takes_no_reference_to_code(tmp_path, monkeypatch):
     from notebooks import Book
     with pytest.raises(ValueError, match='cannot open this reference'):
         Book(tmp_path, tmp_path / 'out').md('See @code:tree/v1')
+
+
+def test_the_notebook_script_knows_every_kind_of_reference():
+    source = (Path(SCRIPTS) / 'notebooks.py').read_text()
+    known, = re.findall(r'^REF = .*@\(\?:([a-z|]+)\):', source, re.M)
+    assert set(known.split('|')) == set(KINDS)
 
 
 def test_the_skills_name_themselves():

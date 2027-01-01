@@ -8,7 +8,7 @@ from mllabs._common import error_payload
 from mllabs._edge_dsl import referenced_nodes
 from mllabs._predictor_store import PredictorStore
 from mllabs._records import FAILED, MISMATCHED, NOT_STARTED, PARTIAL, TRIAL_STATES, node_states
-from mllabs._refs import format_ref, split_version
+from mllabs._refs import format_ref
 from mllabs._serialize import serialize_value
 from mllabs._store import NodeStore
 from mllabs._trainer_store import TrainerStore
@@ -184,35 +184,29 @@ def errors(project, experimenter=None):
     return found
 
 
-def show(project, kind, target):
-    name, version = split_version(target)
-    owner, _, item = target.partition('/')
-    if kind == 'trial':
-        return trial(project, target)
-    if kind == 'exp':
-        return experimenter(project, target)
-    if kind == 'data':
-        return dataset(project, name, version)
-    if kind == 'code':
-        return code(project, name, version)
-    if kind == 'pipeline' and target[:1] == 'v' and target[1:].isdigit():
-        return pipeline(project, int(target[1:]))
-    if kind == 'node':
-        published = pipeline(project, version)
-        rows = [{'pipeline_version': published['version'], **n}
-                for n in published['nodes'] if n['name'] == name]
-    elif kind == 'trainer':
-        rows = [t for t in trainers(project) if t['name'] == target]
-    elif kind == 'predictor':
-        rows = [p for t in trainers(project) if t['name'] == owner
-                for p in t['predictors'] if p['name'] == item]
-    elif kind == 'collector' and owner in project.list_experimenters():
-        rows = [c for c in _collected(project._experimenter_records(owner)) if c['name'] == item]
-    else:
-        rows = []
-    if not rows:
-        raise KeyError(f"Nothing to show for {format_ref(kind, target)}")
-    return rows[0]
+def _named(rows, name):
+    return next((r for r in rows if r['name'] == name), None)
+
+
+def node(project, name, version=None):
+    published = pipeline(project, version)
+    found = _named(published['nodes'], name)
+    return found and {'pipeline_version': published['version'], **found}
+
+
+def trainer(project, name):
+    return _named(trainers(project), name)
+
+
+def predictor(project, name, predictor):
+    found = trainer(project, name)
+    return found and _named(found['predictors'], predictor)
+
+
+def collector(project, experimenter, name):
+    if experimenter not in project.list_experimenters():
+        return None
+    return _named(_collected(project._experimenter_records(experimenter)), name)
 
 
 def experimenters(project):

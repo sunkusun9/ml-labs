@@ -2,9 +2,6 @@ import re
 
 from .collector import CollectorStore
 
-KINDS = ('trial', 'issue', 'data', 'pipeline', 'node', 'exp', 'trainer',
-         'collector', 'predictor', 'file', 'probe', 'finding', 'section', 'artifact', 'code')
-
 _CODE = (r'(?P<code>^[ ]{0,3}(?P<fence>`{3,}|~{3,})[^\n]*\n.*?(?:^[ ]{0,3}(?P=fence)[`~]*[ \t]*$|\Z)'
          r'|(?<!`)(?P<tick>`+)(?!`)(?:(?!\n[ \t]*\n).)+?(?<!`)(?P=tick)(?!`))')
 _NAME = r'[A-Za-z0-9_](?:[A-Za-z0-9_./\-]*[A-Za-z0-9_])?'
@@ -114,11 +111,203 @@ def ref_matches(ref, query):
     if ref == query:
         return True
     kind, target = query
-    if ref[0] == kind == 'probe':
-        return ref[1].partition('/')[0] == target
-    if ref[0] != kind or kind not in ('data', 'node', 'artifact', 'code'):
-        return False
-    return split_version(target)[1] is None and split_version(ref[1])[0] == target
+    return ref[0] == kind and KINDS[kind].any_version(ref[1]) == target
+
+
+class _Named:
+
+    def pin(self, project, target):
+        return target if self.has(project, target) else None
+
+    def any_version(self, target):
+        return None
+
+
+class _Versioned:
+
+    def pin(self, project, target):
+        name, version = split_version(target)
+        return f'{name}/v{self.version(project, name, version)}'
+
+    def get(self, project, target):
+        return self.load(project, *split_version(target))
+
+    def any_version(self, target):
+        return split_version(target)[0]
+
+
+class _Trial(_Named):
+
+    def has(self, project, target):
+        return project.trials.get_by_name(target) is not None
+
+    def get(self, project, target):
+        return project.trials.get_by_name(target)
+
+
+class _Issue(_Named):
+
+    def has(self, project, target):
+        return target.isdigit() and int(target) in project.issues
+
+    def get(self, project, target):
+        return project.issues.get(int(target))
+
+
+class _Finding(_Named):
+
+    def has(self, project, target):
+        return target.isdigit() and int(target) in project.findings
+
+    def get(self, project, target):
+        return project.findings.get(int(target))
+
+
+class _Section(_Named):
+
+    def has(self, project, target):
+        return any(r['name'] == target for r in project.content.toc())
+
+    def get(self, project, target):
+        return project.content.read(target)
+
+
+class _File(_Named):
+
+    def has(self, project, target):
+        id, _, name = target.partition('/')
+        return id.isdigit() and int(id) in project.issues and name in project.issues.get(int(id)).files
+
+    def get(self, project, target):
+        id, _, name = target.partition('/')
+        return project.issues.file(int(id), name)
+
+
+class _Pipeline(_Named):
+
+    def has(self, project, target):
+        return re.fullmatch(r'v\d+', target) and int(target[1:]) in _pipeline_versions(project)
+
+    def get(self, project, target):
+        return project.load_pipeline(int(target[1:]))
+
+
+class _Experimenter(_Named):
+
+    def has(self, project, target):
+        return target in project.list_experimenters()
+
+    def get(self, project, target):
+        return project.experimenters[target]
+
+
+class _Trainer(_Named):
+
+    def has(self, project, target):
+        return target in project.list_trainers()
+
+    def get(self, project, target):
+        return project.trainers[target]
+
+
+class _Collector(_Named):
+
+    def has(self, project, target):
+        owner, _, name = target.partition('/')
+        return (owner in project.list_experimenters()
+                and name in CollectorStore(project.exp_path(owner) / 'collectors').names())
+
+    def get(self, project, target):
+        owner, _, name = target.partition('/')
+        return project.get_collector(owner, name)
+
+
+class _Predictor(_Named):
+
+    def has(self, project, target):
+        owner, _, name = target.partition('/')
+        return (owner in project.list_trainers()
+                and name in project._trainer_records(owner).predictor_names())
+
+    def get(self, project, target):
+        owner, _, name = target.partition('/')
+        return project.trainers[owner].predictor_defs.get_by_name(name)
+
+
+class _Data(_Versioned):
+
+    def version(self, project, name, version):
+        return project.datasets.resolve_version(name, version)
+
+    def load(self, project, name, version):
+        return project.datasets.get(name, version)
+
+
+class _Code(_Versioned):
+
+    def version(self, project, name, version):
+        version = project.code.latest(name) if version is None else version
+        project.code.get(name, version)
+        return version
+
+    def load(self, project, name, version):
+        return project.code.get(name, version)
+
+
+class _Node(_Versioned):
+
+    def version(self, project, name, version):
+        if version is not None and version not in _pipeline_versions(project):
+            raise KeyError(f"No pipeline version {version}")
+        pipeline = project.load_pipeline(version)
+        if name not in pipeline.nodes:
+            raise KeyError(
+                f"No node {name!r} in pipeline v{pipeline.version}. "
+                f"A node can be referenced once it is published."
+            )
+        return pipeline.version
+
+    def load(self, project, name, version):
+        return project.load_pipeline(version).get_node_spec(name)
+
+
+class _Artifact(_Versioned):
+
+    def version(self, project, name, version):
+        if not re.fullmatch(r'[1-9][0-9]*', name):
+            raise KeyError(f"No artifact {name!r}, expected 'id' or 'id/v1'")
+        return project.artifacts.get(int(name), version).version
+
+    def load(self, project, name, version):
+        return project.artifacts.get(int(name), version)
+
+
+class _Probe:
+
+    def pin(self, project, target):
+        name, sep, number = target.partition('/')
+        if sep and not re.fullmatch(r'[1-9][0-9]*', number):
+            raise KeyError(f"No probe record {target!r}, expected 'name/number'")
+        return f'{name}/{project.probes.get(name, int(number) if sep else None).number}'
+
+    def get(self, project, target):
+        name, _, number = target.partition('/')
+        return project.probes.get(name, int(number))
+
+    def any_version(self, target):
+        return target.partition('/')[0]
+
+
+KINDS = {
+    'trial': _Trial(), 'issue': _Issue(), 'data': _Data(), 'pipeline': _Pipeline(), 'node': _Node(),
+    'exp': _Experimenter(), 'trainer': _Trainer(), 'collector': _Collector(), 'predictor': _Predictor(),
+    'file': _File(), 'probe': _Probe(), 'finding': _Finding(), 'section': _Section(),
+    'artifact': _Artifact(), 'code': _Code(),
+}
+
+
+def _pipeline_versions(project):
+    return [v['version'] for v in project.list_pipeline_versions()]
 
 
 class ProjectRefs:
@@ -127,105 +316,11 @@ class ProjectRefs:
         self._project = project
 
     def pin(self, kind, target):
-        if kind == 'data':
-            name, version = split_version(target)
-            return kind, f'{name}/v{self._project.datasets.resolve_version(name, version)}'
-        if kind == 'code':
-            name, version = split_version(target)
-            version = self._project.code.latest(name) if version is None else version
-            self._project.code.get(name, version)
-            return kind, f'{name}/v{version}'
-        if kind == 'node':
-            name, version = split_version(target)
-            pipeline = self._pipeline(version)
-            if name not in pipeline.nodes:
-                raise KeyError(
-                    f"No node {name!r} in pipeline v{pipeline.version}. "
-                    f"A node can be referenced once it is published."
-                )
-            return kind, f'{name}/v{pipeline.version}'
-        if kind == 'probe':
-            name, sep, number = target.partition('/')
-            if sep and not re.fullmatch(r'[1-9][0-9]*', number):
-                raise KeyError(f"No probe record {target!r}, expected 'name/number'")
-            record = self._project.probes.get(name, int(number) if sep else None)
-            return kind, f'{name}/{record.number}'
-        if kind == 'artifact':
-            id, version = split_version(target)
-            if not re.fullmatch(r'[1-9][0-9]*', id):
-                raise KeyError(f"No artifact {target!r}, expected 'id' or 'id/v1'")
-            return kind, f'{id}/v{self._project.artifacts.get(int(id), version).version}'
-        self._require(kind, target)
-        return kind, target
+        pinned = KINDS[kind].pin(self._project, target)
+        if pinned is None:
+            raise KeyError(f"Nothing in this project matches {format_ref(kind, target)}")
+        return kind, pinned
 
     def resolve(self, ref):
-        project = self._project
         kind, target = self.pin(*parse_ref(ref))
-        name, version = split_version(target)
-        if kind == 'trial':
-            return project.trials.get_by_name(target)
-        if kind == 'issue':
-            return project.issues.get(int(target))
-        if kind == 'finding':
-            return project.findings.get(int(target))
-        if kind == 'section':
-            return project.content.read(target)
-        if kind == 'artifact':
-            return project.artifacts.get(int(name), version)
-        if kind == 'data':
-            return project.datasets.get(name, version)
-        if kind == 'code':
-            return project.code.get(name, version)
-        if kind == 'pipeline':
-            return project.load_pipeline(int(target[1:]))
-        if kind == 'node':
-            return project.load_pipeline(version).get_node_spec(name)
-        if kind == 'exp':
-            return project.experimenters[target]
-        if kind == 'trainer':
-            return project.trainers[target]
-        owner, _, item = target.partition('/')
-        if kind == 'collector':
-            return project.get_collector(owner, item)
-        if kind == 'predictor':
-            return project.trainers[owner].predictor_defs.get_by_name(item)
-        if kind == 'probe':
-            return project.probes.get(owner, int(item))
-        return project.issues.file(int(owner), item)
-
-    def _pipeline(self, version=None):
-        if version is not None and version not in self._versions():
-            raise KeyError(f"No pipeline version {version}")
-        return self._project.load_pipeline(version)
-
-    def _versions(self):
-        return [v['version'] for v in self._project.list_pipeline_versions()]
-
-    def _require(self, kind, target):
-        project = self._project
-        owner, _, item = target.partition('/')
-        if kind == 'trial':
-            found = project.trials.get_by_name(target) is not None
-        elif kind == 'issue':
-            found = target.isdigit() and int(target) in project.issues
-        elif kind == 'finding':
-            found = target.isdigit() and int(target) in project.findings
-        elif kind == 'section':
-            found = any(r['name'] == target for r in project.content.toc())
-        elif kind == 'pipeline':
-            found = re.fullmatch(r'v\d+', target) and int(target[1:]) in self._versions()
-        elif kind == 'exp':
-            found = target in project.list_experimenters()
-        elif kind == 'trainer':
-            found = target in project.list_trainers()
-        elif kind == 'collector':
-            found = (owner in project.list_experimenters()
-                     and item in CollectorStore(project.exp_path(owner) / 'collectors').names())
-        elif kind == 'predictor':
-            found = (owner in project.list_trainers()
-                     and item in project._trainer_records(owner).predictor_names())
-        else:
-            found = (owner.isdigit() and int(owner) in project.issues
-                     and item in project.issues.get(int(owner)).files)
-        if not found:
-            raise KeyError(f"Nothing in this project matches {format_ref(kind, target)}")
+        return KINDS[kind].get(self._project, target)
