@@ -5,7 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.14.0] - 2027-01-01
+
+**`mlboard` is now `mllabd`**, and the `board` extra is `server`. It also runs
+work now, and the new `mllabs` command reads, writes and runs things in a project
+from a terminal. A project keeps what was learned, a document that tells it, what
+it hands out, and your own code.
+
+Projects written by 0.13.0 open with this version, except for Trials and
+Predictors whose names do not follow the new rule; see **Breaking** under
+**Changed**.
 
 ### Added
 
@@ -77,7 +86,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- `mlboard` is now `mllabd`, and the `board` extra is `server`: install with
+- **Breaking:** `mlboard` is now `mllabd`, and the `board` extra is `server`: install with
   `pip install ml-labs[server]` and run `mllabd ./prj`. The old names are gone
   (#167)
 - `project.status()`, `pending_trials`, `mismatched_trials`, `collect_errors`,
@@ -165,7 +174,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Names of probes and files that end with a line break are refused, and so is
   `@issue:01`, which could not be found as `@issue:1` (#204)
 - A probe value that cannot be stored leaves no half-written file (#204)
-
 - A Collector stores the results of every outer fold when the outer folds have
   different numbers of inner folds. Some were lost, or stored before they were
   complete (#204)
@@ -180,7 +188,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   them. They kept the version of the refused call (#204)
 - `train()` registers nothing when a Predictor reads a node that does not exist.
   `project.status()` failed after that (#204)
-
 - Interrupting a run with several workers stops them at once. It used to wait
   up to 10 seconds for each (#167)
 - An Experimenter keeps the folds it was created with. They were recomputed
