@@ -6,14 +6,13 @@ from pathlib import Path
 from mllabs._code import project_imports
 from mllabs._common import error_payload
 from mllabs._edge_dsl import referenced_nodes
-from mllabs._experimenter_store import ExperimenterStore
 from mllabs._predictor_store import PredictorStore
 from mllabs._refs import format_ref, split_version
 from mllabs._serialize import serialize_value
 from mllabs._store import NodeStore
 from mllabs._trainer_store import TrainerStore
 from mllabs.analysis._folds import agg_folds
-from mllabs.collector import CollectHist, CollectorStore, MetricCollector
+from mllabs.collector import MetricCollector
 
 
 def as_text(value):
@@ -52,28 +51,20 @@ def _spec(of):
     }
 
 
-def _collectors(project, experimenter):
-    path = project.exp_path(experimenter) / 'collectors'
-    return CollectorStore(path).list_entities() if (path / 'collectors.db').exists() else []
-
-
-def _metrics(project, experimenter):
-    root = project.exp_path(experimenter) / 'collectors'
+def _metrics(e):
     found = {}
-    for entity in _collectors(project, experimenter):
-        collector = MetricCollector(entity.name, None, None, None)
-        collector.path = root / entity.name if entity.path is None else root / entity.path
-        if (collector.path / 'metrics.db').exists():
-            found[entity.name] = collector
+    for name, path in e.collector_locations().items():
+        if (path / 'metrics.db').exists():
+            found[name] = MetricCollector(name, None, None, None)
+            found[name].path = path
     return found
 
 
-def _experimenter(project, name):
-    meta = ExperimenterStore(project.exp_path(name)).fetch()
-    return {**{k: meta[k] for k in ('name', 'title', 'data_name', 'data_version', 'pipeline_version')},
+def _experimenter(e):
+    return {**{k: getattr(e, k) for k in ('name', 'title', 'data_name', 'data_version', 'pipeline_version')},
             'collectors': [{'name': c.name, 'kind': c.collector.rpartition('.')[2]}
-                           for c in _collectors(project, name)],
-            'metrics': list(_metrics(project, name))}
+                           for c in e.collector_store.list_entities()],
+            'metrics': list(_metrics(e))}
 
 
 def _by_fold(rows, name):
@@ -107,15 +98,12 @@ def _nodes(e):
     return result
 
 
-def _collected(project, experimenter):
-    path = project.exp_path(experimenter) / 'collectors'
-    entities = _collectors(project, experimenter)
+def _collected(e):
     history = {}
-    if (path / 'collect_hist.db').exists():
-        for row in CollectHist(path).get_hist():
-            history.setdefault(row['collector_name'], []).append(row)
+    for row in e._collect_hist.get_hist():
+        history.setdefault(row['collector_name'], []).append(row)
     result = []
-    for c in entities:
+    for c in e.collector_store.list_entities():
         found, problems = {}, {}
         for row in history.get(c.name, []):
             found.setdefault(row['node_name'], set()).add(row['status'])
@@ -126,7 +114,7 @@ def _collected(project, experimenter):
                     'phase': info.get('phase'), 'type': info.get('type'),
                     'message': info.get('message'), 'traceback': info.get('traceback')})
                 problem['folds'] += 1
-        params = CollectorStore(path).get_params(c.name) or {}
+        params = e.collector_store.get_params(c.name) or {}
         result.append({
             'name': c.name, 'collector': c.collector, 'matches': _matched(c.connector),
             'params': {k: _ref_text(v) for k, v in params.items()},
@@ -137,15 +125,13 @@ def _collected(project, experimenter):
     return result
 
 
-def _summary(project, name):
-    e = project._experimenter_records(name)
+def _summary(project, e):
     folds = e._folds
-    trial_rows = _by_fold(project.trials.get_hist(experimenter=name), 'trial_name')
+    trial_rows = _by_fold(project.trials.get_hist(experimenter=e.name), 'trial_name')
     states = {t.name: _state(trial_rows.get(t.name), len(folds)) for t in project.trials.list_trials()}
-    meta = _experimenter(project, name)
     return {
-        **meta,
-        'data_latest': project.datasets.latest(meta['data_name']),
+        **_experimenter(e),
+        'data_latest': project.datasets.latest(e.data_name),
         'pipeline_latest': project.list_pipeline_versions()[-1]['version'],
         'folds': len(folds), 'outer_folds': len({o for o, _ in folds}),
         'splitters': {k: None if e.splitters[k] is None else ' '.join(repr(e.splitters[k]).split())
@@ -169,7 +155,8 @@ def _chosen(kind, names, given):
 
 def leaderboard(project, experimenter=None, collector=None, **options):
     experimenter = _chosen('Experimenter', project.list_experimenters(), experimenter)
-    collector = _chosen('MetricCollector with scores', list(_metrics(project, experimenter)), collector)
+    scored = list(_metrics(project._experimenter_records(experimenter)))
+    collector = _chosen('MetricCollector with scores', scored, collector)
     board = project.analysis.metric(experimenter, collector).leaderboard(**options)
     return {'experimenter': experimenter, 'collector': collector,
             'trials': json.loads(board.reset_index().to_json(
@@ -197,10 +184,8 @@ def errors(project, experimenter=None):
         e = project._experimenter_records(name)
         found += _node_failures('node', owner, e.node_store, e.pipeline.topo_order())
         found += [_failure('trial', owner, r['trial_name'], r, r) for r in project.error_trials(name)]
-        path = e.path / 'collectors'
-        if (path / 'collect_hist.db').exists():
-            found += [{**_failure('collector', owner, r['node_name'], r, r['info'] or {}),
-                       'collector': r['collector_name']} for r in CollectHist(path).get_errors()]
+        found += [{**_failure('collector', owner, r['node_name'], r, r),
+                   'collector': r['collector_name']} for r in e.collect_errors()]
     if experimenter is None:
         for name in project.list_trainers():
             owner = format_ref('trainer', name)
@@ -234,7 +219,7 @@ def show(project, kind, target):
         rows = [p for t in trainers(project) if t['name'] == owner
                 for p in t['predictors'] if p['name'] == item]
     elif kind == 'collector' and owner in project.list_experimenters():
-        rows = [c for c in _collected(project, owner) if c['name'] == item]
+        rows = [c for c in _collected(project._experimenter_records(owner)) if c['name'] == item]
     else:
         rows = []
     if not rows:
@@ -243,13 +228,14 @@ def show(project, kind, target):
 
 
 def experimenters(project):
-    return [_summary(project, name) for name in project.list_experimenters()]
+    return [_summary(project, project._experimenter_records(name)) for name in project.list_experimenters()]
 
 
 def experimenter(project, name):
     if name not in project.list_experimenters():
         raise KeyError(f"No Experimenter {name!r}")
-    return {**_summary(project, name), 'collected': _collected(project, name)}
+    e = project._experimenter_records(name)
+    return {**_summary(project, e), 'collected': _collected(e)}
 
 
 def trials(project, experimenter=None):
@@ -259,12 +245,13 @@ def trials(project, experimenter=None):
     if experimenter is not None and experimenter not in names:
         raise KeyError(f"No Experimenter {experimenter!r}")
 
-    rows, scores, reproducible, total = {}, {}, {}, 0
+    e, rows, scores, reproducible, total = None, {}, {}, {}, 0
     if experimenter is not None:
+        e = project._experimenter_records(experimenter)
         rows = _by_fold(project.trials.get_hist(experimenter=experimenter), 'trial_name')
-        total = len(project._experimenter_records(experimenter)._folds)
+        total = len(e._folds)
         reproducible = project.trials.reproducible(experimenter)
-        for metric, collector in _metrics(project, experimenter).items():
+        for metric, collector in _metrics(e).items():
             folds = collector.get_metrics()
             if folds is None:
                 continue
@@ -276,7 +263,7 @@ def trials(project, experimenter=None):
 
     return {
         'experimenters': names,
-        'experimenter': None if experimenter is None else _experimenter(project, experimenter),
+        'experimenter': None if e is None else _experimenter(e),
         'folds': total,
         'trials': [{
             'name': t.name, 'processor': t.processor, 'grp': t.grp, 'desc': t.desc,
@@ -303,7 +290,7 @@ def _runs(project, name):
     managed = project.list_experimenters()
     result = []
     for experimenter, folds in runs.items():
-        metrics = _metrics(project, experimenter) if experimenter in managed else {}
+        metrics = _metrics(project._experimenter_records(experimenter)) if experimenter in managed else {}
         shown = []
         for metric, collector in metrics.items():
             values = collector.get_metric(name)

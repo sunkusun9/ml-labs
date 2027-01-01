@@ -357,7 +357,7 @@ Trial이 아닌 빠른 실험의 코드·인자·결과를 프로젝트에 남�
 - **판정은 `ExperimenterQueries`/`TrainerQueries` 한 곳에 있고 `Experimenter`/`Trainer`도 이걸 상속한다** — `_pending_folds`/`_refusal`/`_collect_gaps`/`stale_nodes`/`collect_errors`/`uncollected_trials`/`error_nodes`, Trainer는 `_nodes_for`/`_reach_of`/`stale_nodes`. 그래서 `pending_trials`와 `exp()`가 갈라질 수 없다. 상속하는 쪽이 내놓을 것은 `_fold_counts`(outer별 inner 수)와 store들뿐
 - `_trial_states()` → `{이름: 'done'|'error'|'partial'|'not_started'|'mismatched'}` — `status`/`pending_trials`/`mismatched_trials`가 이걸 센다. 이력을 한 번에 읽는다
 - fold 수는 저장된 `split_indices`로 센다. 없으면 splitter의 `get_n_splits()`, 데이터가 있어야 셀 수 있는 splitter면 `ValueError`(추측하지 않는다)
-- `collectors`는 처음 쓸 때 조립한다 — 프로젝트 밖 모듈의 metric 함수를 import하므로, 안 쓰는 조회까지 그 모듈을 요구하지 않게
+- `collectors`는 처음 쓸 때 조립한다 — 프로젝트 밖 모듈의 metric 함수를 import하므로, 안 쓰는 조회까지 그 모듈을 요구하지 않게. 수집 이력(`_collect_hist`), 정의(`collector_store`), 저장 위치(`collector_locations()`)는 조립 없이 읽는다
 
 ### 작업 lock (`_lock.py`)
 Experimenter/Trainer 디렉토리를 바꾸는 작업은 한 번에 하나다. 조회는 lock을 안 잡고, 여는 것(`load_*`)은 디스크에 아무것도 안 쓴다.
@@ -676,7 +676,7 @@ predictors(name PK, desc, processor, method, adapter, params, edges, tag,
 
 - **CollectorStore / CollectorEntity** (`collector/_store.py`): Collector 정의 저장소
   - `collectors(name PK, collector TEXT, connector TEXT, params TEXT, path TEXT, data_version INTEGER)` — `params`는 파일이 아니라 `TEXT` 컬럼(`serialize_to_json`/`deserialize_from_json`), `PipelineBuilder`가 노드/그룹 params에 쓰는 것과 같은 메커니즘
-  - **`path`는 사용자가 `path=`로 지정했을 때만 저장된다**(절대 경로로). 기본 위치면 NULL이고 `_build`가 레지스트리 자신의 경로에서 `{path}/{name}`을 계산한다 — 저장해 두면 다른 작업 디렉토리에서 연 프로젝트는 결과를 못 찾고, 복사한 프로젝트는 원본 디렉토리를 가리켜 `remove_collector`가 원본을 지운다
+  - **`path`는 사용자가 `path=`로 지정했을 때만 저장된다**(절대 경로로). 기본 위치면 NULL이고 `CollectorEntity.location(레지스트리 경로)`가 `{path}/{name}`을 계산한다(이 규칙은 여기 한 곳에만 있다) — 저장해 두면 다른 작업 디렉토리에서 연 프로젝트는 결과를 못 찾고, 복사한 프로젝트는 원본 디렉토리를 가리켜 `remove_collector`가 원본을 지운다
   - **인스턴스를 저장하지 않는다** — 조립 부품(entity 행 + params JSON)만 남기고 로드 때 `Collectors._build(entity, params)`로 **다시 조립**. `set_collector`와 완전히 같은 경로를 타므로 등록과 복원이 구조적으로 같아진다. 실행 중 인스턴스에 붙는 값(`_n_outer`/`_n_inner`)은 영속화 대상이 아님
   - `params`는 **plain data + ref spec만 허용** — `_validate_params`가 `PipelineBuilder`와 같은 규칙으로 강제한다(#131). 산 데이터셋은 params에 못 넣고 `DataStore` 이름으로 참조한다(위 `data_param`). `collector`/`connector`/`path`/`data_version`은 평문 컬럼이라 params를 역직렬화 안 해도 목록/내용 조회 가능(`list_entities()`)
   - `CollectorEntity`(`__slots__`: `name`/`collector`/`connector`/`path`/`data_version`) — 한 행의 표현. `of(...)`가 준 대로의 **문자 원형**으로 정규화(클래스면 `_obj_to_ref`, `Connector` 인스턴스면 `{__ref__, __params__}`)

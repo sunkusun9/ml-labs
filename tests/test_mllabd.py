@@ -393,6 +393,34 @@ class TestRecords:
         predictor, = full['predictors']
         assert (predictor['src_trial'], predictor['src_experimenter']) == ('good', 'cv')
 
+    def test_without_the_module_of_a_metric(self, tmp_path, monkeypatch):
+        (tmp_path / 'gone_metric.py').write_text('def score(y, p):\n    return 1.0\n\ndef fail(y, p):\n    raise ValueError("no")\n')
+        monkeypatch.syspath_prepend(tmp_path)
+        project = Project(tmp_path / 'prj')
+        project.datasets.set('train', pd.DataFrame({'f1': range(20), 't': [0, 1] * 10}))
+        project.set_experimenter('cv', 'train', sp=KFold(2))
+        for name, func, path in (('score', 'score', tmp_path / 'elsewhere'), ('fail', 'fail', None)):
+            project.set_collector('cv', name, 'mllabs.collector.MetricCollector', 'mllabs.Connector', path=path,
+                                  params={'output_var': None, 'metric_func': {'__callable__': f'gone_metric.{func}'}})
+        project.set_trial(Trial('a', TREE, {'X': '{f1}', 'y': '{t}'}))
+        project.exp('cv', ['a'])
+
+        (tmp_path / 'gone_metric.py').unlink()
+        monkeypatch.delitem(sys.modules, 'gone_metric')
+        reopened = Project(project.path)
+        with pytest.raises(ModuleNotFoundError):
+            reopened.uncollected_trials()
+        assert {(r['collector_name'], r['message']) for r in reopened.collect_errors()} == {('fail', 'no')}
+        client = TestClient(create_app(reopened), base_url=URL)
+        found = client.get('/api/experimenters/cv').json()
+        assert found['metrics'] == ['score']
+        assert {c['name']: (c['trials'], len(c['problems'])) for c in found['collected']} == {
+            'score': (1, 0), 'fail': (0, 1)}
+        trial, = client.get('/api/trials').json()['trials']
+        assert trial['scores'] == {'score': {'test': 1.0, 'folds': 2}}
+        assert {(e['kind'], e['collector'], e['message']) for e in client.get('/api/errors').json()} == {
+            ('collector', 'fail', 'no')}
+
     def test_empty_project(self, tmp_path):
         client = TestClient(create_app(Project(tmp_path / 'prj')), base_url=URL)
         assert client.get('/api/trials').json()['trials'] == []

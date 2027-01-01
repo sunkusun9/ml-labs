@@ -8,7 +8,7 @@ from ._pipeline import Pipeline
 from ._predictor_store import PredictorStore
 from ._store import NodeStore
 from ._trainer_store import TrainerStore
-from .collector import Collectors
+from .collector import CollectHist, Collectors, CollectorStore
 
 DONE, FAILED, PARTIAL, NOT_STARTED, MISMATCHED = (
     'done', 'error', 'partial', 'not_started', 'mismatched')
@@ -29,6 +29,10 @@ class ExperimenterQueries:
     @property
     def _folds(self):
         return [(o, i) for o, n in enumerate(self._fold_counts) for i in range(n)]
+
+    @property
+    def _collect_hist(self):
+        return self.collectors.hist
 
     def stale_nodes(self, pipeline):
         """Nodes whose artifacts adopting *pipeline* would drop.
@@ -84,7 +88,7 @@ class ExperimenterQueries:
             Empty when nothing failed. ``collect_date``/``elapsed`` are not
             here — that is ``collectors.hist.get_errors()``.
         """
-        hist = self.collectors.hist
+        hist = self._collect_hist
         if collectors is None:
             rows = hist.get_errors()
         else:
@@ -311,7 +315,22 @@ class ExperimenterRecords(ExperimenterQueries):
 
     @cached_property
     def collectors(self):
-        return Collectors(self.path / 'collectors', datastore=self._datastore)
+        return Collectors(self._collectors_path, datastore=self._datastore)
+
+    @property
+    def _collectors_path(self):
+        return self.path / 'collectors'
+
+    @cached_property
+    def _collect_hist(self):
+        return CollectHist(self._collectors_path)
+
+    @cached_property
+    def collector_store(self):
+        return CollectorStore(self._collectors_path)
+
+    def collector_locations(self):
+        return {c.name: c.location(self._collectors_path) for c in self.collector_store.list_entities()}
 
 
 class TrainerQueries:

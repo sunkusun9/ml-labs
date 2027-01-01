@@ -105,7 +105,7 @@ class Collectors:
             kwargs[cls.data_param] = functools.partial(
                 self.datastore.get, kwargs[cls.data_param], entity.data_version)
         obj = cls(entity.name, resolve_instance(entity.connector), **kwargs)
-        obj.path = Path(entity.path) if entity.path is not None else self.path / entity.name
+        obj.path = entity.location(self.path)
         return obj
 
     # ------------------------------------------------------------------
