@@ -15,10 +15,10 @@ from pathlib import Path
 from urllib.parse import urlparse
 from urllib.request import url2pathname
 
-from ._lock import OperationLock
+from ._files import numbered, write_text
+from ._lock import LOCK_WAIT, OperationLock
 
 PACKAGE = 'project'
-LOCK_WAIT = 10
 
 _NAME_RE = re.compile(r'[a-z][a-z0-9_]*')
 _VERSION_RE = re.compile(r'v([1-9][0-9]*)')
@@ -297,9 +297,7 @@ class CodeStore(_Source):
             version += 1
             path = self._file(name, version)
             path.parent.mkdir(exist_ok=True)
-            tmp = path.with_suffix('.tmp')
-            tmp.write_bytes(code.encode())
-            tmp.replace(path)
+            write_text(path, code)
         self._mount()
         return version
 
@@ -347,11 +345,7 @@ class CodeStore(_Source):
                       if _NAME_RE.fullmatch(p.name) and self.versions(p.name))
 
     def versions(self, name):
-        path = self.path / name
-        if not _NAME_RE.fullmatch(name) or not path.is_dir():
-            return []
-        found = (_VERSION_RE.fullmatch(p.stem) for p in path.iterdir() if p.suffix == '.py')
-        return sorted(int(m[1]) for m in found if m)
+        return numbered(self.path / name, 'v', '.py') if _NAME_RE.fullmatch(name) else []
 
     def latest(self, name):
         versions = self.versions(name)

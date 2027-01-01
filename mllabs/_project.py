@@ -27,12 +27,14 @@ from ._common import error_payload
 from ._content import Content
 from ._artifacts import Artifacts
 from ._findings import Findings
-from ._issues import LOCK_WAIT, Issues, _format, _parse_head
-from ._lock import OperationLock, removing
+from ._files import write_text
+from ._issues import Issues
+from ._lock import LOCK_WAIT, OperationLock, removing
 from ._probes import Probes
 from ._refs import ProjectRefs
 from ._records import (BUILT, DONE, FAILED, MISMATCHED, NOT_BUILT, NOT_STARTED, PARTIAL, TRIAL_STATES,
                        ExperimenterRecords, TrainerRecords, node_states)
+from ._text_records import one_line, parse_head, with_head
 from .analysis import ProjectAnalysis
 
 
@@ -93,7 +95,7 @@ class Project:
 
     def _about(self):
         path = self.path / 'project.md'
-        meta, text = _parse_head(path.read_text(encoding='utf-8')) if path.is_file() else ({}, '')
+        meta, text = parse_head(path.read_text(encoding='utf-8')) if path.is_file() else ({}, '')
         return str(meta.get('title') or ''), text
 
     @property
@@ -107,18 +109,15 @@ class Project:
     def describe(self, title=None, description=None):
         if title is None and description is None:
             raise ValueError("Nothing to write: give a title or a description")
-        if title is not None and (not isinstance(title, str) or not title.strip() or '\n' in title.strip()):
-            raise ValueError("The title of a project has to be one line of text")
+        if title is not None:
+            title = one_line(title, "The title of a project")
         if description is not None and not isinstance(description, str):
             raise ValueError("The description of a project has to be a string")
         with OperationLock(self.path).hold('describe', 'project', wait=LOCK_WAIT):
             old_title, old_text = self._about()
-            path = self.path / 'project.md'
-            tmp = path.with_name('project.md.tmp')
-            tmp.write_text(_format({'title': old_title if title is None else title.strip()},
-                                   old_text if description is None else description.strip()),
-                           encoding='utf-8')
-            tmp.replace(path)
+            write_text(self.path / 'project.md',
+                       with_head({'title': old_title if title is None else title},
+                                 old_text if description is None else description.strip()))
 
     # ------------------------------------------------------------------
     # data

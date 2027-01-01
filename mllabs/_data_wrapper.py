@@ -6,7 +6,6 @@ Provides a unified interface for common DataFrame operations across different li
 
 from abc import ABC, abstractmethod
 import numpy as np
-import pickle as pkl
 
 try:
     import pandas as pd
@@ -913,9 +912,6 @@ def unwrap(wrapper):
         return wrapper
 
 
-from ._flow import DataSourceProvider
-
-
 class RowSlice:
     """Rows *idx* of *data*, not yet copied.
 
@@ -942,8 +938,8 @@ class RowSlice:
         return self._data.select_columns(columns).iloc(self._idx)
 
 
-class DataWrapperProvider(DataSourceProvider):
-    """DataSourceProvider backed by a DataWrapper and fold indices.
+class DataWrapperProvider:
+    """Train/valid/test rows of a DataWrapper, by fold indices.
 
     _data is transient — not serialized. Only the indices are persisted.
     """

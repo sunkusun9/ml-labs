@@ -1,16 +1,15 @@
 import ast
 import json
 import re
-from pathlib import Path
 
-from ._issues import broken_refs, replace_once
-from ._lock import OperationLock
+from ._files import write_text
+from ._lock import LOCK_WAIT, OperationLock
 from ._refs import ProjectRefs, find_refs, is_ref, replace_refs
+from ._text_records import broken_refs, one_line, replace_once
 
 TEXT = 'text'
 CODE = 'code'
 REF = 'ref'
-LOCK_WAIT = 10
 
 _NAME_RE = re.compile(r'[a-z][a-z0-9_]*')
 _HEADING_RE = re.compile(r'(#+)[ \t]+\[([^\[\]]*)\][ \t]+(.*\S)[ \t]*')
@@ -139,12 +138,6 @@ def _changed(before, after):
     return list(range(start + 1, len(after) - end + 1))
 
 
-def _line(value, what):
-    if not isinstance(value, str) or not value.strip() or len(value.strip().splitlines()) > 1:
-        raise ValueError(f"{what} has to be one line of text")
-    return value.strip()
-
-
 class Section:
 
     def __init__(self, name, number, title, summary, blocks):
@@ -251,7 +244,7 @@ class Content:
                             'problem': f'{s}.md is not in the table of contents'} for s in sorted(strays)]
 
     def set_title(self, title):
-        title = _line(title, "The title")
+        title = one_line(title, "The title")
         with self._writing():
             self._save({**self._load(), 'title': title})
 
@@ -295,9 +288,9 @@ class Content:
             content = self._load()
             node = self._entry(self._walk(content['sections']), name)[0]
             if title is not None:
-                node['title'] = _line(title, "The title of a section")
+                node['title'] = one_line(title, "The title of a section")
             if summary is not None:
-                node['summary'] = _line(summary, "The summary of a section")
+                node['summary'] = one_line(summary, "The summary of a section")
             self._save(content)
 
     def move(self, name, under=None, after=None, before=None):
@@ -358,8 +351,8 @@ class Content:
         if not isinstance(name, str) or not _NAME_RE.fullmatch(name):
             raise ValueError(f"Invalid section name {name!r}: use lowercase letters, digits and '_', "
                              f"starting with a letter")
-        return {'name': name, 'title': _line(title, "The title of a section"),
-                'summary': _line(summary, "The summary of a section")}
+        return {'name': name, 'title': one_line(title, "The title of a section"),
+                'summary': one_line(summary, "The summary of a section")}
 
     def _require_new(self, content, name):
         if any(n['name'] == name for n, _, _ in self._walk(content['sections'])):
@@ -495,9 +488,7 @@ class Content:
 
     def _write(self, path, text):
         self.path.mkdir(exist_ok=True)
-        tmp = path.with_name(path.name + '.tmp')
-        tmp.write_text(text + '\n' if text else '', encoding='utf-8')
-        tmp.replace(path)
+        write_text(path, text + '\n' if text else '')
 
     def __contains__(self, name):
         return any(n['name'] == name for n, _, _ in self._walk(self._load()['sections']))

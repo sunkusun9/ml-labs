@@ -1,5 +1,4 @@
 import uuid
-from abc import ABC, abstractmethod
 
 from ._edge_dsl import iter_segments, eval_expr
 
@@ -7,15 +6,6 @@ from ._edge_dsl import iter_segments, eval_expr
 def _process_edges(edges):
     return {'X': edges['X']} if 'X' in edges else edges
 
-
-class DataSourceProvider(ABC):
-    @abstractmethod
-    def get_train(self):
-        """Returns train_data as DataWrapper."""
-
-    @abstractmethod
-    def get_valid(self):
-        """Returns valid_data (train-time monitoring, e.g. early stopping) as DataWrapper or None."""
 
 class DataFlow:
     """Single-fold data transformation through Pipeline nodes.
@@ -183,7 +173,7 @@ class TrainDataFlow(DataFlow):
             their stores are always at different base paths — no coordinate-faking needed to
             keep their artifacts/history apart (contrast the DataCache note
             below, which is a separate, shared-project-wide concern).
-        data_source: DataSourceProvider providing train/valid/test raw data
+        data_source: DataWrapperProvider providing train/valid/test raw data
         cache: DataCache shared instance (optional) — keyed by
             ``(self.scope, node, typ)``. ``self.scope`` is a random id this
             instance generates for itself in its own constructor (2026-08-01)

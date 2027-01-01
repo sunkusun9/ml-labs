@@ -12,6 +12,7 @@ from ._common import utc_now
 from ._logger import resolve_logger
 
 LOCK_FILE = '__lock'
+LOCK_WAIT = 10
 
 if os.name == 'nt':
     import msvcrt

@@ -10,6 +10,16 @@ except ImportError:
     _NP_FLOAT = ()
 
 
+def as_plain(value):
+    if type(value).__module__ == 'numpy' and getattr(value, 'shape', None) == ():
+        value = value.item()
+    try:
+        plain = json.loads(json.dumps(value))
+    except (TypeError, ValueError, RecursionError):
+        return False, None
+    return repr(plain) == repr(value), plain
+
+
 def _obj_to_ref(obj):
     return f"{obj.__module__}.{obj.__qualname__}"
 

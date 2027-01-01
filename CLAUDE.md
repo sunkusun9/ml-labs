@@ -317,7 +317,8 @@ PipelineBuilder  — 가변. grps 계층, SQLite(pipeline.db), set_grp/set_node
 
 - `project.findings`: `add(conclusion, text, tags, status)` → 번호 / `update(id, ...)`(준 것만 바꾼다) / `edit(id, old, new)` / `get` → `Finding` / `list(status=, tag=, ref=)`(본문 없이 결론만) / `search(words)`(단어가 다 있는 것과 해당 줄) / `check()`. 삭제 메소드는 없다
 - 상태는 `tentative`/`confirmed`/`overturned`. 뒤의 둘은 결론이나 본문에 참조가 하나는 있어야 하고, 뒤집을 땐 본문을 새로 줘야 한다
-- 저장 형식, 참조 고정, `{{probe:}}`는 이슈와 같은 함수를 쓴다(`_issues.py`의 `probe_value`/`replace_once`/`broken_refs`). 첨부는 없다
+- 저장 형식, 참조 고정, `{{probe:}}`는 이슈와 같은 함수를 쓴다. 첨부는 없다
+- **글로 남기는 기록이 함께 쓰는 함수**: `_text_records.py`(머리말, `{{probe:}}` 값, 한 번만 나오는 글 바꾸기, 깨진 참조)와 `_files.py`(번호 목록 `numbered`, 임시 파일을 거쳐 쓰는 `write_text`/`write_json`, 파일 이름 규칙). `_files.py`는 아무것도 import하지 않아서 `CodeStore`도 쓴다
 
 ### Content (`_content.py`)
 프로젝트당 하나인, 순서 있는 문서. 정의·코드·결과는 프로젝트에 두고 콘텐츠는 참조로 가리킨다 — 한 줄에 혼자 있는 참조는 "여기에 이걸 펼친다", 문장 안의 참조는 언급이다. 목적에 맞는 코드와 표로 완성하는 건 Artifact를 만드는 에이전트의 몫이라 기록을 코드로 바꾸는 규칙을 라이브러리에 두지 않는다. 기록으로 가리킬 수 없는 코드는 직접 쓸 수 있다. 전체를 읽지 않고 필요한 곳만 읽고 고치는 것이 목적이라 모든 메소드가 절이나 블록 단위다.

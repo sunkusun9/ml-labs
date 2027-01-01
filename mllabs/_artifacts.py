@@ -8,18 +8,17 @@ import numpy as np
 import pandas as pd
 
 from ._common import utc_now
-from ._content import _line
-from ._issues import _FILE_NAME_RE
-from ._lock import OperationLock
-from ._probes import _as_plain
+from ._files import FILE_NAME_RE, numbered, write_json
+from ._lock import LOCK_WAIT, OperationLock
 from ._refs import ProjectRefs, format_ref, parse_ref
+from ._serialize import as_plain
+from ._text_records import one_line
 
 TABLE = 'table'
 ARRAY = 'array'
 FIGURE = 'figure'
 DATA = 'data'
 FILE = 'file'
-LOCK_WAIT = 10
 
 
 def _is_polars(value):
@@ -47,10 +46,9 @@ def _writer(name, value):
     figure = value if hasattr(value, 'savefig') else getattr(value, 'figure', None)
     if hasattr(figure, 'savefig'):
         return FIGURE, '.png', lambda path: figure.savefig(path, bbox_inches='tight')
-    plain, data = _as_plain(value)
+    plain, data = as_plain(value)
     if plain and data is not None:
-        return DATA, '.json', lambda path: path.write_text(
-            json.dumps(data, ensure_ascii=False, indent=1), encoding='utf-8')
+        return DATA, '.json', lambda path: write_json(path, data)
     raise TypeError(f"Cannot publish {name!r}, a {type(value).__name__}: give a file path, a DataFrame, "
                     f"an array, a figure or plain data. Save anything else to a file first.")
 
@@ -74,7 +72,7 @@ def _items(items):
         if not isinstance(name, str) or not name.strip() or '\n' in name or '/' in name or '\\' in name:
             raise ValueError(f"Invalid name {name!r}: one line of text, without path separators")
         kind, suffix, write = _writer(name, value)
-        stem = name if kind == FILE or _FILE_NAME_RE.match(name) else re.sub(r'[\s()<>\[\]{}]+', '_', name)
+        stem = name if kind == FILE or FILE_NAME_RE.match(name) else re.sub(r'[\s()<>\[\]{}]+', '_', name)
         file = stem + ('' if stem.endswith(suffix) else suffix)
         if file.startswith('.') or file.lower() in files:
             raise ValueError(f"{name!r} cannot be stored as {file!r}: "
@@ -183,7 +181,7 @@ class Artifacts:
 
     def publish(self, items, title=None, to=None, note='', sources=()):
         if title is not None:
-            title = _line(title, "The title of an artifact")
+            title = one_line(title, "The title of an artifact")
         elif to is None:
             raise ValueError("A new artifact needs a title. To make a new version of one, name it with to=")
         if to is not None:
@@ -201,16 +199,16 @@ class Artifacts:
             folder.chmod(0o755)
             (folder / 'files').mkdir()
             written = [self._store(folder / 'files', *i) for i in items]
-            self._save(folder / 'record.json', {'created': utc_now(), 'note': note.strip(), 'items': written,
+            write_json(folder / 'record.json', {'created': utc_now(), 'note': note.strip(), 'items': written,
                                                 'sources': sources, 'content': kept})
             with self._lock.hold('write', 'project.artifacts', wait=LOCK_WAIT):
-                id = to if to is not None else max(self._numbers(self.path, ''), default=0) + 1
+                id = to if to is not None else max(numbered(self.path), default=0) + 1
                 owner = self.path / str(id)
                 owner.mkdir(exist_ok=True)
-                path = owner / f"v{max(self._numbers(owner, 'v'), default=0) + 1}"
+                path = owner / f"v{max(numbered(owner, 'v'), default=0) + 1}"
                 folder.rename(path)
                 if title is not None:
-                    self._save(owner / 'artifact.json', {'title': title})
+                    write_json(owner / 'artifact.json', {'title': title})
         finally:
             shutil.rmtree(folder, ignore_errors=True)
         return Artifact(path, self._content)
@@ -247,23 +245,10 @@ class Artifacts:
     def _require(self, id):
         if id not in self._ids():
             raise KeyError(f"No artifact {id}")
-        return self._numbers(self.path / str(id), 'v')
-
-    @staticmethod
-    def _numbers(path, prefix):
-        if not path.is_dir():
-            return []
-        return sorted(int(p.name[len(prefix):]) for p in path.iterdir()
-                      if re.fullmatch(prefix + r'[1-9][0-9]*', p.name) and p.is_dir())
+        return numbered(self.path / str(id), 'v', holding='record.json')
 
     def _ids(self):
-        return [i for i in self._numbers(self.path, '') if (self.path / str(i) / 'artifact.json').is_file()]
-
-    @staticmethod
-    def _save(path, value):
-        tmp = path.with_name(path.name + '.tmp')
-        tmp.write_text(json.dumps(value, ensure_ascii=False, indent=1), encoding='utf-8')
-        tmp.replace(path)
+        return numbered(self.path, holding='artifact.json')
 
     def __contains__(self, id):
         return id in self._ids()

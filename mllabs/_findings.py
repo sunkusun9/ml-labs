@@ -1,18 +1,17 @@
-import re
 from functools import partial
 from pathlib import Path
 
 from ._common import utc_now
-from ._issues import _format, _parse_head, broken_refs, probe_value, replace_once
-from ._lock import OperationLock
+from ._files import numbered, write_text
+from ._lock import LOCK_WAIT, OperationLock
 from ._refs import (ProjectRefs, find_refs, format_ref, parse_ref, ref_matches,
                     replace_refs, replace_values)
+from ._text_records import broken_refs, parse_head, probe_value, replace_once, with_head
 
 TENTATIVE = 'tentative'
 CONFIRMED = 'confirmed'
 OVERTURNED = 'overturned'
 STATUSES = (TENTATIVE, CONFIRMED, OVERTURNED)
-LOCK_WAIT = 10
 
 
 class Finding:
@@ -20,7 +19,7 @@ class Finding:
     def __init__(self, path):
         path = Path(path)
         self.id = int(path.stem)
-        self.meta, self.text = _parse_head(path.read_text(encoding='utf-8'))
+        self.meta, self.text = parse_head(path.read_text(encoding='utf-8'))
 
     @property
     def conclusion(self):
@@ -169,15 +168,10 @@ class Findings:
                              f"@trial:name. Without any it is {TENTATIVE!r}.")
 
     def _save(self, id, meta, text):
-        tmp = self.path / f'{id}.md.tmp'
-        tmp.write_text(_format({**meta, 'updated': utc_now()}, text), encoding='utf-8')
-        tmp.replace(self.path / f'{id}.md')
+        write_text(self.path / f'{id}.md', with_head({**meta, 'updated': utc_now()}, text))
 
     def _ids(self):
-        if not self.path.is_dir():
-            return []
-        return sorted(int(p.stem) for p in self.path.iterdir()
-                      if re.fullmatch(r'[1-9][0-9]*\.md', p.name) and p.is_file())
+        return numbered(self.path, suffix='.md')
 
     def __contains__(self, id):
         return id in self._ids()

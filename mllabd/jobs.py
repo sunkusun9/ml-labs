@@ -2,12 +2,12 @@ import contextlib
 import json
 import multiprocessing
 import os
-import re
 import signal
 import threading
 from pathlib import Path
 
 from mllabs._common import utc_now
+from mllabs._files import numbered, write_json
 
 from .process import serve
 
@@ -38,10 +38,7 @@ class Jobs:
                 self._update(job['number'], status=INTERRUPTED, finished_at=utc_now())
 
     def _numbers(self):
-        if not self.path.is_dir():
-            return []
-        return sorted(int(p.name) for p in self.path.iterdir()
-                      if re.fullmatch(r'[1-9][0-9]*', p.name) and (p / 'job.json').is_file())
+        return numbered(self.path, holding='job.json')
 
     def _read(self, number):
         path = self.path / str(number) / 'job.json'
@@ -50,10 +47,7 @@ class Jobs:
         return json.loads(path.read_text(encoding='utf-8'))
 
     def _write(self, job):
-        path = self.path / str(job['number'])
-        tmp = path / 'job.json.tmp'
-        tmp.write_text(json.dumps(job, ensure_ascii=False, indent=1), encoding='utf-8')
-        tmp.replace(path / 'job.json')
+        write_json(self.path / str(job['number']) / 'job.json', job)
 
     def _update(self, number, **fields):
         self._write({**self._read(number), **fields})
