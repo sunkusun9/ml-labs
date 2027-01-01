@@ -1,5 +1,7 @@
 import json
 import math
+import sqlite3
+from pathlib import Path
 
 from mllabs._common import error_payload
 from mllabs._edge_dsl import referenced_nodes
@@ -332,6 +334,24 @@ def pipeline_versions(project):
     return [v['version'] for v in project.list_pipeline_versions()][::-1]
 
 
+def _parents(project, version, groups):
+    path = next(v['builder_path'] for v in project.list_pipeline_versions() if v['version'] == version)
+    try:
+        conn = sqlite3.connect(f'{Path(path).resolve().as_uri()}?mode=ro', uri=True)
+        try:
+            stored = dict(conn.execute('SELECT name, parent FROM grps'))
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        stored = {}
+    parents = {}
+    for name in groups:
+        while name is not None and name not in parents:
+            parents[name] = stored.get(name)
+            name = parents[name]
+    return parents
+
+
 def pipeline(project, version):
     found = project.load_pipeline(version)
     depth = {None: 0}
@@ -342,7 +362,8 @@ def pipeline(project, version):
         depth[name] = 1 + max((depth[n] for n in reads), default=0)
         nodes.append({'name': name, 'grp': node.label, **_spec(node), 'depth': depth[name],
                       'reads': sorted(reads, key=lambda n: n or '')})
-    return {'version': found.version, 'nodes': nodes, 'schema': found.datasource.schema,
+    return {'version': found.version, 'nodes': nodes,
+            'groups': _parents(project, found.version, [n['grp'] for n in nodes]), 'schema': found.datasource.schema,
             'targets': list(found.datasource.targets)}
 
 

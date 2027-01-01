@@ -357,8 +357,24 @@ class TestRecords:
         nodes = client.get('/api/pipeline/1').json()['nodes']
         assert [(n['name'], n['grp'], n['depth'], n['reads']) for n in nodes] == [
             ('std', 'scale', 1, [None]), ('std2', 'scale', 2, ['std'])]
-        assert client.get('/api/pipeline/0').json()['nodes'] == []
+        assert client.get('/api/pipeline/1').json()['groups'] == {'scale': None}
+        empty = client.get('/api/pipeline/0').json()
+        assert empty['nodes'] == [] and empty['groups'] == {}
         assert client.get('/api/pipeline/9').status_code == 404
+
+    def test_groups_are_those_of_the_version(self, tmp_path):
+        project = Project(tmp_path / 'prj')
+        p = project.pipeline
+        for name, parent in (('outer', None), ('middle', 'outer'), ('inner', 'middle'), ('unused', None)):
+            p.set_grp(name, processor='sklearn.preprocessing.StandardScaler', method='transform', parent=parent)
+        p.set_node('a', 'inner', edges={'X': '{f1}'})
+        p.build()
+        p.rename_grp('outer', 'later')
+        client = TestClient(create_app(project), base_url=URL)
+        assert client.get('/api/pipeline/1').json()['groups'] == {'inner': 'middle', 'middle': 'outer', 'outer': None}
+        (project.path / 'pipeline' / 'v1_builder.db').unlink()
+        assert client.get('/api/pipeline/1').json()['groups'] == {'inner': None}
+        assert not (project.path / 'pipeline' / 'v1_builder.db').exists()
 
     def test_datasets(self, client):
         train, = client.get('/api/datasets').json()
