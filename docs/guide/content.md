@@ -28,6 +28,26 @@ train.groupby('age')['is_fraud'].mean().plot()
 - The code is checked to be valid Python when it is written. It is not run.
 - The summary is for finding things in the table of contents. It is not part of the text.
 
+## Adding many sections at once
+
+`c.load(text)`, or `mllabs content load draft.md`, adds the sections of one text at the end of the content:
+
+```markdown
+# [eda] A look at the data
+> The share of fraud changes with each year of age
+
+Text of the section.
+
+## [eda_age] Age
+> One year makes a large difference
+
+@probe:value_jumps
+```
+
+- `#` starts a section, and the number of them is its depth. The name is in `[ ]`, and the line with `>` right under it is the summary.
+- A heading without `[name]` is part of the text.
+- Everything is checked first. If one section is wrong, or its name is already taken, nothing is added.
+
 ## Finding the place
 
 ```python

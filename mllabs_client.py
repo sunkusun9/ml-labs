@@ -363,6 +363,12 @@ def _read_content(server, args):
 
 
 def _write_content(server, args):
+    if args.action == 'load':
+        try:
+            text = Path(args.file).read_text(encoding='utf-8') if args.file else _text(args)
+        except (OSError, UnicodeDecodeError) as e:
+            raise ClientError(f'Cannot read {args.file}: {e}') from None
+        return server.order('/api/content/load', {'text': text})
     body = {k: getattr(args, k) for k in ('name', 'title', 'summary', 'under', 'after', 'before',
                                           'block', 'old', 'new') if hasattr(args, k)}
     if hasattr(args, 'message'):
@@ -408,6 +414,9 @@ def _print_content_problems(found):
 
 
 def _print_written(found):
+    if 'sections' in found:
+        print(f"{len(found['sections'])} sections added: {', '.join(found['sections'])}")
+        return
     changed = found['changed']
     print((found['name'] or 'content')
           + (f"  blocks changed: {', '.join(map(str, changed))}" if changed else '  written'))
@@ -661,6 +670,9 @@ def _parser():
     new = add('add', 'add a section, at the end unless told where', content, [named, said, placed])
     new.add_argument('title')
     new.add_argument('--summary', required=True, metavar='TEXT', help='what it says, in one line')
+    load = add('load', "add many sections at once, all or none, from a file with '# [name] Title' lines", content)
+    load.add_argument('file', nargs='?', help='Markdown file; without it, it is read from standard input')
+    load.set_defaults(message=None)
     update = add('update', 'change the title or summary of a section', content, [named])
     update.add_argument('--title', metavar='TEXT')
     update.add_argument('--summary', metavar='TEXT')

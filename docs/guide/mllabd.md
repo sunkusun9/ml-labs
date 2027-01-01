@@ -92,6 +92,7 @@ mllabs content toc --depth 1                   # also: toc eda
 mllabs content read eda_age 2                  # one block; without the number, the section
 mllabs content search fraud age
 mllabs content add eda_age "Age" --summary "One year makes a large difference" --under eda < age.md
+mllabs content load draft.md                   # many sections at once
 mllabs content edit eda_age --old "mean()" --new "median()"
 mllabs content replace eda_age 2 < block.md    # also insert, drop, write, update, move, remove
 mllabs content check

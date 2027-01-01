@@ -550,6 +550,16 @@ class TestClientCommand:
             with pytest.raises(SystemExit, match=why):
                 run(*args)
 
+    def test_content_loaded_from_a_file(self, project, write, tmp_path):
+        draft = tmp_path / 'draft.md'
+        draft.write_text('# [a] 가\n> s\n\n@trial:b16\n\n## [b] 나\n> s\n', encoding='utf-8')
+        assert write('load', str(draft), command='content', stdin='not read') == '2 sections added: a, b\n'
+        assert write('load', command='content', stdin='# [c] 다\n> s') == '1 sections added: c\n'
+        assert [r['number'] for r in project.content.toc()] == ['1', '1.1', '2']
+        for args, why in (((str(draft),), "already a section 'a'"), ((str(tmp_path / 'no.md'),), 'no.md')):
+            with pytest.raises(SystemExit, match=why):
+                write('load', *args, command='content')
+
     def test_content_for_the_screen(self, project):
         project.content.add('eda', 'EDA', 's', '**굵게** @trial:b16 <script>x</script>\n\n@trial:b16\n\n```python\nx\n```')
         client = TestClient(create_app(project), base_url=URL)

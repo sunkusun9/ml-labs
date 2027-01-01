@@ -198,6 +198,34 @@ class TestBlocksOfASection:
         assert [(p['name'], p['block']) for p in content.check()] == [('eda', 3)]
 
 
+class TestLoad:
+    def test_sections_with_their_depth(self, content):
+        text = ('\n# [data] 데이터\n> 무엇이 있나\n\n## 소제목\n\n@trial:b16\n\n```python\n# [not] a section\nx = 1\n```\n\n'
+                '## [org] 원본 [2026]\n\n> 비교\n> 인용\n### [deep] 깊게\n>s\n\n# [last] 끝\r\n> s\r\n끝')
+        assert content.load(text) == ['data', 'org', 'deep', 'last']
+        assert names(content)[-4:] == [('4', 'data'), ('4.1', 'org'), ('4.1.1', 'deep'), ('5', 'last')]
+        assert kinds(content, 'data') == ['text', 'ref', 'code']
+        assert content.read('data', 1).text == '## 소제목' and '# [not]' in content.read('data', 3).text
+        org = content.read('org')
+        assert (org.title, org.summary, org.source) == ('원본 [2026]', '비교', '> 인용')
+        assert content.read('deep').blocks == [] and content.read('last').source == '끝'
+        assert content.check() == []
+
+    @pytest.mark.parametrize('text, why', [
+        ('', 'No sections'), ('# 제목\n> s', 'No sections'), ('x\n# [a] t\n> s', 'before the first'),
+        ('## [a] t\n> s', "'a' has 2 '#'"), ('# [a] t\n> s\n### [b] t\n> s', "'b' has 3 '#'"),
+        ('# [a] t\n\nx', "'a' has no summary"), ('# [a] t\n>', "'a' has no summary"), ('# [A b] t\n> s', "name 'A b'"),
+        ('# [a] t\n> s\n# [a] t\n> s', "already a section 'a'"), ('# [a] t\n> s\n# [eda] t\n> s', "already a section 'eda'"),
+        ('# [a] t\n> s\n# [b] t\n> s\n```python\nx =\n```', "'b' is not valid Python"),
+        ('# [a] t\n> s\n```python\n# [b] t\n> s', "'a': A block opened"),
+        ('# [a] t\n> s\n# [b] t\n> s\n@trial:no', "'b': Nothing .* matches @trial:no")])
+    def test_all_or_none(self, content, text, why):
+        before = {p.name: p.read_bytes() for p in content.path.iterdir()}
+        with pytest.raises((ValueError, KeyError), match=why):
+            content.load(text)
+        assert {p.name: p.read_bytes() for p in content.path.iterdir()} == before
+
+
 def test_search(content):
     assert content.search('AGE mean') == [{'name': 'eda', 'title': '살펴보기', 'block': 2, 'lines': [
         {'line': 1, 'text': "age = df['age']"}, {'line': 3, 'text': 'print(age.mean())'}]}]

@@ -313,6 +313,8 @@ def create_app(project, token=None):
         if action == 'title':
             project.content.set_title(**_fields(body, ('title',), 'title'))
             return {'name': None, 'changed': None}
+        if action == 'load':
+            return {'sections': project.content.load(**_fields(body, ('text',), 'text'))}
         if action not in CONTENT_WRITES:
             raise KeyError(f"No action {action!r}")
         known, required = CONTENT_WRITES[action]

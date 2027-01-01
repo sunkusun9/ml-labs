@@ -12,7 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `project.content` is one ordered document per project, of text, references to
   what the project has, and code. Its
   table of contents, sections and blocks are read, searched and changed one at
-  a time, also with `mllabs content`. mllabd shows it with the probes and Trials
+  a time, also with `mllabs content`. `load` adds many sections from one text,
+  all or none. mllabd shows it with the probes and Trials
   it refers to in place. It is kept next to the project folder, for git (#191)
 - `project.describe()` and `mllabs describe` write the title and description of
   a project, which mllabd shows too (#191)

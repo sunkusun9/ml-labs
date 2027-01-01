@@ -321,6 +321,7 @@ PipelineBuilder  — 가변. grps 계층, SQLite(pipeline.db), set_grp/set_node
 
 - `project.content`: `toc(name=, depth=)`/`read(name, block=)` → `Section`·`Block`/`search(words)`(단어가 다 든 블록과 해당 줄)/`check()`, `set_title`/`add`/`update`/`move`/`remove`(목차), `write`/`edit`/`replace`/`insert`/`drop`(내용 — **바뀐 블록 번호를 돌려준다**)
 - 저장은 프로젝트 폴더 **옆**의 `{폴더 이름}_content/`: `content.json`(제목 + 목차 트리)과 절마다 `{name}.md`. git에 남기려고 `prj/` 밖에 두고, 이름에 폴더 이름을 넣어 나란한 두 프로젝트가 같은 콘텐츠를 가리키지 않게 한다. lock은 `{prj}/__lock`이라 콘텐츠 폴더에는 안 생긴다
+- `load(text)`: 글 하나로 여러 절을 끝에 추가한다(`parse_sections`) — `# [이름] 제목`에서 `#`의 수가 깊이, 바로 아래 `> 요약`. 전부 검사한 뒤에 쓰고, 이미 있는 이름은 거부한다
 - 절은 변하지 않는 이름으로, 블록은 절 안의 번호로 가리킨다. 목차 번호는 위치에서 계산한다
 - 블록은 세 종류다(`parse_blocks`): 왼쪽 끝에서 시작하는 ` ```python `이 `code`, 왼쪽 끝에서 시작해 한 줄에 혼자 있는 참조가 `ref`, 그 사이가 `text`. 읽은 형태 그대로 쓴다 — 코드 블록을 코드 없는 글로 `replace`하면 거부한다
 - 쓸 때 이슈처럼 참조를 검사하고 버전을 박으며, 코드는 문법만 검사한다. `{{probe:}}`는 바꾸지 않는다

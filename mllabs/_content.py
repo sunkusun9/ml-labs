@@ -13,7 +13,8 @@ REF = 'ref'
 LOCK_WAIT = 10
 
 _NAME_RE = re.compile(r'[a-z][a-z0-9_]*')
-_FENCE_RE = re.compile(r'( {0,3})(`{3,}(?=[^`]*$)|~{3,})(.*)')
+_HEADING_RE = re.compile(r'(#+)[ \t]+\[([^\[\]]*)\][ \t]+(.*\S)[ \t]*')
+_FENCE_RE =re.compile(r'( {0,3})(`{3,}(?=[^`]*$)|~{3,})(.*)')
 
 
 class Block:
@@ -42,6 +43,42 @@ class Block:
         return f"<Block {self.kind}, {len(self.text.splitlines())} lines>"
 
 
+def _closes(line, fence):
+    return re.fullmatch(rf' {{0,3}}{fence[0]}{{{len(fence)},}}[ \t]*', line)
+
+
+def parse_sections(source):
+    sections, before, fence = [], [], None
+    for line in source.replace('\r\n', '\n').split('\n'):
+        heading = _HEADING_RE.fullmatch(line) if fence is None else None
+        if heading:
+            sections.append({'depth': len(heading[1]), 'name': heading[2].strip(), 'title': heading[3],
+                             'lines': []})
+            continue
+        if fence is None:
+            opened = _FENCE_RE.fullmatch(line)
+            fence = opened[2] if opened else None
+        elif _closes(line, fence):
+            fence = None
+        (sections[-1]['lines'] if sections else before).append(line)
+    if not sections:
+        raise ValueError("No sections to load. A section starts with a line such as '# [name] Title'.")
+    if ''.join(before).strip():
+        raise ValueError("There is text before the first section")
+    depth = 0
+    for section in sections:
+        if section['depth'] > depth + 1:
+            raise ValueError(f"Section {section['name']!r} has {section['depth']} '#', "
+                             f"but the one before it allows at most {depth + 1}")
+        depth = section['depth']
+        summary, _, text = '\n'.join(section.pop('lines')).lstrip('\n').partition('\n')
+        if not summary.startswith('>') or not summary[1:].strip():
+            raise ValueError(f"Section {section['name']!r} has no summary. Write it right under the title, "
+                             f"as '> what it says, in one line'.")
+        section.update(summary=summary[1:].strip(), text=text)
+    return sections
+
+
 def parse_blocks(source):
     blocks, lines, fence, kind = [], [], None, TEXT
 
@@ -64,7 +101,7 @@ def parse_blocks(source):
                 flush()
                 blocks.append(Block(REF, line.rstrip()))
                 continue
-        elif re.fullmatch(rf' {{0,3}}{fence[0]}{{{len(fence)},}}[ \t]*', line):
+        elif _closes(line, fence):
             fence = None
             if kind == CODE:
                 flush()
@@ -219,23 +256,37 @@ class Content:
             self._save({**self._load(), 'title': title})
 
     def add(self, name, title, summary, text='', under=None, after=None, before=None):
-        if not isinstance(name, str) or not _NAME_RE.fullmatch(name):
-            raise ValueError(f"Invalid section name {name!r}: use lowercase letters, digits and '_', "
-                             f"starting with a letter")
-        node = {'name': name, 'title': _line(title, "The title of a section"),
-                'summary': _line(summary, "The summary of a section")}
+        node = self._node(name, title, summary)
         blocks = self._parse(name, text, [])
         with self._writing():
             content = self._load()
-            if any(n['name'] == name for n, _, _ in self._walk(content['sections'])):
-                raise ValueError(f"There is already a section {name!r}")
-            if self._file(name).exists():
-                raise ValueError(f"{self._file(name)} exists but is not in the table of contents. "
-                                 f"Add it to content.json by hand, or remove it.")
+            self._require_new(content, name)
             self._place(content, node, under, after, before)
             self._write(self._file(name), _join(blocks))
             self._save(content)
         return _changed([], blocks)
+
+    def load(self, text):
+        if not isinstance(text, str):
+            raise ValueError("The text to load has to be a string")
+        with self._writing():
+            content = self._load()
+            parents, texts = [], {}
+            for section in parse_sections(text):
+                name = section['name']
+                node = self._node(name, section['title'], section['summary'])
+                self._require_new(content, name)
+                try:
+                    texts[name] = _join(self._parse(name, section['text'], []))
+                except (KeyError, ValueError) as e:
+                    kind = KeyError if isinstance(e, KeyError) else ValueError
+                    raise kind(f"Section {name!r}: {e.args[0]}") from None
+                parents = parents[:section['depth'] - 1] + [name]
+                self._place(content, node, parents[-2] if len(parents) > 1 else None, None, None)
+            for name, source in texts.items():
+                self._write(self._file(name), source)
+            self._save(content)
+        return list(texts)
 
     def update(self, name, title=None, summary=None):
         if title is None and summary is None:
@@ -301,6 +352,21 @@ class Content:
             i = self._index(name, blocks, block)
             return _join(blocks[:i] + blocks[i + 1:])
         return self._rewrite(name, put)
+
+    @staticmethod
+    def _node(name, title, summary):
+        if not isinstance(name, str) or not _NAME_RE.fullmatch(name):
+            raise ValueError(f"Invalid section name {name!r}: use lowercase letters, digits and '_', "
+                             f"starting with a letter")
+        return {'name': name, 'title': _line(title, "The title of a section"),
+                'summary': _line(summary, "The summary of a section")}
+
+    def _require_new(self, content, name):
+        if any(n['name'] == name for n, _, _ in self._walk(content['sections'])):
+            raise ValueError(f"There is already a section {name!r}")
+        if self._file(name).exists():
+            raise ValueError(f"{self._file(name)} exists but is not in the table of contents. "
+                             f"Add it to content.json by hand, or remove it.")
 
     @staticmethod
     def _with(before, text, after):
