@@ -182,7 +182,7 @@ p.set_node('poly', grp='prep',
            edges={'X': 'scale:(*)'})
 ```
 
-Node names cannot contain `__` or any of `/ \ < > : " | ? *`.
+A node name is made of the letters A-Z and a-z, digits and `_`, and does not start with a digit, because edges refer to it as `name:(...)`. It cannot contain `__`, which separates the node name from the column in an output. Group names may also contain other characters, except `__` and any of `/ \ < > : " | ? *`.
 
 ## Groups
 

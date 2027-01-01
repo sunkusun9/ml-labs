@@ -88,6 +88,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - mllabd and `mllabs ls trials` give a Trial the same state as `project.status()`.
   A Trial that `exp()` would refuse is `mismatched`, and `not run` is now
   `not_started` (#204)
+- **Breaking:** a node name is made of the letters A-Z and a-z, digits and `_`,
+  and does not start with a digit. Edges could not refer to any other name, as in
+  `my-node:(*)` (#204)
+- **Breaking:** the name of a Trial or Predictor cannot be empty, `.` or `..`, or
+  contain `/` or `\`. Collectors use it as a folder, so removing the results of
+  `a` also removed those of `a/b` (#204)
+- A column that several segments of an edge take from the same source is used once,
+  as in `{a, b} + {b}`. It went to the model twice (#204)
+- `set_grp()` refuses a change that leaves a node below without a processor, method
+  or edges. Such a node failed only when it was built (#204)
+- `set_grp()` and `set_node()` refuse an unknown `exist`. A misspelled one replaced
+  the definition (#204)
+- `Experimenter.build(nodes=[...])` raises `KeyError` for a node that the Pipeline
+  does not have, instead of building nothing (#204)
 
 ### Fixed
 
@@ -122,12 +136,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     Trial or Predictor, is refused when it is defined
 - `set_datasource()` refuses a column name that is not a string. It became one, and
   no data matched it (#204)
+- An edge in a node, Trial or Trial group that is a slice from the end, such as
+  `-1:`, replaces the value of the group. It was taken as `-` and something to
+  remove (#204)
+- Registering the same node or group again without a `desc` keeps the stored one
+  (#204)
+- `rename_grp()` and `remove_grp()` refuse the internal group `__datasource__`.
+  Renaming it broke the pipeline (#204)
+- Building a Pipeline takes time in proportion to its size. A deep one where nodes
+  read several others could take very long (#204)
 - A Collector that fails under several workers logs its error and traceback, as
   it does in a single process. Only its history had them (#204)
 
 ### Removed
 
 - `mllabs.col.get_origin_var`, which nothing used or documented (#204)
+- `Pipeline.subset()` and `PipelineBuilder.get_parents()`, which nothing used
+  (#204)
 
 ## [0.13.0] - 2026-12-31
 

@@ -3,6 +3,26 @@ import uuid
 from ._edge_dsl import iter_segments, eval_expr
 
 
+def _select_inputs(edges, resolve):
+    result = {}
+    for key, dsl_string in edges.items():
+        parts, taken = [], {}
+        for node_name, expr in iter_segments(dsl_string):
+            data, processor = resolve(node_name)
+            if data is None:
+                continue
+            cols = eval_expr(expr, data, processor=processor)
+            seen = taken.setdefault(node_name, set())
+            new = [c for c in cols if c not in seen]
+            if cols and not new:
+                continue
+            seen.update(new)
+            parts.append(data.select_columns(new))
+        if parts:
+            result[key] = type(parts[0]).concat(parts, axis=1) if len(parts) > 1 else parts[0]
+    return result
+
+
 def _process_edges(edges):
     return {'X': edges['X']} if 'X' in edges else edges
 
@@ -107,19 +127,8 @@ class DataFlow:
         """
         if memo is None:
             memo = {}
-        result = {}
-        for key, dsl_string in edges.items():
-            parts = []
-            for node_name, expr in iter_segments(dsl_string):
-                data = self._resolve(source_data, node_name, memo)
-                if data is None:
-                    continue
-                cols = eval_expr(expr, data, processor=self.node_objs.get(node_name))
-                data = data.select_columns(cols)
-                parts.append(data)
-            if parts:
-                result[key] = type(parts[0]).concat(parts, axis=1) if len(parts) > 1 else parts[0]
-        return result
+        return _select_inputs(edges, lambda name: (
+            self._resolve(source_data, name, memo), self.node_objs.get(name)))
 
     def _resolve(self, source_data, node_name, memo):
         if source_data is None:
@@ -230,23 +239,14 @@ class TrainDataFlow(DataFlow):
             memo = {}
         if source is None:
             source = self._source(typ)
-        result = {}
-        for key, dsl_string in edges.items():
-            parts = []
-            for node_name, expr in iter_segments(dsl_string):
-                # Ahead of the resolve: a cache hit returns the output without
-                # touching the store, but the column selectors still need the
-                # processor, and an unbuilt node still has to fail here.
-                obj = None if node_name is None else self._processor(node_name)
-                data = self._resolve_typ(node_name, typ, memo, source)
-                if data is None:
-                    continue
-                cols = eval_expr(expr, data, processor=obj)
-                data = data.select_columns(cols)
-                parts.append(data)
-            if parts:
-                result[key] = type(parts[0]).concat(parts, axis=1) if len(parts) > 1 else parts[0]
-        return result
+
+        def resolve(name):
+            # Ahead of the resolve: a cache hit returns the output without
+            # touching the store, but the column selectors still need the
+            # processor, and an unbuilt node still has to fail here.
+            obj = None if name is None else self._processor(name)
+            return self._resolve_typ(name, typ, memo, source), obj
+        return _select_inputs(edges, resolve)
 
     def _resolve_typ(self, node_name, typ, memo, source):
         """This fold's *typ* output for *node_name*, via the cache.
@@ -324,20 +324,8 @@ class InferenceDataFlow:
         """
         if memo is None:
             memo = {}
-        result = {}
-        for key, dsl_string in edges.items():
-            parts = []
-            for node_name, expr in iter_segments(dsl_string):
-                data = self._resolve(source_data, node_name, memo)
-                if data is None:
-                    continue
-                obj = self.node_objs.get(node_name)
-                cols = eval_expr(expr, data, processor=obj)
-                data = data.select_columns(cols)
-                parts.append(data)
-            if parts:
-                result[key] = type(parts[0]).concat(parts, axis=1) if len(parts) > 1 else parts[0]
-        return result
+        return _select_inputs(edges, lambda name: (
+            self._resolve(source_data, name, memo), self.node_objs.get(name)))
 
     def _resolve(self, source_data, node_name, memo):
         if source_data is None:

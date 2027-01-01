@@ -202,7 +202,7 @@ class TestSelection:
         pipeline.set_node('scaler', grp='scale', edges={'X': '{f1}'}, exist='replace')
         latest = pipeline.build()
         assert latest.version != first.version
-        assert pipeline._store.get_status(first.version) == 'published'
+        assert pipeline._store.load_version(first.version).status == 'published'
 
         trainer = _make_trainer(pipeline, sample_data, sp_v)
         trainer.set_pipeline(pipeline._store.load_version(first.version))

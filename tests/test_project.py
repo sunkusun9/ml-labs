@@ -149,8 +149,7 @@ class TestPipelineVersions:
         builder.set_node('scaler', grp='scale', edges={'X': '{target}'}, exist='replace')
         builder.build()
         assert [r['version'] for r in project.list_pipeline_versions()] == [0, 1, 2]
-        assert all(project.pipeline._store.get_status(v) == 'published'
-                   for v in (0, 1, 2))
+        assert all(project.load_pipeline(v).status == 'published' for v in (0, 1, 2))
 
     def test_a_builder_with_no_db_cannot_build(self):
         """Nowhere to publish, so build() says so rather than quietly handing

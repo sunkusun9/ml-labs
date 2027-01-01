@@ -525,6 +525,10 @@ class Experimenter(ExperimenterQueries, Runner):
         pipeline = self.pipeline
         pipeline.check_data_compatibility(self.data)
         node_names = set(pipeline.get_node_names(nodes))
+        if isinstance(nodes, list):
+            unknown = sorted(set(nodes) - node_names)
+            if unknown:
+                raise KeyError(f"No nodes named {unknown} in the adopted Pipeline")
         target_nodes = [i for i in pipeline.topo_order() if i in node_names]
         if rebuild:
             node_names |= set(self.reset_nodes(target_nodes))

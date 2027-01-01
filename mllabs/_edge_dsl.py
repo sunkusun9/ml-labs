@@ -306,7 +306,7 @@ def eval_expr(node, data, processor=None):
         missing = [n for n in node.names if n not in columns]
         if missing:
             raise ValueError(f"Unknown column(s): {missing}")
-        return _apply_selector(node.selector, list(node.names), data, processor)
+        return _apply_selector(node.selector, list(dict.fromkeys(node.names)), data, processor)
     if isinstance(node, Pattern):
         matched = [c for c in columns if re.match(node.regex, str(c))]
         return _apply_selector(node.selector, matched, data, processor)
@@ -367,7 +367,10 @@ def unparse(node):
     if isinstance(node, Namespace):
         return f'{node.name}:({unparse(node.expr)})'
     if isinstance(node, BinOp):
-        return f'{unparse(node.left)} {node.op} {unparse(node.right)}'
+        right = unparse(node.right)
+        if isinstance(node.right, BinOp):
+            right = f'({right})'
+        return f'{unparse(node.left)} {node.op} {right}'
     raise TypeError(f"Cannot unparse {type(node).__name__}")
 
 

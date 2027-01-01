@@ -139,7 +139,6 @@ PipelineBuilder  — 가변. grps 계층, SQLite(pipeline.db), set_grp/set_node
 - `topo_order()`: DataSource에서 내려오는 깊이순 노드명 (DataSource 제외) — 빌드 시 1회 계산해 캐시
 - `descendants(name)`, `check_data_compatibility(data)`
 - `diff_from(old)` → `set[str]`: "Staleness" 섹션 참조
-- `subset(node_names)`: 지정 노드 + 조상만 담은 새 Pipeline
 - **불변성의 한계**: `params`/`edges`는 shallow copy — 중첩 값은 builder와 공유. "수정하지 않는다"는 관례로 지킴
 
 #### 내부 노드 클래스
@@ -159,7 +158,9 @@ PipelineBuilder  — 가변. grps 계층, SQLite(pipeline.db), set_grp/set_node
   - `output_edges`: 이 노드를 입력으로 사용하는 노드명 리스트
   - `get_spec(grps)`: 그룹 속성과 노드 속성을 병합해 `ProcessorSpec` 반환 — `grps`는 부모 사슬만 있으면 된다
   - `diff(grp, processor, edges, method, adapter, params)`: 달라진 필드명 리스트 반환 (`desc` 제외)
-  - `set_grp`/`set_node`: `desc` 파라미터 수락; exist='diff' skip 경로에서도 `desc`는 업데이트됨
+  - `set_grp`/`set_node`: `desc` 파라미터 수락; exist='diff' skip 경로에서도 준 `desc`는 업데이트되고, 안 주면 저장된 것이 남는다
+  - 노드 이름은 `[A-Za-z_][A-Za-z0-9_]*`이고 `__`는 못 쓴다 — edges가 `name:(...)`로 가리킬 수 있는 이름이 이것뿐이라서. Trial/Predictor 이름은 폴더 이름으로 쓰이므로(Collector, `predictor_store`) 빈 문자열, `.`, `..`, `/`, `\`를 거부한다
+  - `set_grp`도 아래 노드 하나하나가 processor/method/edges를 갖추는지 확인한다(`_require_whole`, `set_node`와 공용)
 
 - **ColSelector** (`_pipeline.py`): processor params(예: `cat_features`, `cat_cols`)에 쓰는 지연(lazy) 컬럼 선택자
   - `__init__(dsl_string='*')` — DSL 문자열 하나만 보유(정의 시점엔 데이터 불필요, `edges[key]`와 동일한 원칙)
@@ -790,8 +791,8 @@ Stacking/ProcessCollector의 합치기는 요약이 아니라 메타 모델 입�
   - `*`/`set_literal`/`pattern` 뒤에 바로(공백 없이) `@name`/`@name()`을 붙이면 `col.py`에 등록된 column-selector 적용 (예: `*@numeric`, `{a, b}@int`, `A.*@ohe_drop_first`)
   - 값을 직접 명시하지 않은 top-level(namespace 밖) 항목은 DataSource를 가리킴; `name:(...)` 블록은 그 노드의 출력을 가리킴 (namespace는 top-level에서 `+`로만 결합 가능 — `-`/`&`는 namespace 내부/괄호 안에서만)
   - **DataSource 참조는 반드시 명시적 컬럼명 리스트(`{a, b}`)** — 패턴/callable 아님. [[feedback_datasource_edges_explicit_vars]]
-- 그룹/노드 상속: 자기 값이 `+`/`-`로 시작하면 부모의 이미 resolve된 문자열에 이어붙임(`f"{parent} {own}"`); 그 외 일반 문자열은 완전히 override(상속 안 함). 자기 값이 없으면(`{}`) 부모 값을 그대로 상속
-- 같은 key의 여러 segment(`+`로 연결)는 column 방향으로 concat됨
+- 그룹/노드 상속: 자기 값이 `+`/`-`로 시작하면 부모의 이미 resolve된 문자열에 이어붙임(`f"{parent} {own}"`, `-1:` 같은 slice는 제외); 그 외 일반 문자열은 완전히 override(상속 안 함). 자기 값이 없으면(`{}`) 부모 값을 그대로 상속
+- 같은 key의 여러 segment(`+`로 연결)는 column 방향으로 concat됨. 한 source의 같은 컬럼은 처음 나온 자리에서 한 번만 쓴다(`_flow._select_inputs` — 학습과 추론이 공유)
 
 ### Edge DSL 관련 함수 (`_edge_dsl.py`)
 - `parse(dsl_string)` → AST (`Star`/`SetLiteral`/`Pattern`/`Namespace`/`BinOp`/`slice`)
@@ -1075,7 +1076,7 @@ Trial은 기록이다 — 버전이 바뀌어도 지우거나 다시 돌리지 �
 
 **test split은 필요할 때만 만든다** — `_job_inputs`는 매칭된 Collector 중 `need_output_test`가 있을 때만 `get_test`를 부르고, 아니면 test를 `{}`로 둔다(읽을 곳이 없음). 안 쓰는 test를 계산하고 멀티워커에선 pickle해 보내던 것을 막는다 — 그래서 커스텀 Collector가 `context['input'][2]`를 읽으려면 `need_output_test`를 켜야 한다
 
-**호출부별 조합**: `build()` = `node_store` + `chained=True` / `exp()` = `trial_store`(저장 없음) + collectors / `train()` 노드 = `node_store` + `chained=True` / `train()` Predictor = `predictor_store` + `collectors=[]`
+**호출부별 조합**: `build()` = `node_store` + `chained=True` / `exp()` = `trial_store`(저장 없음) + collectors / `train()` 노드 = `node_store` + `chained=True` / `train()` Predictor = `predictor_store`
 
 ### `_execute_multi(jobs, n_jobs, store, gpu_id_list=None, collectors=None, tracker=None, ..., chained=False)`
 워커 풀 실행. `store`/`chained`/`collectors`의 의미와 반환 모양은 `_execute_single`과 동일.

@@ -1,5 +1,6 @@
 import re
 import uuid
+from collections import Counter
 from collections.abc import Mapping
 from ._code import pin_params, pin_spec
 from ._describer import desc_pipeline, desc_node
@@ -9,6 +10,9 @@ from ._edge_dsl import referenced_nodes, validate_edges, iter_segments, eval_exp
 
 
 VAR_TYPES = frozenset({'numerical', 'ordinal', 'nominal', 'text', 'binary', 'datetime'})
+
+_NODE_NAME_RE = re.compile(r'[A-Za-z_][A-Za-z0-9_]*')
+_EXIST_MODES = ('diff', 'skip', 'error', 'replace')
 
 
 class ColSelector:
@@ -33,7 +37,7 @@ def _combine_edges_value(own, parent_val, key):
     if own is None:
         return parent_val
     stripped = own.strip()
-    if stripped[:1] in ('+', '-'):
+    if stripped[:1] in ('+', '-') and not re.match(r'-\d+:', stripped):
         if parent_val is None:
             raise ValueError(
                 f"Edge (key='{key}') uses '+'/'-' continuation but there is no parent value to continue from"
@@ -59,6 +63,25 @@ def _ref_hint(value):
     if not module or not qualname:
         return None
     return f"{module}.{qualname}"
+
+
+def _validate_folder_name(name, kind):
+    if not isinstance(name, str) or name.strip() in ('', '.', '..') or re.search(r'[/\\\0]', name):
+        raise ValueError(
+            f"Invalid {kind} name {name!r}: it names a folder, so it cannot be empty, "
+            f"'.' or '..', and has no '/' or '\\'"
+        )
+
+
+def _validate_exist(exist):
+    if exist not in _EXIST_MODES:
+        raise ValueError(f"Unknown exist mode: {exist!r}")
+
+
+def _require_whole(spec, problem):
+    for field in ('processor', 'method', 'edges'):
+        if not getattr(spec, field):
+            raise ValueError(f"{problem} '{spec.name}': {field} is required")
 
 
 def _validate_processor(processor, where):
@@ -307,26 +330,18 @@ def _find_descendants(nodes, node_name):
     return descendants
 
 
-def _affected_nodes(nodes, roots):
-    """Node names downstream of *roots*, ordered by depth (DataSource dropped)."""
-    priorities = {}
-    queue = []
-
-    for node_name in roots:
-        priorities[node_name] = 1
-        queue.append((node_name, 1))
-
-    while queue:
-        current_node, current_priority = queue.pop(0)
-
-        for desc_node_name in _find_descendants(nodes, current_node):
-            new_priority = current_priority + 1
-            if desc_node_name not in priorities or priorities[desc_node_name] < new_priority:
-                priorities[desc_node_name] = new_priority
-                queue.append((desc_node_name, new_priority))
-
-    sorted_nodes = sorted(priorities.items(), key=lambda x: x[1])
-    return [i[0] for i in sorted_nodes if i[0] is not None]
+def _topo_order(nodes):
+    """Node names ordered by depth below the DataSource (DataSource dropped)."""
+    unread = Counter(child for node in nodes.values() for child in node.output_edges)
+    depth = {None: 0}
+    done = [None]
+    for name in done:
+        for child in nodes[name].output_edges:
+            depth[child] = max(depth.get(child, 0), depth[name] + 1)
+            unread[child] -= 1
+            if not unread[child]:
+                done.append(child)
+    return sorted((n for n in nodes if n is not None and n in depth), key=depth.get)
 
 
 def _select_node_names(nodes, query):
@@ -586,14 +601,6 @@ class _BuiltNode:
             params=self.params,
         )
 
-    def copy(self, output_edges=None):
-        return _BuiltNode(
-            self.name, self.label, self.processor, dict(self.edges),
-            self.method, self.adapter, dict(self.params),
-            self.desc,
-            list(self.output_edges if output_edges is None else output_edges),
-        )
-
     def __repr__(self):
         return f"<_BuiltNode {self.name!r} label={self.label!r}>"
 
@@ -615,12 +622,6 @@ class _BuiltDataSource:
             'schema': self.schema,
             'targets': self.targets,
         }
-
-    def copy(self, output_edges=None):
-        return _BuiltDataSource(
-            self.name, dict(self.schema), list(self.targets),
-            list(self.output_edges if output_edges is None else output_edges),
-        )
 
     def __repr__(self):
         return f"<_BuiltDataSource {self.name!r} targets={self.targets!r}>"
@@ -662,7 +663,7 @@ class Pipeline:
         self.build_id = build_id if build_id is not None else str(uuid.uuid4())
         self.version = None
         self.status = DRAFT
-        self._topo_order = _affected_nodes(self.nodes, [None])
+        self._topo_order = _topo_order(self.nodes)
         self._specs = {
             name: node.get_spec()
             for name, node in self.nodes.items() if name is not None
@@ -802,40 +803,6 @@ class Pipeline:
             ValueError: If any schema column is missing from *data*.
         """
         _check_data_compatibility(self.datasource.schema, data)
-
-    def subset(self, node_names):
-        """Return a new Pipeline with *node_names* and all their ancestors.
-
-        Args:
-            node_names (list[str]): Target node names. Upstream dependencies
-                referenced through ``edges`` are pulled in automatically.
-
-        Returns:
-            Pipeline: Minimal pipeline needed to run *node_names*.
-        """
-        needed = set()
-        queue = list(node_names)
-
-        while queue:
-            name = queue.pop(0)
-            if name is None or name in needed or name not in self.nodes:
-                continue
-            needed.add(name)
-            for dsl_string in self.nodes[name].edges.values():
-                for edge_name in referenced_nodes(dsl_string):
-                    if edge_name is not None and edge_name not in needed:
-                        queue.append(edge_name)
-
-        nodes = {
-            name: self.nodes[name].copy(
-                output_edges=[e for e in self.nodes[name].output_edges if e in needed]
-            )
-            for name in needed
-        }
-        datasource = self.datasource.copy(
-            output_edges=[e for e in self.datasource.output_edges if e in needed]
-        )
-        return Pipeline(nodes, datasource, self.pipeline_id, self.build_id)
 
     def __repr__(self):
         return (f"<Pipeline nodes={len(self.nodes) - 1} "
@@ -1142,8 +1109,8 @@ class PipelineBuilder:
         return ret
 
     def _validate_name(self, name):
-        if name is None:
-            return
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError(f"Name {name!r} must be a string that is not empty")
 
         if '__' in name:
             raise ValueError(f"Name '{name}' cannot contain '__'")
@@ -1152,6 +1119,14 @@ class PipelineBuilder:
         for char in invalid_chars:
             if char in name:
                 raise ValueError(f"Name '{name}' cannot contain '{char}'")
+
+    def _validate_node_name(self, name):
+        if not isinstance(name, str) or not _NODE_NAME_RE.fullmatch(name):
+            raise ValueError(
+                f"Invalid node name {name!r}: edges can only name a node made of the "
+                f"letters A-Z and a-z, digits and '_', not starting with a digit"
+            )
+        self._validate_name(name)
 
     def _pin(self, processor, adapter, params, move=()):
         return (pin_spec(processor, self.code, move), pin_spec(adapter, self.code, move),
@@ -1240,6 +1215,7 @@ class PipelineBuilder:
             ValueError: If name is invalid or edges form a cycle.
         """
         self._validate_name(name)
+        _validate_exist(exist)
         # processor/adapter/params are validated as *specs* here but never
         # resolved — resolution happens only at point of use
         # (_node_processor.py / resolve_node_adapter).
@@ -1266,8 +1242,9 @@ class PipelineBuilder:
                 if exist == 'error':
                     raise ValueError(f"Group '{name}' already exists.")
                 if exist == 'diff' and not old_grp.diff(processor, edges, method, parent, adapter, params):
-                    old_grp.desc = desc
-                    db.save_grp(old_grp)
+                    if desc is not None:
+                        old_grp.desc = desc
+                        db.save_grp(old_grp)
                     return {"result": "skip", "grp": old_grp, "affected_nodes": []}
                 if name in chain:
                     raise ValueError(f"Cannot update group '{name}': parent '{parent}' is under it")
@@ -1283,7 +1260,9 @@ class PipelineBuilder:
 
             affected_nodes = db.members_below(name)
             for node_name in affected_nodes:
-                self._save_refs(db, node_name, self.get_node_spec(node_name))
+                spec = self.get_node_spec(node_name)
+                _require_whole(spec, f"Cannot update group '{name}', it would break node")
+                self._save_refs(db, node_name, spec)
             for node_name in affected_nodes:
                 cycle = self._cycle_through(db, node_name)
                 if cycle:
@@ -1296,8 +1275,14 @@ class PipelineBuilder:
     def get_grp(self, name):
         return self.grps.get(name)
 
+    @staticmethod
+    def _refuse_datasource_grp(name):
+        if name == '__datasource__':
+            raise ValueError("Group '__datasource__' is internal and cannot be changed")
+
     def rename_grp(self, name_from, name_to):
         self._validate_name(name_to)
+        self._refuse_datasource_grp(name_from)
         with self._store.session(write=True) as db:
             if db.grp(name_from) is None:
                 raise ValueError(f"Group '{name_from}' not found")
@@ -1308,6 +1293,7 @@ class PipelineBuilder:
             db.rename_grp(name_from, name_to)
 
     def remove_grp(self, name):
+        self._refuse_datasource_grp(name)
         with self._store.session(write=True) as db:
             grp = _read_grp(db, name)
             if grp is None:
@@ -1317,13 +1303,6 @@ class PipelineBuilder:
             if grp.nodes:
                 raise ValueError(f"Cannot remove group '{name}': has {len(grp.nodes)} node(s)")
             db.remove_grp(name)
-
-    def get_parents(self, node_name):
-        with self._store.session() as db:
-            node = db.node(node_name)
-            if node is None or node['grp'] == '__datasource__':
-                return []
-            return list(_read_chain(db, node['grp']))
 
     def get_node_names(self, query):
         """Resolve a node query to a list of node names.
@@ -1382,11 +1361,12 @@ class PipelineBuilder:
             ValueError: If the resolved processor or method is missing, edges are
                 invalid, or a cycle would be created.
         """
+        self._validate_node_name(name)
+        _validate_exist(exist)
         _validate_processor(processor, f"set_node({name!r})")
         _validate_adapter(adapter, f"set_node({name!r})")
         _validate_params(params, f"set_node({name!r})")
         processor, adapter, params = self._pin(processor, adapter, params)
-        self._validate_name(name)
 
         # processor and adapter are stored as-is (str / {'__ref__':...} dict /
         # class-or-instance / None) — never eagerly resolved here. Resolution
@@ -1413,17 +1393,16 @@ class PipelineBuilder:
                 if exist == 'error':
                     raise ValueError(f"Node '{name}' already exists.")
                 if exist == 'diff' and not old_node.diff(grp, processor, edges, method, adapter, params):
-                    old_node.desc = desc
-                    db.save_node(old_node)
+                    if desc is not None:
+                        old_node.desc = desc
+                        db.save_node(old_node)
                     return {'result': 'skip', 'affected_nodes': [], 'old_obj': old_node, 'obj': old_node}
 
             node = _PipelineNode(
                 name, grp, processor, edges, method=method, adapter=adapter, params=params, desc=desc
             )
             spec = node.get_spec(chain)
-            for field in ('processor', 'method', 'edges'):
-                if not getattr(spec, field):
-                    raise ValueError(f"Cannot create node '{name}': {field} is required")
+            _require_whole(spec, 'Cannot create node')
 
             db.save_node(node)
             self._save_refs(db, name, spec)
