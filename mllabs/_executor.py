@@ -220,6 +220,8 @@ def _fit(store, spec, outer_idx, inner_idx, train_data, valid_data, monitor, gpu
     obj, result, info = _process(spec, train_data, valid_data,
                                  spec.method in ('fit_transform', 'fit_predict'), monitor,
                                  gpu_id_list, n_threads=n_threads)
+    for w in info.get('warnings', []):
+        _warn(monitor, spec, outer_idx, inner_idx, w)
     if obj is not None and store.stores_artifacts:
         try:
             store.write_objs(spec.name, outer_idx, inner_idx, obj, result)
@@ -230,8 +232,8 @@ def _fit(store, spec, outer_idx, inner_idx, train_data, valid_data, monitor, gpu
     return obj, result, info
 
 
-def _warning_of(spec, outer_idx, inner_idx, text):
-    return f"[{spec.name}] fold {outer_idx}_{inner_idx}: {text}"
+def _warn(monitor, spec, outer_idx, inner_idx, text):
+    monitor.message(f"[{spec.name}] fold {outer_idx}_{inner_idx}: {text}", typ='warning')
 
 
 COLLECT_OK = 'collected'
@@ -291,7 +293,7 @@ def _run_collectors(collectors, spec, obj, result, info, train_data, valid_data,
                     outer_idx, inner_idx, monitor, on_collect=_default_on_collect):
     matched = [c for c in collectors if c.connector.match(spec)]
     if not matched:
-        return [], []
+        return []
     outcomes = []
     # Capture predict/collect-time warnings (e.g. XGBoost device-mismatch on
     # process()) so they flow through the logger channel like fit warnings,
@@ -327,32 +329,20 @@ def _run_collectors(collectors, spec, obj, result, info, train_data, valid_data,
             for c in matched:
                 outcomes.append(_safe_collect(c, context, on_collect, spec.name,
                                               outer_idx, inner_idx, obj, ext_data, monitor))
-    return [f"{w.category.__name__}: {w.message}" for w in caught], outcomes
+    for w in caught:
+        _warn(monitor, spec, outer_idx, inner_idx, f"{w.category.__name__}: {w.message}")
+    return outcomes
 
 
-
-class _PipeLogger:
+class _PipeRouter(ProgressMonitor):
     def __init__(self, conn):
         self._conn = conn
 
-    def adhoc_progress(self, current, total, metrics=None):
-        self._conn.send(('progress', current, total, metrics))
-
-    def warning(self, msg):
-        self._conn.send(('warning', msg))
-
-    def info(self, msg):
-        self._conn.send(('info', msg))
-
-class _ProgressRouter(ProgressMonitor):
-    def __init__(self, conn):
-        self._conn = conn
-    
     def report(self, current, total, metrics=None):
         self._conn.send(('progress', current, total, metrics))
 
     def message(self, msg, typ='info'):
-        pass
+        self._conn.send((typ, msg))
 
 
 class ProcessWorker(_mp_ctx.Process):
@@ -397,8 +387,7 @@ class ProcessWorker(_mp_ctx.Process):
             with open(self.log_path, 'w') as _f:
                 os.dup2(_f.fileno(), 1)
                 os.dup2(_f.fileno(), 2)
-        logger = _PipeLogger(self.conn)
-        monitor = _ProgressRouter(self.conn)
+        monitor = _PipeRouter(self.conn)
         gpu_id_list = [self.gpu_id] if self.gpu_id is not None else []
         self.conn.send(('ready',))
         while True:
@@ -410,8 +399,6 @@ class ProcessWorker(_mp_ctx.Process):
             try:
                 obj, result, info = _fit(self.store, spec, outer_idx, inner_idx, train_data,
                                          valid_data, monitor, gpu_id_list, n_threads=self.n_threads)
-                for w in info.get('warnings', []):
-                    logger.warning(_warning_of(spec, outer_idx, inner_idx, w))
                 if obj is None:
                     self.conn.send(('error', {**info, 'fold': (outer_idx, inner_idx)}))
                     continue
@@ -419,12 +406,10 @@ class ProcessWorker(_mp_ctx.Process):
                 def _send_collect(collector, node_name, outer_idx, inner_idx, res):
                     self.conn.send(('collect', collector.name, node_name, outer_idx, inner_idx, res))
 
-                collect_warns, outcomes = _run_collectors(
+                outcomes = _run_collectors(
                     self.collectors, spec, obj, result, info, train_data, valid_data, test_data, ext_data,
                     outer_idx, inner_idx, monitor, on_collect=_send_collect,
                 )
-                for w in collect_warns:
-                    logger.warning(_warning_of(spec, outer_idx, inner_idx, w))
                 if outcomes:
                     self.conn.send(('collect_hist', spec.name, outer_idx, inner_idx, outcomes))
                 self.conn.send(('done', info))
@@ -563,21 +548,17 @@ def _execute_single(jobs, store, gpu_id_list=None, collectors=None, tracker=None
             tracker.start(0, job.name, outer_idx, inner_idx)
             obj, result, info = _fit(store, spec, outer_idx, inner_idx, train_data, valid_data,
                                      router, gpu_id_list)
-            for w in info.get('warnings', []):
-                router.message(_warning_of(spec, outer_idx, inner_idx, w), typ='warning')
             if obj is None:
                 execution.fail(job, info)
                 continue
             execution.succeed(job, info)
 
             if matched:
-                collect_warns, outcomes = _run_collectors(
+                outcomes = _run_collectors(
                     matched, spec, obj, result, info,
                     train_data, valid_data, test_data, ext_data,
                     outer_idx, inner_idx, router,
                 )
-                for w in collect_warns:
-                    router.message(_warning_of(spec, outer_idx, inner_idx, w), typ='warning')
                 tracker.collect(job.name, outer_idx, inner_idx, outcomes)
 
     execution.fail_blocked()

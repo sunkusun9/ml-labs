@@ -1146,6 +1146,14 @@ class TestCollectHist:
         assert rows and all(r['status'] == 'error' for r in rows)
         assert 'collect error' in rows[0]['info']['traceback']
 
+    @pytest.mark.parametrize('n_jobs', [1, 2])
+    def test_a_collect_error_reaches_the_logger(self, built_exp, n_jobs):
+        from mllabs._logger import ProgressSessionLogger
+        built_exp.e.collectors.set_collector('broken', 'mock.BrokenCollector', 'mllabs._connector.Connector')
+        logger = ProgressSessionLogger(level=['progress'])
+        built_exp.e.exp([_register(built_exp.trial, built_exp.e)], n_jobs=n_jobs, logger=logger)
+        assert any('[Collector:broken] collect failed on dt' in w for w in logger.warning_list)
+
     def test_a_named_subset_is_recorded_too(self, built_exp):
         """Narrowing to a list is a choice about this call, not about where the
         history goes — that is the run's, whichever form is passed."""

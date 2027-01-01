@@ -97,6 +97,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   each time it was opened, so a splitter without a seed gave other folds and
   results from different folds could be mixed. An Experimenter written by an
   earlier version still recomputes them until its data is moved (#167)
+- A Collector that fails under several workers logs its error and traceback, as
+  it does in a single process. Only its history had them (#204)
 
 ### Removed
 
