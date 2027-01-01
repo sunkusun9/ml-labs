@@ -9,6 +9,7 @@ import { ContentPage } from './Content.jsx'
 import { DatasetList, DatasetPage } from './Datasets.jsx'
 import { EnvironmentPage } from './Environment.jsx'
 import { ExperimenterList, ExperimenterPage } from './Experimenters.jsx'
+import { FileWindow } from './FileWindow.jsx'
 import { FindingList, FindingPage } from './Findings.jsx'
 import { JobList, JobPage } from './Jobs.jsx'
 import { PipelinePage } from './Pipeline.jsx'
@@ -113,7 +114,7 @@ export default function App() {
           <NavLink key={key} href={`#/${key}`} label={label} active={route.parts[0] === key} />
         ))}
       </AppShell.Navbar>
-      <AppShell.Main><div className="page"><Page {...route} /></div></AppShell.Main>
+      <AppShell.Main><div className="page"><Page {...route} /></div><FileWindow /></AppShell.Main>
     </AppShell>
   )
 }

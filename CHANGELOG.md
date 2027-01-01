@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- mllabd opens the files of issues, probes and artifacts in a window instead of
+  only downloading them: code in color, CSV as a table, Markdown, other text, and
+  notebooks with their tables and pictures. Nothing in a file is run. Code on the
+  other screens is in color too (#189)
 - `view` says which chart a result of a probe is meant for, with its columns:
   `view(df, 'line', x='trees', y='auc', hue='model')`. mllabd opens the result as
   that chart. Any table or array of a probe can be switched between table and

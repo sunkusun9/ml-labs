@@ -4,6 +4,7 @@ import {
 } from '@mantine/core'
 import { useApi } from './api.js'
 import { Loaded, Mentions, PageTitle, Problem, seconds, Status, When } from './common.jsx'
+import { Source } from './Source.jsx'
 import { VISUALS } from './visuals.js'
 
 const Chart = lazy(() => import('./Chart.jsx'))
@@ -22,6 +23,14 @@ function Results({ probe: p, onOpen }) {
   return Object.entries(p.values).map(([key, text]) => {
     const opens = p.opens[key]
     if (!opens) return <Pairs key={key} of={{ [key]: text }} />
+    if (opens.kind === 'file') {
+      return (
+        <Text key={key} size="sm" className="number">
+          <Text span inherit c="dimmed">{key}</Text>{' '}
+          <Anchor inherit href={`${probeApi(p.name, p.number)}/files/${encodeURIComponent(opens.file)}`}>{opens.file}</Anchor>
+        </Text>
+      )
+    }
     return (
       <Text key={key} size="sm" className="number">
         <Text span inherit c="dimmed">{key}</Text>{' '}
@@ -147,7 +156,7 @@ export function ValueBody({ base, value: v }) {
       {v.text != null && <Text className="number wrap">{v.text}</Text>}
       {v.kind === 'figure' && <Image src={href} alt={v.key} w="auto" maw="100%" />}
       {v.html && <TableOrChart base={base} value={v} />}
-      {href && v.kind !== 'figure' && !v.html && <Anchor href={href}>{v.file}</Anchor>}
+      {href && v.kind !== 'figure' && !v.html && <Anchor href={href} download={v.kind === 'file' ? undefined : v.file}>{v.file}</Anchor>}
     </>
   )
 }
@@ -185,7 +194,7 @@ export function ProbePage({ name, number }) {
             </Stack>
           )}
           <Mentions issues={p.mentioned_by} findings={p.findings} />
-          <Stack gap="xs" component="section"><Title order={2} size="h4">Code</Title><Code block>{p.code}</Code></Stack>
+          <Stack gap="xs" component="section"><Title order={2} size="h4">Code</Title><Source text={p.code} /></Stack>
         </Stack>
       )}
     </Loaded>

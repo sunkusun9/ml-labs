@@ -3,6 +3,7 @@ import { Anchor, Code, Group, Loader, Progress, Stack, Table, Text, Title } from
 import { request, useApi } from './api.js'
 import { Fields, Lines, Loaded, PageTitle, Problem, Status, When } from './common.jsx'
 import { refHref } from './refs.js'
+import { Source } from './Source.jsx'
 
 const LIST_EVERY = 2000
 const JOB_EVERY = 1000
@@ -168,7 +169,7 @@ export function JobPage({ number }) {
         }} /></div>
       )}
       {args.code && (
-        <Stack gap="xs" component="section"><Title order={2} size="h4">Code</Title><Code block>{args.code}</Code></Stack>
+        <Stack gap="xs" component="section"><Title order={2} size="h4">Code</Title><Source text={args.code} /></Stack>
       )}
     </Stack>
   )
