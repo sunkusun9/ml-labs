@@ -83,7 +83,22 @@ def _probe(project, name, number=None):
     p = project.probes.get(name, number)
     return {**_probe_summary(p._summary()), 'code': p.code, 'error': p.error,
             'values': [_probe_value(p, k, v) for k, v in p._meta['values'].items()],
-            'mentioned_by': project.issues.list(ref=format_ref('probe', f'{name}/{p.number}'))}
+            **_mentions(project, 'probe', f'{name}/{p.number}')}
+
+
+def _mentions(project, kind, target):
+    ref = format_ref(kind, target)
+    return {'mentioned_by': [i for i in project.issues.list(ref=ref)
+                             if kind != 'issue' or i['id'] != int(target)],
+            'findings': [f for f in project.findings.list(ref=ref)
+                         if kind != 'finding' or f['id'] != int(target)]}
+
+
+def _finding(project, id):
+    finding = project.findings.get(id)
+    return {**finding._summary(), 'created': finding.meta.get('created'), 'text': finding.text,
+            'html': _markdown.render(finding.text), 'refs': finding.refs,
+            **_mentions(project, 'finding', str(id))}
 
 
 def _show(project, ref):
@@ -93,8 +108,8 @@ def _show(project, ref):
         found = {**_issue(issue), 'folder': str((issue.path / 'files').resolve()) if issue.files else None}
         found.pop('html')
     elif kind == 'finding' and target.isdigit():
-        finding = project.findings.get(int(target))
-        found = {**finding._summary(), 'created': finding.meta.get('created'), 'text': finding.text}
+        found = _finding(project, int(target))
+        found.pop('html')
     elif kind == 'probe':
         name, _, number = target.partition('/')
         if number and not number.isdigit():
@@ -104,12 +119,7 @@ def _show(project, ref):
             value.pop('html', None)
     else:
         found = records.show(project, kind, target)
-    ref = format_ref(kind, target)
-    return {'ref': ref, **found,
-            'mentioned_by': [i for i in project.issues.list(ref=ref)
-                             if kind != 'issue' or i['id'] != found['id']],
-            'findings': [f for f in project.findings.list(ref=ref)
-                         if kind != 'finding' or f['id'] != found['id']]}
+    return {'ref': format_ref(kind, target), **found, **_mentions(project, kind, target)}
 
 
 def _job(project, kind, body):
@@ -294,9 +304,7 @@ def create_app(project, token=None):
 
     @app.get('/api/issues/{id}')
     async def issue(id: int):
-        mentions = project.issues.list(ref=format_ref('issue', str(id)))
-        return {**_issue(project.issues.get(id)),
-                'mentioned_by': [i for i in mentions if i['id'] != id]}
+        return {**_issue(project.issues.get(id)), **_mentions(project, 'issue', str(id))}
 
     @app.get('/api/issues/{id}/files/{name}')
     async def issue_file(id: int, name: str):
@@ -336,6 +344,10 @@ def create_app(project, token=None):
     @app.get('/api/findings/check')
     async def check_findings():
         return project.findings.check()
+
+    @app.get('/api/findings/{id}')
+    async def finding(id: int):
+        return _finding(project, id)
 
     @app.post('/api/findings')
     async def add_finding(body: dict = Body(...)):

@@ -69,6 +69,20 @@ class TestIssues:
         svg = client.get('/api/issues/1/files/x.svg')
         assert svg.headers['content-disposition'].startswith('attachment')
 
+    def test_findings(self, client, project):
+        project.probes.run('p', probe)
+        project.issues.add('t', 'x')
+        project.findings.add('a', '**so** @probe:p @issue:1 <script>x</script>', tags=['m'])
+        project.findings.add('b', '@finding:1')
+        assert [f['id'] for f in client.get('/api/findings?ref=@finding:1').json()] == [2]
+        found = client.get('/api/findings/1').json()
+        assert found['conclusion'] == 'a' and found['refs'] == ['@probe:p/1', '@issue:1']
+        assert '<strong>so</strong>' in found['html'] and '<script>' not in found['html']
+        assert [f['id'] for f in found['findings']] == [2] and found['mentioned_by'] == []
+        for path in ('/api/probes/p/1', '/api/issues/1'):
+            assert [f['id'] for f in client.get(path).json()['findings']] == [1]
+        assert client.get('/api/findings/9').status_code == 404
+
     def test_list_and_mentions(self, client, project):
         project.issues.add('a', '@trial:b16')
         project.issues.add('b', 'see @issue:1')

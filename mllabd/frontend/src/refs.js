@@ -16,6 +16,7 @@ export function refHref(ref) {
   const [, name, version] = target.match(/^(.+?)(?:\/v(\d+))?$/)
   switch (kind) {
     case 'issue': return pathTo('issues', target)
+    case 'finding': return pathTo('findings', target)
     case 'probe': return item ? pathTo('probes', owner, item) : pathTo('probes', owner)
     case 'trial': return pathTo('trials', target)
     case 'exp':

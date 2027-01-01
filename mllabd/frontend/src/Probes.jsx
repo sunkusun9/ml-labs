@@ -100,7 +100,7 @@ export function ProbePage({ name, number }) {
               {p.values.map((v) => <Value key={v.key} base={base} value={v} />)}
             </Stack>
           )}
-          <Mentions issues={p.mentioned_by} />
+          <Mentions issues={p.mentioned_by} findings={p.findings} />
           <Stack gap="xs" component="section"><Title order={2} size="h4">Code</Title><Code block>{p.code}</Code></Stack>
         </Stack>
       )}

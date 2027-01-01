@@ -8,6 +8,7 @@ const STATUS_COLORS = {
   running: 'blue', done: 'green', error: 'red', partial: 'yellow', 'not run': 'gray',
   'not built': 'gray', empty: 'yellow',
   built: 'green', trained: 'green', init: 'gray', retired: 'gray',
+  confirmed: 'green', tentative: 'yellow', overturned: 'red',
   queued: 'gray', failed: 'red', stopped: 'yellow', interrupted: 'yellow',
 }
 
@@ -87,7 +88,8 @@ export function Loaded({ from, children }) {
 
 export function MentionsOf({ target }) {
   const issues = useApi(`/api/issues?ref=${encodeURIComponent(target)}`)
-  return issues.data ? <Mentions issues={issues.data} /> : null
+  const findings = useApi(`/api/findings?ref=${encodeURIComponent(target)}`)
+  return issues.data && findings.data ? <Mentions issues={issues.data} findings={findings.data} /> : null
 }
 
 export function Fields({ of }) {
@@ -130,7 +132,31 @@ export const shortName = (processor) => processor?.split('.').pop()
 export const seconds = (elapsed) => (
   elapsed == null ? '' : `${elapsed < 10 ? elapsed.toFixed(2) : Math.round(elapsed)} s`)
 
-export function Mentions({ issues }) {
+export function Mentions({ issues, findings }) {
+  return (
+    <>
+      <FindingsAbout of={findings} />
+      <IssuesAbout of={issues} />
+    </>
+  )
+}
+
+function FindingsAbout({ of }) {
+  if (!of.length) return null
+  return (
+    <Stack gap="xs" component="section">
+      <Title order={2} size="h4">Findings</Title>
+      {of.map((f) => (
+        <Group key={f.id} gap="sm" wrap="nowrap">
+          <Status value={f.status} />
+          <Anchor href={`#/findings/${f.id}`} size="sm">{f.conclusion}</Anchor>
+        </Group>
+      ))}
+    </Stack>
+  )
+}
+
+function IssuesAbout({ of: issues }) {
   if (!issues.length) return null
   return (
     <Stack gap="xs" component="section">

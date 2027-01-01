@@ -194,7 +194,7 @@ export function IssuePage({ id }) {
             </Group>
           </div>
           <Markdown html={i.html} refs={i.refs} />
-          <Mentions issues={i.mentioned_by} />
+          <Mentions issues={i.mentioned_by} findings={i.findings} />
           <Composer key={i.status} draft={`issue:${i.id}`} label="Write" send={send} actions={actionsFor(i.status)} />
         </Stack>
       )}
