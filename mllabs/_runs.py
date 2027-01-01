@@ -1,3 +1,6 @@
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
 from ._directory_store import ExperimenterStore, TrainerStore
 from ._experimenter import Experimenter
 from ._lock import removing
@@ -57,15 +60,28 @@ class Runs:
         if managed or self.STORE.stored_at(self.path(name)):
             if exist == 'skip' and managed:
                 return self.all()[name]
-            self._make_room(name, managed, exist)
-        run = self.CLASS(self.path(name), name, self.project.datasets, data,
-                         data_version=data_version, **self._shared(), **options)
-        run.set_pipeline(self.project.load_pipeline(pipeline_version))
+            self._require_replace(name, managed, exist)
+        pipeline = self.project.load_pipeline(pipeline_version)
+        path = self.path(name)
+        path.parent.mkdir(exist_ok=True)
+        with TemporaryDirectory(prefix='.new-', dir=path.parent) as tmp:
+            made = Path(tmp) / 'run'
+            run = self.CLASS(made, name, self.project.datasets, data,
+                             data_version=data_version, **self._shared(), **options)
+            run.set_pipeline(pipeline)
+            if managed:
+                self.remove(name)
+            elif self.STORE.stored_at(path):
+                with removing(path, f'{self.KIND} {name!r}'):
+                    pass
+            if path.is_dir():
+                path.rmdir()
+            made.rename(path)
         self.project.store.register(self.TABLE, name)
-        self.held[name] = run
-        return run
+        self.held[name] = self._load(name)
+        return self.held[name]
 
-    def _make_room(self, name, managed, exist):
+    def _require_replace(self, name, managed, exist):
         # Two different questions. The index says what this project manages;
         # the directory says whether the spot is physically taken — by something
         # built outside this project, say. Either is a refusal, but they are not
@@ -73,11 +89,6 @@ class Runs:
         if exist not in ('error', 'skip', 'replace'):
             raise ValueError(f'Unknown exist mode: {exist!r}')
         if exist == 'replace':
-            if managed:
-                self.remove(name)
-            else:
-                with removing(self.path(name), f'{self.KIND} {name!r}'):
-                    pass
             return
         if managed:
             raise ValueError(

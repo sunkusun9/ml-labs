@@ -1562,6 +1562,47 @@ class TestSetExperimenterExist:
         assert again is t
 
 
+CANNOT_CREATE = [
+    ('experimenter', {'pipeline_version': 99}),
+    ('experimenter', {'data_version': 99}),
+    ('experimenter', {'sp': ShuffleSplit(n_splits=2, test_size=10 ** 6)}),
+    ('experimenter', {'no_such_option': 1}),
+    ('trainer', {'pipeline_version': 99}),
+    ('trainer', {'data_version': 99}),
+    ('trainer', {'splitter': ShuffleSplit(n_splits=2, test_size=10 ** 6)}),
+    ('trainer', {'no_such_option': 1}),
+]
+
+
+@pytest.mark.parametrize('kind, options', CANNOT_CREATE)
+class TestFailedCreation:
+    def _set(self, project, kind, **options):
+        return getattr(project, f'set_{kind}')('run_a', 'train', **options)
+
+    def _leftovers(self, project, kind):
+        folder = project.path / {'experimenter': 'exp', 'trainer': 'trainers'}[kind]
+        return sorted(p.name for p in folder.iterdir()) if folder.is_dir() else []
+
+    def test_leaves_the_name_free(self, project, builder, kind, options):
+        builder.build()
+        with pytest.raises(Exception):
+            self._set(project, kind, **options)
+        assert self._leftovers(project, kind) == []
+        self._set(project, kind)
+
+    def test_replace_keeps_the_old_one(self, project, builder, kind, options):
+        builder.build()
+        old = self._set(project, kind)
+        old.build() if kind == 'experimenter' else old.train()
+        project.trials.record('dt', 'run_a', 0, 0, pipeline_version=1, status='built')
+        with pytest.raises(Exception):
+            self._set(project, kind, exist='replace', **options)
+        assert getattr(project, f'{kind}s')['run_a'] is old
+        assert old.get_status('scaler') == 'built'
+        assert project.trials.get_status('dt', 'run_a') == {(0, 0): 'built'}
+        assert self._leftovers(project, kind) == ['run_a']
+
+
 class TestExpChecksTheVersion:
     """A Trial runs only where it was authored. Collected results are keyed by
     node name and fold with no version in them, so two versions of one name
