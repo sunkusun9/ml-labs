@@ -62,6 +62,7 @@ Project(path, cache_maxsize)         경로·데이터·캐시 소유 + 관리 �
 - **Predictor** (`_predictor.py`): Trainer가 학습하는 끝지점 출력 노드. Trial과 같은 실행 정의 + 출처(`src_trial`/`src_experimenter`)
 - **PredictorStore** (`_predictor_store.py`): `predictors`(정의 + `status`) 하나뿐 — fold별 이력은 Trainer의 두 번째 `NodeStore`가 가짐
 - **ProjectStore** (`_project_store.py`): `experimenters`/`trainers` **이름 목록만** + 이름 붙인 컬럼 목록(`vars`)
+- **Runs** (`_runs.py`): `Project`가 관리하는 Experimenter/Trainer의 레지스트리 — 만들기(`set`, `exist` 처리), 열기(`all`/`current`), 기록 조회(`records`), 삭제(`remove`). `Experimenters`와 `Trainers`는 폴더 이름, store, 클래스처럼 서로 다른 것만 정한다
 - **ExperimenterStore / TrainerStore** (`_directory_store.py`): Experimenter/Trainer 하나 전용 상태(meta + splitter BLOB + `pipeline.pkl`)
 - **Experimenter** (`_experimenter.py`): CV 실험 실행/관리. 생성자=신규, 복원=`load_experimenter()`
 - **Trainer** (`_trainer.py`): 학습 실행/관리 (split 기반). 생성자=신규, 복원=`load_trainer()`, 학습 대상은 `train(predictors)`로 직접 전달
@@ -239,7 +240,7 @@ PipelineBuilder  — 가변. grps 계층, SQLite(pipeline.db), set_grp/set_node
   - **`set_*`가 만든 객체가 곧 레지스트리가 돌려주는 객체다** — "안 들고 있는 것만 연다"의 요점이 이것. 한 디렉토리에 살아있는 인스턴스가 둘이면 각자 자기 Collectors와 노드 캐시를 들고 있어서, 노드 모델과 출력 캐시는 다른 쪽이 다시 만들어도 옛것이 남는다
   - 그래서 "다 훑었나" 플래그가 없다 — dict는 **내가 든 것** 하나만 뜻한다. 접근할 때 색인에서 빠진 이름은 버리고, 든 것이 옛것인지는 보지 않는다(다음 작업이 시작할 때 본다 — "작업 lock" 섹션)
   - **기록만 필요한 조회는 Experimenter/Trainer를 열지 않는다**(`_experimenter_records`/`_trainer_records`, "기록 조회" 섹션) — `status`/`pending_trials`/`mismatched_trials`/`stale_nodes`/`uncollected_trials`/`collect_errors`/`analysis.metric`. 매번 디스크에서 새로 읽으므로 든 것이 옛것인지도 상관없다
-  - 객체나 데이터가 필요한 조회(`get_collector`/`analysis.stacking`/`dry_run`)는 든 것이 옛것이면 새로 열어서 답한다(`_current_experimenter`/`_current_trainer`). 새로 연 것은 보관하지 않고, 든 객체도 바꾸지 않는다
+  - 객체나 데이터가 필요한 조회(`get_collector`/`analysis.stacking`/`dry_run`)는 든 것이 옛것이면 새로 열어서 답한다(`Runs.current`). 새로 연 것은 보관하지 않고, 든 객체도 바꾸지 않는다
 - **`set_experimenter(name, data, data_version=None, pipeline_version=None, exist='error', **kw)` / `set_trainer(...)`**: get-or-create. `exist`는 `set_collector`와 같은 세 모드 — `'error'`(기본, 이미 있으면 `ValueError`), `'skip'`(있으면 그대로 반환), `'replace'`(지우고 무조건 새로 만듦). **`'diff'` 모드는 없다** — `set_grp`/`set_node`의 `'diff'`는 필드 단위 in-place 갱신이라 값싸지만, 여기서 "재생성"은 split 재계산 + provenance 리셋이라(#128) 결과가 같은지 미리 알아보는 것 자체가 다시 만드는 것만큼 비싸다. `sp`/`sp_v`도 ref-spec이 아니라 산 객체라 `==` 비교를 신뢰할 수 없어서 필드 diff가 애초에 성립 안 함
   - `exist='error'`가 기본인 이유는 옛 `add_*`와 호출부 하위호환을 맞추기 위해서가 아니라, 실수로 덮어쓰는 사고를 막는 게 여전히 맞는 기본값이라서다 — `'skip'`/`'replace'`는 명시적 opt-in
   - `'skip'`은 이 프로젝트가 관리하는 이름일 때만 기존 것을 반환한다. 디렉토리는 있는데 색인엔 없는 경우(`stored_at`은 참, `managed`엔 없음)는 "돌려줄 기존 것"이 뭔지 답할 수 없어 그대로 `ValueError` — `'error'`/`'replace'`는 두 경우 다 처리(전자는 거부, 후자는 둘 다 지움)

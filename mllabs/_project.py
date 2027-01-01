@@ -17,7 +17,6 @@ from ._cache import DataCache
 from ._code import (CodeStore, pin_definition, pin_params, pin_spec, project_imports,
                     used_code)
 from ._data_store import DataStore
-from ._directory_store import ExperimenterStore, TrainerStore
 from ._data_wrapper import wrap
 from ._predictor import Predictor
 from ._predictor_store import ERROR, INIT, RETIRED, TRAINED
@@ -30,11 +29,12 @@ from ._artifacts import Artifacts
 from ._findings import Findings
 from ._files import write_text
 from ._issues import Issues
-from ._lock import LOCK_WAIT, OperationLock, removing
+from ._lock import LOCK_WAIT, OperationLock
 from ._probes import Probes
 from ._refs import ProjectRefs
 from ._records import (BUILT, DONE, FAILED, MISMATCHED, NOT_BUILT, NOT_STARTED, PARTIAL, TRIAL_STATES,
-                       ExperimenterRecords, TrainerRecords, node_states)
+                       node_states)
+from ._runs import Experimenters, Trainers
 from ._text_records import one_line, parse_head, with_head
 from .analysis import ProjectAnalysis
 
@@ -90,8 +90,8 @@ class Project:
         self.probes = Probes(self)
         self.artifacts = Artifacts(self)
         self._pipeline = None
-        self._experimenters = {}
-        self._trainers = {}
+        self._experimenters = Experimenters(self)
+        self._trainers = Trainers(self)
         self._seed_base_version()
 
     def _about(self):
@@ -134,15 +134,14 @@ class Project:
         """
         from .collector import Collectors
         out = {}
-        for kind, names, path_of, store_cls in (
-                ('experimenter', self.list_experimenters(), self.exp_path, ExperimenterStore),
-                ('trainer', self.list_trainers(), self.trainer_path, TrainerStore)):
-            for name in names:
-                meta = store_cls(path_of(name)).fetch()
+        for runs in (self._experimenters, self._trainers):
+            for name in runs.names():
+                meta = runs.STORE(runs.path(name)).fetch()
                 if meta is not None:
-                    out[(kind, name)] = (meta['data_name'], meta['data_version'])
-        for exp_name in self.list_experimenters():
-            bindings = Collectors.stored_data_bindings(self.exp_path(exp_name) / 'collectors')
+                    out[(runs.KIND.lower(), name)] = (meta['data_name'], meta['data_version'])
+        for exp_name in self._experimenters.names():
+            bindings = Collectors.stored_data_bindings(
+                self._experimenters.path(exp_name) / 'collectors')
             for c_name, bound in bindings.items():
                 out[('collector', (exp_name, c_name))] = bound
         return out
@@ -197,22 +196,20 @@ class Project:
             yield 'trial_grp', grp.name, of(grp)
         for trial in self.trials.list_trials():
             yield 'trial', trial.name, of(trial)
-        for kind, names, sub, store_cls in (
-                ('experimenter', self.list_experimenters(), 'exp', ExperimenterStore),
-                ('trainer', self.list_trainers(), 'trainers', TrainerStore)):
-            for name in names:
-                path = self.path / sub / name
+        for runs in (self._experimenters, self._trainers):
+            for name in runs.names():
+                path = runs.path(name)
                 pipeline = path / 'pipeline.pkl'
-                yield kind, name, used_code(
-                    store_cls(path).splits_blob(),
+                yield runs.KIND.lower(), name, used_code(
+                    runs.STORE(path).splits_blob(),
                     pipeline.read_bytes() if pipeline.is_file() else None)
-        for name in self.list_experimenters():
-            store = CollectorStore(self.path / 'exp' / name / 'collectors')
+        for name in self._experimenters.names():
+            store = CollectorStore(self._experimenters.path(name) / 'collectors')
             for e in store.list_entities():
                 yield 'collector', (name, e.name), used_code(
                     e.collector, e.connector, store.get_params(e.name))
-        for name in self.list_trainers():
-            for p in PredictorStore(self.path / 'trainers' / name / '__predictors').list_predictors():
+        for name in self._trainers.names():
+            for p in PredictorStore(self._trainers.path(name) / '__predictors').list_predictors():
                 yield 'predictor', (name, p.name), of(p)
         for probe in self.probes._records():
             yield 'probe', (probe.name, probe.number), project_imports(probe.code)
@@ -254,13 +251,12 @@ class Project:
         return p
 
     def exp_path(self, name):
-        return self._sub('exp', name)
+        p = self._experimenters.path(name)
+        p.mkdir(parents=True, exist_ok=True)
+        return p
 
     def trainer_path(self, name):
-        return self._sub('trainers', name)
-
-    def _sub(self, kind, name):
-        p = self.path / kind / name
+        p = self._trainers.path(name)
         p.mkdir(parents=True, exist_ok=True)
         return p
 
@@ -297,46 +293,21 @@ class Project:
         their own Collectors and node caches, and a change through one would be
         invisible to the other.
         """
-        return self._hold(self._experimenters, self.list_experimenters(),
-                          self._open_experimenter)
+        return self._experimenters.all()
 
     @property
     def trainers(self):
         """This project's Trainers, by name. Opened like :attr:`experimenters`."""
-        return self._hold(self._trainers, self.list_trainers(), self._open_trainer)
-
-    def _hold(self, held, names, open_one):
-        for name in set(held) - set(names):
-            del held[name]
-        for name in names:
-            if name not in held:
-                held[name] = open_one(name)
-        return held
+        return self._trainers.all()
 
     def _experimenter_records(self, name):
-        if name not in self.list_experimenters():
-            raise KeyError(name)
-        return ExperimenterRecords(self.exp_path(name), self.trials, self.datasets)
+        return self._experimenters.records(name)
 
     def _trainer_records(self, name):
-        if name not in self.list_trainers():
-            raise KeyError(name)
-        return TrainerRecords(self.trainer_path(name))
+        return self._trainers.records(name)
 
     def _current_experimenter(self, name):
-        return self._current(name, self.list_experimenters(), self._experimenters,
-                             self._open_experimenter)
-
-    def _current_trainer(self, name):
-        return self._current(name, self.list_trainers(), self._trainers, self._open_trainer)
-
-    def _current(self, name, names, held, open_one):
-        if name not in names:
-            raise KeyError(name)
-        run = held.get(name)
-        if run is None:
-            run = held[name] = open_one(name)
-        return run if run._is_current() else open_one(name)
+        return self._experimenters.current(name)
 
     @contextmanager
     def _operate_on(self, operation, runs):
@@ -391,36 +362,7 @@ class Project:
                 (there is no "existing" object to hand back); or if *exist*
                 is none of ``'error'``/``'skip'``/``'replace'``.
         """
-        from ._experimenter import Experimenter
-        managed = self.list_experimenters()
-        path = self.path / 'exp' / name
-        if name in managed or ExperimenterStore.stored_at(path):
-            if exist == 'error':
-                self._require_free('Experimenter', name, managed, 'exp',
-                                   ExperimenterStore.stored_at, 'experimenters')
-            elif exist == 'skip':
-                if name in managed:
-                    return self.experimenters[name]
-                raise ValueError(
-                    f"Experimenter {name!r} is not in this project, but {path} "
-                    f"already holds one. Remove it first, or use exist='replace'."
-                )
-            elif exist == 'replace':
-                if name in managed:
-                    self.remove_experimenter(name)
-                else:
-                    with removing(path, f'Experimenter {name!r}'):
-                        pass
-            else:
-                raise ValueError(f'Unknown exist mode: {exist!r}')
-        exp = Experimenter(
-            self.exp_path(name), name, self.datasets, data, data_version=data_version,
-            cache=self.cache, trial_store=self.trials, code=self.code, **kwargs,
-        )
-        exp.set_pipeline(self.load_pipeline(pipeline_version))
-        self.store.register_experimenter(name)
-        self._experimenters[name] = exp
-        return exp
+        return self._experimenters.set(name, data, data_version, pipeline_version, exist, kwargs)
 
     def set_trainer(self, name, data, data_version=None, pipeline_version=None,
                     exist='error', **kwargs):
@@ -432,36 +374,7 @@ class Project:
         adoptable, and this never hands over a draft, which is the one thing
         ``set_pipeline`` refuses.
         """
-        from ._trainer import Trainer
-        managed = self.list_trainers()
-        path = self.path / 'trainers' / name
-        if name in managed or TrainerStore.stored_at(path):
-            if exist == 'error':
-                self._require_free('Trainer', name, managed, 'trainers',
-                                   TrainerStore.stored_at, 'trainers')
-            elif exist == 'skip':
-                if name in managed:
-                    return self.trainers[name]
-                raise ValueError(
-                    f"Trainer {name!r} is not in this project, but {path} "
-                    f"already holds one. Remove it first, or use exist='replace'."
-                )
-            elif exist == 'replace':
-                if name in managed:
-                    self.remove_trainer(name)
-                else:
-                    with removing(path, f'Trainer {name!r}'):
-                        pass
-            else:
-                raise ValueError(f'Unknown exist mode: {exist!r}')
-        trainer = Trainer(
-            self.trainer_path(name), name, self.datasets, data, data_version=data_version,
-            cache=self.cache, code=self.code, **kwargs,
-        )
-        trainer.set_pipeline(self.load_pipeline(pipeline_version))
-        self.store.register_trainer(name)
-        self._trainers[name] = trainer
-        return trainer
+        return self._trainers.set(name, data, data_version, pipeline_version, exist, kwargs)
 
     def remove_experimenter(self, name):
         """Delete the Experimenter named *name* — its directory, and its Trial history.
@@ -474,11 +387,7 @@ class Project:
         Raises:
             KeyError: If this project manages no Experimenter named *name*.
         """
-        self._require_managed('Experimenter', name, self.list_experimenters())
-        with removing(self.path / 'exp' / name, f'Experimenter {name!r}'):
-            self.store.remove_experimenter(name)
-            self.trials.remove_hist(experimenter=name)
-        self._experimenters.pop(name, None)
+        self._experimenters.remove(name)
 
     def remove_trainer(self, name):
         """Delete the Trainer named *name* — its directory, Predictors included.
@@ -489,18 +398,15 @@ class Project:
         Raises:
             KeyError: If this project manages no Trainer named *name*.
         """
-        self._require_managed('Trainer', name, self.list_trainers())
-        with removing(self.path / 'trainers' / name, f'Trainer {name!r}'):
-            self.store.remove_trainer(name)
-        self._trainers.pop(name, None)
+        self._trainers.remove(name)
 
     def list_experimenters(self):
         """Names of every Experimenter this project manages."""
-        return self.store.list_experimenters()
+        return self._experimenters.names()
 
     def list_trainers(self):
         """Names of every Trainer this project manages."""
-        return self.store.list_trainers()
+        return self._trainers.names()
 
     def set_vars(self, name, columns):
         if isinstance(columns, str):
@@ -534,41 +440,6 @@ class Project:
 
     def remove_vars(self, name):
         self.store.remove_vars(name)
-
-    def _require_free(self, kind, name, managed, sub, stored_at, attr):
-        # Two different questions. The index says what this project manages;
-        # the directory says whether the spot is physically taken — by something
-        # built outside this project, say. Either is a refusal, but they are not
-        # the same fact and should not read as if they were.
-        if name in managed:
-            raise ValueError(
-                f'{kind} {name!r} already exists in this project. Reach for it '
-                f'through project.{attr}[{name!r}], or remove it first.'
-            )
-        path = self.path / sub / name
-        if stored_at(path):
-            raise ValueError(
-                f'{kind} {name!r} is not in this project, but {path} already '
-                f'holds one. Constructing over it would restart it.'
-            )
-
-    def _require_managed(self, kind, name, managed):
-        if name not in managed:
-            raise KeyError(f'No {kind} named {name!r} in this project')
-
-    def _open_experimenter(self, name):
-        from ._experimenter import Experimenter
-        return Experimenter.load_experimenter(
-            self.exp_path(name), self.datasets,
-            cache=self.cache, trial_store=self.trials, code=self.code,
-        )
-
-    def _open_trainer(self, name):
-        from ._trainer import Trainer
-        return Trainer.load_trainer(
-            self.trainer_path(name), self.datasets,
-            cache=self.cache, code=self.code,
-        )
 
     def set_trial(self, trial):
         """Add or update one Trial definition. Returns its name if anything changed.
@@ -1411,14 +1282,12 @@ class Project:
         return report
 
     def _selected(self, experimenters, trainers, dry_run):
-        if dry_run:
-            return (
-                {n: self._current_experimenter(n) for n in self.list_experimenters()}
-                if experimenters else {},
-                {n: self._current_trainer(n) for n in self.list_trainers()}
-                if trainers else {})
-        return (dict(self.experimenters) if experimenters else {},
-                dict(self.trainers) if trainers else {})
+        def chosen(runs, wanted):
+            if not wanted:
+                return {}
+            return {n: runs.current(n) for n in runs.names()} if dry_run else dict(runs.all())
+
+        return chosen(self._experimenters, experimenters), chosen(self._trainers, trainers)
 
     def update_data(self, experimenters=True, trainers=False, dry_run=False):
         """Move managed runs to the latest version of their datasets.

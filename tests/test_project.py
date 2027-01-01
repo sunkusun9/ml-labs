@@ -688,7 +688,7 @@ class TestDataBindings:
     def test_reads_without_opening_anything(self, bound):
         reopened = Project(bound.path)
         assert reopened.data_bindings() == bound.data_bindings()
-        assert reopened._experimenters == {} and reopened._trainers == {}
+        assert reopened._experimenters.held == {} and reopened._trainers.held == {}
 
     def test_a_version_a_collector_reads_cannot_be_removed(self, bound):
         with pytest.raises(ValueError, match="collector"):
@@ -1336,7 +1336,7 @@ class TestExperimenterUnderProject:
         """ProjectStore answers 'which runs exist'; everything about a run
         lives in the run's own store."""
         e = self._exp(project, builder)
-        assert project.store.list_experimenters() == ['run_a']
+        assert project.store.names('experimenters') == ['run_a']
         assert (e.path / '__exp.db').exists()
         assert e._store.fetch()['pipeline_version'] == e.pipeline_version
 

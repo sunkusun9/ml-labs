@@ -31,36 +31,18 @@ class ProjectStore:
         with open_db(self.db_path) as conn:
             conn.executescript(_SCHEMA_SQL)
 
-    def _register(self, table, name):
+    def register(self, table, name):
         with open_db(self.db_path) as conn:
             conn.execute(f"INSERT OR IGNORE INTO {table} (name) VALUES (?)", (name,))
 
-    def _list(self, table):
+    def names(self, table):
         with open_db(self.db_path) as conn:
             return [r[0] for r in conn.execute(
                 f"SELECT name FROM {table} ORDER BY name").fetchall()]
 
-    def _remove(self, table, name):
+    def remove(self, table, name):
         with open_db(self.db_path) as conn:
             conn.execute(f"DELETE FROM {table} WHERE name = ?", (name,))
-
-    def register_experimenter(self, name):
-        self._register('experimenters', name)
-
-    def register_trainer(self, name):
-        self._register('trainers', name)
-
-    def list_experimenters(self):
-        return self._list('experimenters')
-
-    def list_trainers(self):
-        return self._list('trainers')
-
-    def remove_experimenter(self, name):
-        self._remove('experimenters', name)
-
-    def remove_trainer(self, name):
-        self._remove('trainers', name)
 
     def set_vars(self, name, columns):
         with open_db(self.db_path) as conn:
@@ -73,7 +55,7 @@ class ProjectStore:
         return {name: json.loads(columns) for name, columns in rows}
 
     def remove_vars(self, name):
-        self._remove('vars', name)
+        self.remove('vars', name)
 
     def __repr__(self):
         return f"<ProjectStore {self.db_path}>"
