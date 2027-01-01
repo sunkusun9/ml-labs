@@ -1,5 +1,8 @@
 import json
 import re
+import signal
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -71,6 +74,23 @@ def test_what_is_printed(release, tmp_path, monkeypatch, capsys):
     main(['agent', 'install'])
     out = capsys.readouterr().out
     assert '1 files are up to date' in out and 'kept     .claude/a' in out and '--force' in out
+
+
+@pytest.mark.skipif(not hasattr(signal, 'SIGPIPE'), reason='no SIGPIPE here')
+def test_only_the_command_itself_changes_how_a_closed_pipe_is_handled(install):
+    before = signal.getsignal(signal.SIGPIPE)
+    signal.signal(signal.SIGPIPE, signal.SIG_IGN)
+    try:
+        install()
+        assert signal.getsignal(signal.SIGPIPE) is signal.SIG_IGN
+    finally:
+        signal.signal(signal.SIGPIPE, before)
+    command = subprocess.Popen([sys.executable, mllabs_client.__file__, 'agent', 'install', '--json'],
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    command.stdout.close()
+    assert command.stderr.read() == b''
+    command.stderr.close()
+    assert command.wait() == -signal.SIGPIPE
 
 
 def test_a_broken_record_is_named(install, tmp_path):

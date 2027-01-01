@@ -903,7 +903,7 @@ def _run(args):
 
 
 def main(argv=None):
-    if hasattr(signal, 'SIGPIPE'):
+    if argv is None and hasattr(signal, 'SIGPIPE'):
         signal.signal(signal.SIGPIPE, signal.SIG_DFL)
     args = _parser().parse_args(argv)
     try:
