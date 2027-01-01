@@ -58,6 +58,8 @@ project.publish_pipeline()
 project.remove_code_version('residual', 1)
 ```
 
+The Code screen of [mllabd](mllabd.md) shows the same in the browser.
+
 A version that something uses cannot be removed, and neither can the latest one. A published Pipeline version counts as a use.
 
 ## Outside a project

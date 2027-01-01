@@ -590,6 +590,14 @@ def create_app(project, token=None):
     async def dataset(name: str, version: int = None):
         return records.dataset(project, name, version)
 
+    @app.get('/api/code')
+    async def code_list():
+        return records.code_list(project)
+
+    @app.get('/api/code/{name}')
+    async def code(name: str, version: int = None):
+        return records.code(project, name, version)
+
     @app.get('/api/trainers')
     async def trainers():
         return records.trainers(project)

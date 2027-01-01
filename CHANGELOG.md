@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the definition, so new code is a new definition and old results stay with the
   code that made them. `code_uses()`, `update_code()` and `remove_code_version()`
   show, move and remove versions. An Inferencer carries the code it uses (#199)
+- mllabd has a Code screen: the project's own code in each version, and the nodes,
+  Trials, Collectors, Predictors, probes and other code that use it (#199)
 - The pipeline graph of mllabd draws each group as a frame around its nodes, with
   a group inside a group as a frame inside a frame (#197)
 - mllabd opens the files of issues, probes and artifacts in a window instead of

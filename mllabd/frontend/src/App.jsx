@@ -5,6 +5,7 @@ import { useApi } from './api.js'
 import { Loaded, Markdown, PageTitle, Problem } from './common.jsx'
 import { IssueList, IssueNew, IssuePage } from './Issues.jsx'
 import { ArtifactList, ArtifactPage } from './Artifacts.jsx'
+import { CodeList, CodePage } from './Code.jsx'
 import { ContentPage } from './Content.jsx'
 import { DatasetList, DatasetPage } from './Datasets.jsx'
 import { EnvironmentPage } from './Environment.jsx'
@@ -20,7 +21,7 @@ import { TrialList, TrialPage } from './Trials.jsx'
 const SECTIONS = [
   ['issues', 'Issues'], ['findings', 'Findings'], ['content', 'Content'], ['artifacts', 'Artifacts'], ['jobs', 'Jobs'], ['probes', 'Probes'], ['trials', 'Trials'],
   ['experimenters', 'Experimenters'], ['trainers', 'Trainers'],
-  ['pipeline', 'Pipeline'], ['datasets', 'Datasets'], ['environment', 'Environment'],
+  ['pipeline', 'Pipeline'], ['code', 'Code'], ['datasets', 'Datasets'], ['environment', 'Environment'],
 ]
 
 function readRoute() {
@@ -79,6 +80,8 @@ function Page({ parts: [section, first, second], query }) {
   if (section === 'experimenters' && first) return <ExperimenterPage name={first} />
   if (section === 'experimenters') return <ExperimenterList />
   if (section === 'pipeline') return <PipelinePage version={first} node={second} />
+  if (section === 'code' && first) return <CodePage name={first} version={second} />
+  if (section === 'code') return <CodeList />
   if (section === 'datasets' && first) return <DatasetPage name={first} version={second} />
   if (section === 'datasets') return <DatasetList />
   if (section === 'trainers' && first) return <TrainerPage name={first} />
