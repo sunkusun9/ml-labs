@@ -992,7 +992,7 @@ class TestSaveLoad:
     def test_splitters_live_in_the_store(self, exp):
         """Not a side file — the store owns them, as a blob (sklearn splitters
         are arbitrary objects, so columns are not an option)."""
-        splitters = exp._store.load_splitters()
+        splitters = exp._store.load_splits()
         assert splitters['sp'] is exp.sp or splitters['sp'].get_n_splits() == exp.get_n_splits()
         assert set(splitters) == {'sp', 'sp_v', 'splitter_params', 'split_indices'}
 
@@ -1059,9 +1059,9 @@ class TestStoredSplits:
     def test_opens_without_stored_indices(self, tmp_path, sample_data):
         ds = _ds(tmp_path, sample_data)
         e = Experimenter(tmp_path / 'e', 'e', ds, 'train', sp=KFold(3))
-        splitters = e._store.load_splitters()
+        splitters = e._store.load_splits()
         del splitters['split_indices']
-        e._store.save_splitters('e', splitters)
+        e._store.save({'name': 'e'}, splitters)
         _assert_same_splits(e, Experimenter.load_experimenter(e.path, ds))
 
 

@@ -143,7 +143,7 @@ class OperationMixin:
             if not self._is_current():
                 self._reopen()
                 resolve_logger(logger).info(f"{owner} was changed elsewhere, reopened")
-            self._store.set(self.name, 'change_id', None)
+            self._store.set('change_id', None)
             try:
                 yield
             finally:
@@ -155,4 +155,4 @@ class OperationMixin:
 
     def _mark_changed(self):
         self._change_id = uuid.uuid4().hex
-        self._store.set(self.name, 'change_id', self._change_id)
+        self._store.set('change_id', self._change_id)

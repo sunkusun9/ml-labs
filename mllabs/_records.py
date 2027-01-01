@@ -3,11 +3,10 @@ from pathlib import Path
 
 from ._common import error_payload, require_built_pipeline
 from ._edge_dsl import referenced_nodes
-from ._experimenter_store import ExperimenterStore
+from ._directory_store import ExperimenterStore, TrainerStore
 from ._pipeline import Pipeline
 from ._predictor_store import PredictorStore
 from ._store import NodeStore
-from ._trainer_store import TrainerStore
 from .collector import CollectHist, Collectors, CollectorStore
 
 DONE, FAILED, PARTIAL, NOT_STARTED, MISMATCHED = (
@@ -298,11 +297,8 @@ class ExperimenterRecords(ExperimenterQueries):
 
     def __init__(self, path, trial_store=None, datastore=None):
         self.path = Path(path)
-        store = ExperimenterStore(path) if ExperimenterStore.stored_at(path) else None
-        meta = store.fetch() if store is not None else None
-        splitters = store.load_splitters() if store is not None else None
-        if meta is None or splitters is None:
-            raise KeyError(f"No experimenter saved at {path}")
+        store, meta = ExperimenterStore.open(path)
+        splitters = store.load_splits()
         self.name = meta['name']
         self.title = meta['title']
         self.data_name = meta['data_name']
@@ -487,14 +483,11 @@ class TrainerRecords(TrainerQueries):
 
     def __init__(self, path):
         self.path = Path(path)
-        store = TrainerStore(path) if TrainerStore.stored_at(path) else None
-        meta = store.fetch() if store is not None else None
-        if meta is None:
-            raise KeyError(f"No trainer saved at {path}")
+        store, meta = TrainerStore.open(path)
         self.name = meta['name']
         self.data_name = meta['data_name']
         self.data_version = meta['data_version']
-        split_indices = (store.load_splits() or {}).get('split_indices')
+        split_indices = store.load_splits()['split_indices']
         self._folds = [(i, 0) for i in range(1 if split_indices is None else len(split_indices))]
         self.pipeline = store.load_pipeline() or Pipeline.empty()
         self.node_store = NodeStore(self.path)

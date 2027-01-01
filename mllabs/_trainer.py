@@ -6,7 +6,7 @@ from ._data_wrapper import wrap, unwrap, DataWrapperProvider
 from ._flow import TrainDataFlow
 from ._store import NodeStore
 from ._predictor_store import PredictorStore, INIT, TRAINED, RETIRED, ERROR
-from ._trainer_store import TrainerStore
+from ._directory_store import TrainerStore
 from ._trial import Trial
 from ._records import TrainerQueries
 from ._edge_dsl import parse, eval_expr
@@ -52,7 +52,7 @@ class Trainer(TrainerQueries, OperationMixin, OsLogMixin):
 
     No ``Project`` dependency, and nothing to inject but a ``datastore`` and a
     ``cache``: like :class:`~mllabs.Experimenter`, a Trainer owns its own store — here a
-    :class:`~mllabs._trainer_store.TrainerStore`, built from ``path`` — and
+    :class:`~mllabs._directory_store.TrainerStore`, built from ``path`` — and
     everything needed to reopen it lives in that directory. ``Project``
     supplies the path and records the name in its index.
 
@@ -156,13 +156,8 @@ class Trainer(TrainerQueries, OperationMixin, OsLogMixin):
                 longer holds its pinned dataset version.
         """
         path = Path(path)
-        if not TrainerStore.stored_at(path):
-            raise KeyError(f"No trainer saved at {path}")
-        store = TrainerStore(path)
-        meta = store.fetch()
-        if meta is None:
-            raise KeyError(f"No trainer saved at {path}")
-        splits = store.load_splits() or {}
+        store, meta = TrainerStore.open(path)
+        splits = store.load_splits()
 
         trainer = object.__new__(Trainer)
         trainer.name = meta['name']
@@ -926,15 +921,13 @@ class Trainer(TrainerQueries, OperationMixin, OsLogMixin):
         self._save()
 
     def _save(self):
-        split_indices = self._current_split_indices()
         self._store.save({
             'name': self.name,
             'data_name': self.data_name,
             'data_version': self.data_version,
             'pipeline_version': self.pipeline_version,
-        })
-        self._store.save_splits(self.name, {
+        }, {
             'splitter': self.splitter,
             'splitter_params': self.splitter_params,
-            'split_indices': split_indices,
+            'split_indices': self._current_split_indices(),
         })

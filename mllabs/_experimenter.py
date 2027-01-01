@@ -7,7 +7,7 @@ from sklearn.model_selection import ShuffleSplit
 from ._data_wrapper import wrap, unwrap, DataWrapperProvider
 from ._flow import TrainDataFlow
 from ._store import NodeStore
-from ._experimenter_store import ExperimenterStore
+from ._directory_store import ExperimenterStore
 from ._describer import desc_spec
 from ._logger import resolve_logger
 from .collector import Collectors
@@ -267,11 +267,8 @@ class Experimenter(ExperimenterQueries, OperationMixin, OsLogMixin):
     @staticmethod
     def _open(path, datastore, cache, trial_store, code):
         path = Path(path)
-        store = ExperimenterStore(path) if ExperimenterStore.stored_at(path) else None
-        meta = store.fetch() if store is not None else None
-        splitters = store.load_splitters() if store is not None else None
-        if meta is None or splitters is None:
-            raise KeyError(f"No experimenter saved at {path}")
+        store, meta = ExperimenterStore.open(path)
+        splitters = store.load_splits()
         split_indices = splitters.pop('split_indices', None)
 
         exp = object.__new__(Experimenter)
@@ -335,7 +332,7 @@ class Experimenter(ExperimenterQueries, OperationMixin, OsLogMixin):
             self.reset_nodes(stale)
         self.pipeline = pipeline
         self._store.save_pipeline(pipeline)
-        self._store.set(self.name, 'pipeline_version', self.pipeline_version)
+        self._store.set('pipeline_version', self.pipeline_version)
         return pipeline
 
     def stale_trials(self, pipeline):
@@ -426,7 +423,7 @@ class Experimenter(ExperimenterQueries, OperationMixin, OsLogMixin):
             self._compute_splits() if raw_splits is None else raw_splits)
         for collector in self.collectors:
             collector._experimenter = None
-        self._store.save_splitters(self.name, self._splitters(), data_version=version)
+        self._save()
         return plan
 
     def get_n_splits(self):
@@ -973,8 +970,7 @@ class Experimenter(ExperimenterQueries, OperationMixin, OsLogMixin):
             'data_version': self.data_version,
             'title': self.title,
             'pipeline_version': self.pipeline_version,
-        })
-        self._store.save_splitters(self.name, self._splitters())
+        }, self._splitters())
 
     def _splitters(self):
         dtype = np.int32 if self.data.get_shape()[0] <= np.iinfo(np.int32).max else np.int64

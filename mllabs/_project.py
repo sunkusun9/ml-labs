@@ -17,6 +17,7 @@ from ._cache import DataCache
 from ._code import (CodeStore, pin_definition, pin_params, pin_spec, project_imports,
                     used_code)
 from ._data_store import DataStore
+from ._directory_store import ExperimenterStore, TrainerStore
 from ._data_wrapper import wrap
 from ._predictor import Predictor
 from ._predictor_store import ERROR, INIT, RETIRED, TRAINED
@@ -131,8 +132,6 @@ class Project:
         collector's *name* is ``(experimenter, collector)``. Read from meta and
         definition rows, so nothing is opened and no data is loaded.
         """
-        from ._experimenter_store import ExperimenterStore
-        from ._trainer_store import TrainerStore
         from .collector import Collectors
         out = {}
         for kind, names, path_of, store_cls in (
@@ -182,9 +181,7 @@ class Project:
                 if n in latest and name in (None, n) and version in (None, v)]
 
     def _code_users(self):
-        from ._experimenter_store import ExperimenterStore
         from ._predictor_store import PredictorStore
-        from ._trainer_store import TrainerStore
         from .collector import CollectorStore
 
         def of(d):
@@ -207,7 +204,7 @@ class Project:
                 path = self.path / sub / name
                 pipeline = path / 'pipeline.pkl'
                 yield kind, name, used_code(
-                    store_cls(path).splitters_blob(),
+                    store_cls(path).splits_blob(),
                     pipeline.read_bytes() if pipeline.is_file() else None)
         for name in self.list_experimenters():
             store = CollectorStore(self.path / 'exp' / name / 'collectors')
@@ -395,7 +392,6 @@ class Project:
                 is none of ``'error'``/``'skip'``/``'replace'``.
         """
         from ._experimenter import Experimenter
-        from ._experimenter_store import ExperimenterStore
         managed = self.list_experimenters()
         path = self.path / 'exp' / name
         if name in managed or ExperimenterStore.stored_at(path):
@@ -437,7 +433,6 @@ class Project:
         ``set_pipeline`` refuses.
         """
         from ._trainer import Trainer
-        from ._trainer_store import TrainerStore
         managed = self.list_trainers()
         path = self.path / 'trainers' / name
         if name in managed or TrainerStore.stored_at(path):

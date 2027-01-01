@@ -5,13 +5,13 @@ from pathlib import Path
 
 from mllabs._code import project_imports
 from mllabs._common import error_payload
+from mllabs._directory_store import TrainerStore
 from mllabs._edge_dsl import referenced_nodes
 from mllabs._predictor_store import PredictorStore
 from mllabs._records import FAILED, MISMATCHED, NOT_STARTED, PARTIAL, TRIAL_STATES, node_states
 from mllabs._refs import format_ref
 from mllabs._serialize import serialize_value
 from mllabs._store import NodeStore
-from mllabs._trainer_store import TrainerStore
 from mllabs.analysis._folds import agg_folds
 from mllabs.collector import MetricCollector
 

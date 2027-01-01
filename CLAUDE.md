@@ -62,7 +62,7 @@ Project(path, cache_maxsize)         경로·데이터·캐시 소유 + 관리 �
 - **Predictor** (`_predictor.py`): Trainer가 학습하는 끝지점 출력 노드. Trial과 같은 실행 정의 + 출처(`src_trial`/`src_experimenter`)
 - **PredictorStore** (`_predictor_store.py`): `predictors`(정의 + `status`) 하나뿐 — fold별 이력은 Trainer의 두 번째 `NodeStore`가 가짐
 - **ProjectStore** (`_project_store.py`): `experimenters`/`trainers` **이름 목록만** + 이름 붙인 컬럼 목록(`vars`)
-- **ExperimenterStore / TrainerStore** (`_experimenter_store.py`, `_trainer_store.py`): Experimenter/Trainer 하나 전용 상태(meta + splitter BLOB + `pipeline.pkl`)
+- **ExperimenterStore / TrainerStore** (`_directory_store.py`): Experimenter/Trainer 하나 전용 상태(meta + splitter BLOB + `pipeline.pkl`)
 - **Experimenter** (`_experimenter.py`): CV 실험 실행/관리. 생성자=신규, 복원=`load_experimenter()`
 - **Trainer** (`_trainer.py`): 학습 실행/관리 (split 기반). 생성자=신규, 복원=`load_trainer()`, 학습 대상은 `train(predictors)`로 직접 전달
 - **Inferencer** (`_inferencer.py`): 학습된 processor를 새 데이터에 적용
@@ -470,7 +470,7 @@ trial_seq(id)  -- 오토인크리먼트뿐, next_name()의 전역 카운터
   - Trainer의 Predictor 워커는 `predictor_{i}.log`에 쓴다(`_execute_multi(log_name='predictor')`) — `train()` 하나가 노드와 Predictor로 executor를 두 번 부르므로, 이름이 같으면 뒤가 앞을 지운다
 - `get_train_data(edges, o_idx=0, i_idx=0)` / `get_valid_data(...)` / `get_test_data(...)`: 출력 추출 헬퍼
 - `get_split(o_idx=0, i_idx=0)` → `{'train', 'valid', 'test'}` 행 번호(사본). inner split이 없으면 `valid`는 `None`
-- 저장/로드: meta/splitter는 **그 Experimenter의 `{exp_path}/__exp.db`**(`_experimenter_store.py`) — `experimenter(name PK, data_name, data_version, title, pipeline_version, splitters BLOB)`. 프로젝트 전역 experimenter db는 없다
+- 저장/로드: meta/splitter는 **그 Experimenter의 `{exp_path}/__exp.db`**(`_directory_store.py`) — `experimenter(name PK, data_name, data_version, title, pipeline_version, splitters BLOB)`. 프로젝트 전역 experimenter db는 없다
   - **`pipeline_version`이 NULL인 경우는 채택 전(`Pipeline.empty()`)뿐이다.** draft는 이제 채택 자체가 안 되고, 프로젝트 안에서는 `set_experimenter`가 곧바로 최신 published(아무것도 빌드 안 했으면 v0)를 채택시켜서 이 상태가 관측되지 않는다 — standalone에서 `set_pipeline` 없이 돌릴 때만 남는다(그때는 Trial 스탬프도 `None`이라 게이트가 공허 통과한다)
   - splitter 객체(`sp, sp_v, splitter_params`)는 ref-직렬화 불가라 컬럼이 아니라 **BLOB**(pickle)
   - **계산된 `split_indices`도 그 BLOB에 같이 있고, 열 때 그대로 쓴다** — seed 없는 splitter는 다시 계산하면 fold가 바뀌어 옛 결과와 섞인다. `_move_data`는 인덱스와 `data_version`을 한 트랜잭션에 쓴다(인덱스가 그 버전의 행을 가리키므로). BLOB에 없으면 다시 계산한다
@@ -1021,9 +1021,9 @@ Trial은 기록이다 — 버전이 바뀌어도 지우거나 다시 돌리지 �
   - `resolve_instance(spec)`: str→인스턴스(기본값) / `{__ref__, __params__}`→`cls(**params)` / else passthrough
   - `resolve_ref_values(value)`: params 값 재귀 해석 — `{"__callable__": "mod.fn"}`→**호출 안 하고** 그 객체 참조(metric_func 등), `{"__ref__": ..., "__params__": {...}}`→인스턴스화, 문자열/스칼라는 그대로. `set_grp`/`set_node`/`set_collector`의 params에 적용
 - **_project_store.py**: `ProjectStore` — `{project}/project.db`, `experimenters(name PK)`/`trainers(name PK)` **이름 목록만**. 등록/해제는 `Project.set_*`/`remove_*`가 함 — 직접 생성한 Experimenter/Trainer는 어느 색인에도 안 들어간다. 그게 곧 "이 프로젝트 소속인가"라서, "그 경로가 찼는가"(`stored_at`)와는 **다른 질문**이다
-- **_experimenter_store.py**: `ExperimenterStore(path)` — **Experimenter 하나 전용** `{path}/__exp.db`. meta 행 + splitter BLOB + `save_pipeline(pipeline)`/`load_pipeline()`(`_common`에 위임). `fetch`/`load_splitters`/`remove`는 행이 하나뿐이라 `name` 생략 가능
-- **_trainer_store.py**: `TrainerStore(path)` — Trainer판 동형. `{path}/__trainer.db`, `trainer(name PK, data_name, data_version, pipeline_version, splits BLOB)`. Experimenter판과 다른 점: splitter가 없을 수 있고(그때 `split_indices`는 `None`), `title`이 **없음**(다른 Trainer와 비교할 일이 없어 라벨이 불필요)
-  - **`save(meta)`가 `INSERT OR IGNORE` + `UPDATE`인 이유**(양쪽 store 공통): meta 컬럼만 나열한 `INSERT OR REPLACE`는 같은 행의 BLOB(splitters/splits)을 NULL로 날려버린다
+- **_directory_store.py**: `DirectoryStore(path)` — Experimenter/Trainer **하나 전용** db. 행이 하나뿐이다. `ExperimenterStore`(`{path}/__exp.db`)와 `TrainerStore`(`{path}/__trainer.db`)는 파일 이름, 테이블, 컬럼만 정한다. `open(path)` → `(store, meta)`(없으면 만들지 않고 `KeyError`), `fetch`/`set(column, value)`/`load_splits`, `save_pipeline`/`load_pipeline`(`_common`에 위임)
+  - **`save(meta, splits=None)`은 한 트랜잭션이다** — split 인덱스가 `data_version`의 행을 가리키므로 둘이 따로 저장되면 안 된다
+  - Trainer 쪽은 splitter가 없을 수 있고(그때 `split_indices`는 `None`), `title`이 **없음**(다른 Trainer와 비교할 일이 없어 라벨이 불필요)
 - **_common.py**: Experimenter/Trainer 공용 — `require_built_pipeline`, `require_published_pipeline`(양쪽 공용 채택 게이트 — draft만 거부), `resolve_common_status`, `save_pipeline(path, pipeline)`/`load_pipeline(path)`(`{path}/pipeline.pkl`, 없으면 `None`), `error_payload`, `utc_now()`(ISO-8601 UTC, 초 단위 — `CollectHist.collect_date`/`node_hist`·`experiment_hist`의 `recorded_at`이 공유하는 시점 포맷), `select_hist`/`delete_hist`(세 이력 테이블의 필터 조회·삭제. `info`는 여기서 JSON을 푼다)
 - **_describer.py**: desc_spec, desc_pipeline, desc_node, compare_specs
 - **_logger.py**: BaseLogger, DefaultLogger (start/update/end_progress, adhoc_progress, rename_progress)
@@ -1170,7 +1170,7 @@ Trial은 기록이다 — 버전이 바뀌어도 지우거나 다시 돌리지 �
   # Inferencer는 여기 없다 — 프로젝트가 저장을 관리하지 않는다("Inferencer는 프로젝트 밖" 참조)
 ```
 - **Experimenter/Trainer는 각자 `pipeline.pkl` 사본을 소유한다** — 자기 디렉토리만으로 재개 가능한 것이 목적. `pipeline_version`은 **provenance**로만 남는다(이 사본이 어느 버전에서 왔는지)
-  - 실제 I/O는 `_common.save_pipeline`/`load_pipeline` 한 곳. Experimenter는 `ExperimenterStore`를 통해, Trainer는 직접 호출
+  - 실제 I/O는 `_common.save_pipeline`/`load_pipeline` 한 곳. 둘 다 자기 store를 통해 부른다
   - `Project.experimenters`/`trainers`가 복원할 때 **버전을 resolve하지 않는다** — 각자 자기 사본을 읽는다. 버전으로 지정하는 건 `set_experimenter()`/`set_trainer()`의 `pipeline_version=`뿐
 - **NodeStore는 project 전역이 아니라 Experimenter/Trainer 하나당 하나** — 프로젝트 전역 노드 이력 레지스트리는 없다. `Experimenter.node_store`/`Trainer.node_store`가 생성자에서 자기 base path로 만들어 모든 fold가 공유
 
