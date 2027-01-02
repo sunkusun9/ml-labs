@@ -37,6 +37,7 @@ mllabs exp cv5 TRIAL... --jobs 4 [--detach] ; mllabs wait 12 ; mllabs errors
 | Kind of work | Where |
 |---|---|
 | Getting, checking and registering data | Probe that calls `prj.datasets.set(...)` |
+| What a dataset holds and what its columns mean | `mllabs describe data:NAME -m TEXT --columns FILE`, as soon as you know it. Read it with `mllabs show data:NAME` |
 | Looking at data or at collected results | Probe |
 | A candidate that is compared with others | Trial, never a probe with folds of its own |
 | Preprocessing that is fitted | Node of the pipeline |

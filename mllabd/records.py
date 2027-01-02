@@ -355,7 +355,7 @@ def datasets(project):
     for name in project.datasets.names():
         latest = project.datasets.versions(name)[-1]
         result.append({'name': name, **latest, 'columns': len(project.datasets.columns(name)),
-                       'used_by': used.get(name, [])})
+                       'description': project.datasets.description(name), 'used_by': used.get(name, [])})
     return result
 
 
@@ -364,8 +364,11 @@ def dataset(project, name, version=None):
     if not versions:
         raise KeyError(f"No dataset named {name!r}")
     version = versions[-1]['version'] if version is None else version
-    return {'name': name, 'version': version, 'versions': versions[::-1],
-            'columns': project.datasets.columns(name, version),
+    columns = project.datasets.columns(name, version)
+    described = project.datasets.column_descriptions(name, version)
+    return {'name': name, 'version': version, 'description': project.datasets.description(name),
+            'versions': versions[::-1],
+            'columns': [{**c, 'description': described.get(c['col'], '')} for c in columns],
             'used_by': _used_by(project).get(name, [])}
 
 

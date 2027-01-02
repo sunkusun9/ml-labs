@@ -44,6 +44,17 @@ project.datasets.diff('train', 1, 2)   # {'rows_changed', 'added', 'removed', 'c
 - Every column records `since` — the version its current values date from — and each version records `rows_since` for row identity. `diff` and `update_data()` (see [A new data version](experimenter-trials.md#a-new-data-version)) read these without loading old data.
 - A bound version is never overwritten: `set` only adds versions, and a run keeps reading the one it is bound to.
 
+Write down what a dataset holds and what its columns mean:
+
+```python
+project.datasets.describe('visits', 'One row per patient and visit',
+                          columns={'score': 'Activity score, 0 is best'})
+project.datasets.description('visits')          # 'One row per patient and visit'
+project.datasets.column_descriptions('visits')  # {'score': 'Activity score, 0 is best'}
+```
+
+Descriptions belong to the name of the dataset, not to a version: they stay when the data changes, and writing one makes no new version. Only what you give changes, and an empty text removes a description. A column that no version of the dataset has is refused. mllabd shows them on the Datasets screen, and the [`mllabs` command](mllabd.md#the-mllabs-command) reads and writes them.
+
 `project.data_bindings()` lists who uses which version — `{(kind, name): (dataset, version)}` for every Experimenter, Trainer and Collector, read from their metadata without opening them. `project.remove_data_version(name, version)` refuses a version that appears there, and the latest one (the next `set` compares against it); any other version can go.
 
 **One pipeline per project.** What you actually want from several is to refer back to an earlier definition, and that is a version's job rather than a name's — so `pipeline/` holds one builder and its numbered versions.

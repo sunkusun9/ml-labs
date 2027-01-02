@@ -658,6 +658,17 @@ def create_app(project, token=None):
     async def dataset(name: str, version: int = None):
         return records.dataset(project, name, version)
 
+    @app.post('/api/datasets/{name}/describe')
+    async def describe_dataset(name: str, body: dict = Body(...)):
+        fields = _fields(body, ('text', 'columns'))
+        if not isinstance(fields.get('columns', {}), dict):
+            raise ValueError("'columns' has to be {column: text}")
+        for value in (fields.get('text', ''), *fields.get('columns', {}).values()):
+            if not isinstance(value, str):
+                raise ValueError(f'A description has to be text, not {value!r}')
+        project.datasets.describe(name, **fields)
+        return {'ref': f'@data:{name}'}
+
     @app.get('/api/code')
     async def code_list():
         return records.code_list(project)

@@ -21,7 +21,7 @@ Then open `http://127.0.0.1:8765`. The folder defaults to `./prj`, and `--port` 
 | Experimenters | the splits, data and pipeline version of each, how far its nodes and Trials are, and its Collectors with what they failed to collect | nothing |
 | Pipeline | each published version as a graph with its groups as frames, and the definition of a node | nothing |
 | Code | the project's [own code](code.md) in each version, in color, with what uses it; the name of a class or function in a definition is a link to it | nothing |
-| Datasets | versions, columns, and the Experimenters and Trainers that use them | nothing |
+| Datasets | versions, columns with their descriptions, and the Experimenters and Trainers that use them | nothing |
 | Trainers | the Predictors of each Trainer, their status and the Trial they came from | nothing |
 | Environment | CPU threads, memory, GPUs and library versions of the computer mllabd runs on | nothing |
 
@@ -105,6 +105,14 @@ mllabs describe --title "Kaggle S6E11" -m "Predict fraud. The metric is ROC AUC.
 ```
 
 Keep it to what does not change, such as the task, the metric and where the data came from. Without `-m` the description is kept, and `-m -` reads it from standard input.
+
+With a dataset it writes what the dataset holds and [what its columns mean](project-pipeline.md#datasets):
+
+```
+mllabs describe data:visits -m "One row per patient and visit" --column score="Activity score, 0 is best"
+mllabs describe data:train --columns columns.csv    # headers: column, description. Or a .json file {"column": "text"}
+mllabs show data:train                              # the columns with their descriptions
+```
 
 [Content](content.md) is read and written by section and block:
 

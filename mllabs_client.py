@@ -1,5 +1,7 @@
 import argparse
+import csv
 import hashlib
+import io
 import json
 import os
 import secrets
@@ -299,7 +301,8 @@ def _print_list(kind, found):
                    'probes': ['name', 'number', 'status', 'started_at', 'params', 'values'],
                    'artifacts': ['id', 'version', 'title', 'created', 'files', 'outdated'],
                    'jobs': ['number', 'status', 'title', 'started_at', 'finished_at'],
-                   'datasets': ['name', 'version', 'n_rows', 'columns', 'created_at', 'note']}[kind]
+                   'datasets': ['name', 'version', 'n_rows', 'columns', 'created_at', 'note',
+                                'description']}[kind]
     _table(rows, columns) if rows else print(f'No {kind}')
 
 
@@ -383,6 +386,41 @@ def _text(args):
         return sys.stdin.buffer.read().decode('utf-8')
     except UnicodeDecodeError:
         raise ClientError('The text on standard input is not UTF-8') from None
+
+
+def _column_file(path):
+    try:
+        text = Path(path).read_text(encoding='utf-8-sig')
+    except (OSError, UnicodeDecodeError) as e:
+        raise ClientError(f'Cannot read {path}: {e}') from None
+    if Path(path).suffix.lower() == '.json':
+        try:
+            found = json.loads(text)
+        except ValueError as e:
+            raise ClientError(f'{path} is not JSON: {e}') from None
+        if not isinstance(found, dict):
+            raise ClientError(f'{path} has to hold {{"column": "description"}}')
+        return found
+    rows = csv.DictReader(io.StringIO(text))
+    if not {'column', 'description'} <= set(rows.fieldnames or ()):
+        raise ClientError(f"{path} needs the headers 'column' and 'description'")
+    return {row['column']: row['description'] or '' for row in rows}
+
+
+def _describe_data(server, args):
+    kind, _, name = args.ref.lstrip('@').partition(':')
+    if kind != 'data' or not name or '/' in name:
+        raise ClientError(f'Expected a dataset without a version, such as data:train, not {args.ref!r}')
+    if args.title is not None:
+        raise ClientError('--title is for the project')
+    columns = _column_file(args.columns) if args.columns else {}
+    for given in args.column:
+        column, equals, text = given.partition('=')
+        if not equals:
+            raise ClientError(f'Expected --column NAME=TEXT, not {given!r}')
+        columns[column] = text
+    body = {'text': None if args.message is None else _text(args), 'columns': columns or None}
+    return server.order(f'/api/datasets/{parse.quote(name, safe="")}/describe', body)
 
 
 def _write_issue(server, args):
@@ -849,8 +887,14 @@ def _parser():
     add('search', 'find findings that have all these words', finding).add_argument('words', nargs='+')
     add('check', 'find references that are gone', finding)
 
-    describe = add('describe', 'show what the project is about, or write its title and description')
-    describe.add_argument('--title', metavar='TEXT')
+    describe = add('describe', 'show or write what the project, or a dataset and its columns, is about')
+    describe.add_argument('ref', nargs='?', metavar='data:NAME', help='a dataset (default: the project)')
+    describe.add_argument('--column', action='append', default=[], metavar='NAME=TEXT',
+                          help='what a column of the dataset means, repeatable; an empty text removes it')
+    describe.add_argument('--columns', metavar='FILE',
+                          help='many columns at once: a .json file {"column": "text"}, '
+                               "or a .csv file with the headers 'column' and 'description'")
+    describe.add_argument('--title', metavar='TEXT', help='of the project')
     describe.add_argument('-m', '--message', metavar='TEXT',
                           help='the description, - for standard input; without it, it is kept')
 
@@ -963,6 +1007,12 @@ def _run(args):
         found, show = _publish(server, args), lambda found: print(found['ref'])
     elif args.command == 'get':
         found, show = _get(server, args), lambda found: print('\n'.join(found['files']))
+    elif args.command == 'describe' and args.ref is None and (args.column or args.columns):
+        raise ClientError('Name the dataset the columns belong to, such as data:train')
+    elif args.command == 'describe' and args.ref is not None:
+        written = args.title is not None or args.message is not None or args.column or args.columns
+        found = _describe_data(server, args) if written else server.get('/api/show', ref=args.ref)
+        show = (lambda found: print(found['ref'])) if written else _print_shown
     elif args.command == 'describe' and args.title is None and args.message is None:
         found = server.get('/api/project')
         show = lambda found: print(f"{found['name']}\n\n{found['description'] or 'No description'}")
