@@ -34,7 +34,7 @@ function Canvas({ option, height, label }) {
 function Setting({ name, of, table, value, onChange }) {
   const columns = of.numbers ? table.columns.filter(table.isNumber) : table.columns
   if (of.type === 'number') {
-    return <NumberInput label={name} size="xs" w={90} min={1} max={200} value={value ?? ''} onChange={(v) => onChange(v === '' ? null : v)} />
+    return <NumberInput label={name} size="xs" w={90} min={of.min} max={of.max} value={value ?? ''} onChange={(v) => onChange(v === '' ? null : v)} />
   }
   if (of.type === 'columns') {
     return (

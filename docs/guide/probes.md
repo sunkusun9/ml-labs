@@ -72,7 +72,7 @@ def sampling_effect(prj):
 | `bar` | `x`, `y`, `hue`, `error` | lies on its side when `y` has the names and `x` the numbers |
 | `line` | `x`, `y`, `hue` | `x` can be numbers or names |
 | `points` | `x`, `y`, `hue`, `error` | two columns of numbers, or names and their numbers |
-| `heatmap` | `x`, `y`, `value` | `x` is the list of columns to show and `y` the names of the rows. With `value`, `x` and `y` are one column each and `value` has the numbers |
+| `heatmap` | `x`, `y`, `value`, `center` | `x` is the list of columns to show and `y` the names of the rows. With `value`, `x` and `y` are one column each and `value` has the numbers. `center=1` gives values below 1 one color and values above it another, as for ratios; values of both signs are centered at 0 without it |
 | `histogram` | `x`, `hue`, `bins` | several groups are drawn as the share of each |
 
 - Settings are names of columns. A list of columns, such as one for each fold or model, becomes one group for each.

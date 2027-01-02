@@ -57,6 +57,38 @@ test('a heatmap takes columns as they are, or a value for each pair', () => {
   assert.deepEqual(long.option.series[0].data, [[0, 0, 0.5], [1, 0, 0.7], [0, 1, 0.6]])
 })
 
+const pairsOf = (rows) => ({ index: rows.map((_, i) => i), a: rows.map((r) => r[0]), b: rows.map((r) => r[1]), v: rows.map((r, i) => r[2] ?? i + 1) })
+const axes = (rows, settings) => {
+  const { xAxis, yAxis } = draw('heatmap', pairsOf(rows), { value: 'v', ...settings }).option
+  return [xAxis.data, yAxis.data]
+}
+
+test('a heatmap of pairs has the same order on both axes', () => {
+  const square = [['p', 'q'], ['p', 'r'], ['q', 'p'], ['q', 'r'], ['r', 'p'], ['r', 'q']]
+  const half = [['p', 'q'], ['p', 'r'], ['p', 's'], ['q', 'r'], ['q', 's'], ['r', 's']]
+  for (const settings of [{ x: 'b', y: 'a' }, { x: 'a', y: 'b' }]) assert.deepEqual(axes(square, settings), [['p', 'q', 'r'], ['p', 'q', 'r']])
+  assert.deepEqual(axes(half, { x: 'b', y: 'a' }), [['q', 'r', 's'], ['p', 'q', 'r']])
+  assert.deepEqual(axes(half, { x: 'a', y: 'b' }), [['p', 'q', 'r'], ['q', 'r', 's']])
+  const cells = draw('heatmap', pairsOf(square), { x: 'b', y: 'a', value: 'v' }).option.series[0].data
+  assert.deepEqual(cells, [[1, 0, 1], [2, 0, 2], [0, 1, 3], [2, 1, 4], [0, 2, 5], [1, 2, 6]])
+  assert.deepEqual(axes([['p', 'z'], ['q', 'y'], ['r', 'p']], { x: 'b', y: 'a' }), [['z', 'y', 'p'], ['p', 'q', 'r']])
+})
+
+test('the colors of a heatmap lie around its center', () => {
+  const colors = (values, center) => {
+    const rows = values.map((v, i) => ['p', `q${i}`, v])
+    const { min, max, inRange } = draw('heatmap', pairsOf(rows), { x: 'b', y: 'a', value: 'v', center }).option.visualMap
+    return [min, max, inRange.color.length]
+  }
+  assert.deepEqual(colors([0.5, 2], 1), [0, 2, 3])
+  assert.deepEqual(colors([2, 3], 1), [-1, 3, 3])
+  assert.deepEqual(colors([1, 1], 1), [0, 2, 3])
+  assert.deepEqual(colors([-1, 3], 0), [-3, 3, 3])
+  assert.deepEqual(colors([-1, 3]), [-3, 3, 3])
+  assert.deepEqual(colors([0.5, 2]), [0.5, 2, 4])
+  assert.throws(() => colors([1, 2], '-'), /center needs a number/)
+})
+
 test('too many groups and bars are cut, and it says so', () => {
   const many = Array.from({ length: 300 }, (_, i) => i)
   const columns = { index: many, name: many.map((i) => `n${i}`), v: many }
