@@ -25,7 +25,7 @@ paths:
   - 그룹과 Trial은 이름을 공유하지 않는다 — `StackingAnalyzer.score`에서 그룹 이름이 직접 속한 Trial들의 평균을 뜻해서. Trial이나 자식 그룹이 남은 그룹은 `remove_trial_grp`가 거부
 
 - **`GridTrials(processor, edges, method, adapter, params, param_grid, tags, grp)`** — `Project.make_trials`용 생성기. `combos() -> list[dict]`가 전부(각 dict는 `processor`/`edges`/`method`/`adapter`/`params`/`tag` — `Trial(name=..., **combo)`의 `name` 뺀 나머지)
-  - **이름을 전혀 안 만든다** — 예전 자유함수 `make_trials`가 `{name}_{idx}`를 combo 개수 기반 zero-pad로 파생시켰던 게 결함이었다(#132): 1개→2개면 원래 이름이 사라지고, 10개→11개면 자릿수가 늘어 **전부** 밀리고, grid 값이 하나 늘면 같은 idx가 다른 조합을 가리키게 됐다. `GridTrials`는 애초에 이름 개념이 없어서 이 결함이 구조적으로 불가능하다 — 이름은 순전히 `Project.make_trials` 쪽(`TrialStore.next_name`) 책임
+  - **이름을 전혀 안 만든다** — 이름은 순전히 `Project.make_trials` 쪽(`TrialStore.next_name`) 책임. combo의 순번에서 이름을 만들면, grid 값이 하나 늘 때 같은 이름이 다른 조합을 가리키게 된다
   - `params`(전 combo 공통) + `param_grid`(`{param: [values]}`) 카테시안 곱, grid 키 정렬 기준 결정적 순서
   - `_validate_processor`/`_validate_adapter`/`_validate_params`로 생성자에서 spec 검증 (Pipeline과 동일 규칙)
   - **`GridTrials` 하나만이 아니다** — `combos() -> list[dict]`만 지키면 다른 생성기도 같은 자리에 낄 수 있다. `_validate_edges(edges, where)`(`_trial.py`)로 edges 구조 검증을 뽑아둬서 `GridTrials`/`ListTrials`가 같은 검증을 공유
@@ -59,7 +59,7 @@ trial_seq(id)  -- 오토인크리먼트뿐, next_name()의 전역 카운터
 - `record(trial_name, experimenter, outer_idx, inner_idx, pipeline_version, status, recorded_at=, info=, data_version=)`, `get_hist(trial_name=, experimenter=, pipeline_version=, status=, data_version=)`, `get_status(...)`, `remove_hist(...)`
   - `recorded_at`은 이 행이 쓰인 시점(안 주면 `_common.utc_now()`, `NodeStore.node_hist`/`CollectHist.collect_date`와 같은 포맷) — `info['started_at']`(`_process()`가 실행을 시작한 시점)과는 다른 질문에 답한다
 - **`next_seq()`**: `trial_seq`에 빈 행을 하나 insert하고 그 rowid를 반환하는, 영속되는 단순 증가 카운터 — `PipelineStore`의 `MAX(version)+1`과 같은 자리지만, 기존 행에서 유도하지 않고 자기만의 테이블로 둔다(Pipeline 버전과 달리 Trial 이름은 재사용되지 않아서 유도할 "기존 최댓값"이라는 개념 자체가 신뢰할 수 없음)
-- **`next_name(name_or_prefix)`**: 이름 또는 prefix를 주면 앞쪽 비숫자 부분을 prefix로 뽑아 `next_seq()`와 이어붙인 `{prefix}{seq}`를 반환. 번호는 **전역**(전 prefix 공유)이고 그 prefix 아래 뭐가 등록돼 있는지는 안 본다 — "assign, never derive"(#132)를 그대로 구현한 것. 충돌 방지 로직은 없음 — 겹치면 `set_trial`의 freeze gate가 안전망
+- **`next_name(name_or_prefix)`**: 이름 또는 prefix를 주면 앞쪽 비숫자 부분을 prefix로 뽑아 `next_seq()`와 이어붙인 `{prefix}{seq}`를 반환. 번호는 **전역**(전 prefix 공유)이고 그 prefix 아래 뭐가 등록돼 있는지는 안 본다. 충돌 방지 로직은 없음 — 겹치면 `set_trial`의 freeze gate가 안전망
 
 ### Trial 재현 가능 상태
 Trial은 기록이다 — 버전이 바뀌어도 지우거나 다시 돌리지 않고, 지금 다시 돌리면 같은 조건인지만 표시한다. Experimenter마다 따로 갖는다.

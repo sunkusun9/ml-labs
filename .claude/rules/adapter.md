@@ -14,10 +14,10 @@ paths:
 - `get_process_data(data)`: `process()` 입력 데이터 변환 — base: `unwrap(data)`
   - `LightGBMAdapter`: polars→pandas 변환 (LightGBM polars 미지원); `early_stopping` dict 수락 → 내부에서 `lgb_early_stopping` 콜백으로 변환 (params에 콜백 인스턴스를 넣을 수 없으므로 이 dict 형태가 유일한 지정 방법)
   - `CatBoostAdapter`: `_catboost_supports_polars()` (>=1.3.0) 기반 분기 — 구버전이면 polars→pandas (`get_fit_params`도 동일 적용)
-- **`eval_set`의 sample weight**: `sample_weight` edge가 있으면 train 쪽은 원래도 `fit_params['sample_weight']`로 갔지만, `eval_mode`(`'valid'`/`'both'`)가 만드는 `eval_set`의 validation 쪽은 지금까지 weight가 안 실렸다 — `valid_data['sample_weight']`를 아무도 안 읽었기 때문. 이제 셋 다 읽는다
+- **`eval_set`의 sample weight**: `sample_weight` edge가 있으면 train 쪽은 `fit_params['sample_weight']`로 가고, `eval_mode`(`'valid'`/`'both'`)가 만드는 `eval_set`의 validation 쪽은 어댑터마다 `valid_data['sample_weight']`에서 읽어 싣는다
   - **LightGBM/XGBoost**: `eval_set`과 같은 순서의 weight 리스트 — `ModelAdapter._eval_weight_list(train_w, valid_w, eval_mode)`(`_base.py`, 두 어댑터 공유)가 `'valid'`→`[valid_w]`, `'both'`→`[train_w, valid_w]`로 위치를 맞춰 만든다. 한쪽만 있으면 없는 자리는 `None`(그 eval_set만 uniform weight — 자리를 비우면 `eval_set`과 길이가 어긋나므로 그대로 유지). 양쪽 다 없으면 파라미터 자체를 안 만든다(`eval_sample_weight`/`sample_weight_eval_set`, 기존 무weight 동작과 100% 동일). LightGBM은 `fit_params['eval_sample_weight']`, XGBoost는 `fit_params['sample_weight_eval_set']`
   - **CatBoost**: 별도 weight 파라미터가 없다 — weight는 `Pool`에 귀속된 속성이라, train/valid 중 하나라도 weight가 있으면 `eval_set` 전체를 `Pool(X, y, weight=w)`(`w=None`도 허용, uniform) 리스트로 통일하고, 아무 쪽도 없으면 지금처럼 plain tuple 그대로 둔다(불필요하게 Pool을 안 만듦)
-  - **`NNAdapter`(`mllabs.nn`)도 같은 공백을 갖고 있었다** — "mllabs.nn 패키지" 섹션 `fit`의 `eval_sample_weight` 참조
+  - **`NNAdapter`**: "mllabs.nn 패키지" 섹션 `fit`의 `eval_sample_weight` 참조
 - `result_objs`: `{name: (callable, mergeable_bool)}`
 - **`stack_evals_result(evals_result)`(`_base.py`)**: `{split: {metric: [iteration별 값]}}` → 하나의 stacked Series. XGBoost/LightGBM/CatBoost/NN 네 어댑터의 `_get_evals_result`가 전부 이걸 쓴다
   - **한 split 안에서 metric 곡선 길이가 달라도 된다** — 각 곡선을 `pd.Series`로 감싸므로 iteration 인덱스로 정렬되고 짧은 쪽은 NaN으로 패딩됨. (`pd.DataFrame({metric: list})`로 만들면 `ValueError: All arrays must be of the same length`) 실제 사례: CatBoost `eval_metric='AUC'` + early stopping에서 loss와 AUC의 기록 길이가 어긋남
@@ -49,7 +49,7 @@ paths:
   - `hidden`: `DenseHidden` 인스턴스 또는 dict (kwargs로 전달) 또는 None(기본값)
   - `fit(X, y, eval_set=None, callbacks=None, sample_weight=None, eval_sample_weight=None)`: constructor callbacks + fit callbacks + early stopping 순서로 합산
     - **`eval_sample_weight`**: `eval_set`의 (유일한) validation 쪽 weight — `_make_tf_dataset`이 `sample_weight`가 있으면 `(inputs, target, weight)` 3-tuple `tf.data.Dataset`을 만들고, Keras `Model.fit`은 `validation_data`로 받은 데이터셋이 3-tuple이면 val_loss/val_metrics에 그대로 적용한다. LightGBM/XGBoost의 `eval_sample_weight`/`sample_weight_eval_set`처럼 위치 리스트가 아니라 **배열 하나**인 이유는 NN의 `eval_set`이 애초에 항목 하나뿐이라서(그 셋엔 있는 `'both'`처럼 train을 두 번째 eval_set으로 넣는 개념 자체가 없음)
-    - **`validation_fraction>0`(명시적 `eval_set` 없이 자동 분할)일 때도 같은 문제가 있었다** — `_split_val`이 `sample_weight`를 `train_idx`로만 슬라이스하고 `val_idx` 쪽은 버렸다. 이제 `sw_val`도 같이 잘라 `val_ds`에 넣는다. 이건 어댑터의 `valid_data`와 무관한, `NNEstimator` 자체의 train-pool 자동 분할 기능이라 별개 경로다
+    - **`validation_fraction>0`(명시적 `eval_set` 없이 자동 분할)일 때도 validation 쪽 weight를 쓴다** — `_split_val`이 `sample_weight`를 `train_idx`와 `val_idx` 양쪽으로 잘라 `sw_val`을 `val_ds`에 넣는다. 이건 어댑터의 `valid_data`와 무관한, `NNEstimator` 자체의 train-pool 자동 분할 기능이라 별개 경로다
   - `random_state`: 검증 분할·셔플에 더해 weight 초기화·dropout까지 고정(`_seeded`). `set_random_seed`가 전역이라 numpy/python 상태는 fit 뒤에 되돌리지만 TF 전역 seed는 남는다
   - `best_epoch_`: early stopping이 찾은 epoch(쓰지 않았으면 마지막 epoch)
   - 문자열 범주의 결측은 `[UNK]`로 바꿔 넣어 `StringLookup`의 OOV 자리로 간다

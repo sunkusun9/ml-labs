@@ -52,7 +52,7 @@ PipelineBuilder  — 가변. grps 계층, SQLite(pipeline.db), set_grp/set_node
 - **`serial` 없음** — 정의 변경을 표시하는 전역 신호를 두지 않는다. staleness는 `Pipeline.diff_from`의 값 비교, 버전은 `PipelineStore`의 단순 `max+1` 카운터가 담당(해시/dedup 없음)
 - `copy()`, `copy_nodes(node_names)` — 선택적 복사 (builder→builder)
 - `desc_pipeline(max_depth, direction)`, `desc_node(node_name, direction, show_params)`: Mermaid 다이어그램 — grp 계층이 필요하므로 **builder 전용**
-- **노드 비교 메소드는 없다** — `compare_nodes`가 있었지만, 모델이 `role='head'` 노드였던 시절(#123 이전)에나 유의미했던 도구였다. 지금 비교할 가치가 있는 건 전처리 노드가 아니라 Trial이라, `compare_specs`(아래 "compare_specs" 섹션)를 `{t.name: t.get_spec() for t in trials}`로 직접 부르면 된다 — Pipeline 노드를 비교하고 싶으면 `{n: pipeline.get_node_spec(n) for n in names}`로 같은 함수를 쓸 수 있어 wrapper가 따로 필요 없다
+- **노드 비교 메소드는 없다** — 노드도 Trial도 `compare_specs`(아래 "compare_specs" 섹션)를 직접 부른다
 
 #### Pipeline (빌드 결과)
 - `nodes`: `{name: _BuiltNode}` — `None` 키는 `_BuiltDataSource` (builder와 동일한 관례)
@@ -105,7 +105,6 @@ PipelineBuilder  — 가변. grps 계층, SQLite(pipeline.db), set_grp/set_node
 ### compare_specs (`_describer.py`)
 여러 `ProcessorSpec`의 공통점/차이점을 분석하는 도구. `{name: spec}`을 받는다 — Trial이면
 `{t.name: t.get_spec() for t in trials}`, Pipeline 노드면 `{n: pipeline.get_node_spec(n) for n in names}`.
-`compare_nodes`(Pipeline 전용, 모델이 아직 `role='head'` 노드였던 #123 이전 유물)를 대체했다 — **wrapper 없이 하나로 통일**.
 
 - `processor`로 그룹핑 후, 그룹마다 `{'common': {...}, 'diff': {...}}` 반환
 - **`method`/`adapter`는 이진(binary)이다** — 그룹 전원이 같으면 `common`에, 하나라도 다르면 `diff`에 `pd.Series`(이름 keyed)로 — **둘 중 정확히 하나에만** 나타난다(둘 다도, 둘 다 아닌 것도 없음)
@@ -198,8 +197,7 @@ published라서 `versions` 테이블에 status 컬럼도 없다(행의 존재가
 - **채택**: `Experimenter.set_pipeline`/`Trainer.set_pipeline` 둘 다 `require_published_pipeline` —
   거부하는 건 draft 하나뿐이고, **어느 버전이냐는 안 따진다**. 옛 버전이 최신만큼 잘 답하고
   강등된 것도 없으니, 옛 정의로 평가한 Predictor를 학습하려면 그 버전을 채택하면 된다.
-  예전엔 Experimenter가 아무 status나 받았다(편집 중인 정의로 실험하는 게 실험의 목적) —
-  그 근거는 아래 실행 게이트가 생기면서 무너졌다. 채택한 draft는 대조할 번호가 없다.
+  draft를 거부하는 이유는 아래 실행 게이트가 대조할 번호가 없어서다.
 - **실행**: `exp()`/`train()`이 Trial/Predictor의 `pipeline_version`을 채택 버전과 대조 →
   다르면 `ValueError`. ("Trial/Predictor 버전 스탬프" 섹션)
 
