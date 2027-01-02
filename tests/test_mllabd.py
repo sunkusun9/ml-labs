@@ -25,6 +25,7 @@ from fastapi.testclient import TestClient
 from mllabd import environment, jobs
 from mllabd.__main__ import announced, main
 from mllabd.app import SHOWN, create_app, open_project
+from mllabd.markdown import render
 from mllabs import LockedError, Project, Trial, _findings, _issues, _probes
 from mllabs._lock import OperationLock
 from mllabs._records import TRIAL_STATES
@@ -142,6 +143,46 @@ class TestIssues:
         project.issues.add('t', '<script>x</script> [a](javascript:x)')
         html = client.get('/api/issues/1').json()['parts'][0]['html']
         assert '<script' not in html and 'href="javascript' not in html
+
+
+class TestFormulas:
+    @pytest.mark.parametrize('text, formula', [
+        ('$a_1 * b * c$', 'a_1 * b * c'), ('so $x<1$, and', 'x&lt;1'), ('$h$ is 5', 'h'), ('($x$)', 'x'),
+        (r'$\{a\}$', r'\{a\}'), (r'$5\$ + x$', r'5\$ + x'), ('위험비 $r$은', 'r'), ('a\n$x$\nb', 'x'),
+    ])
+    def test_in_a_sentence(self, text, formula):
+        assert f'<code class="math">{formula}</code>' in render(text)
+
+    @pytest.mark.parametrize('text', [
+        'from $5 to $10', '$5/$10', 'US$5 and US$7', '10$ or 20$', r'\$a$', '$ a $', '$$', '$', 'a $b', '`$a$`', 'to $10, `$x$`',
+        '```\n$$\na\n$$\n```', '    $$a$$', '$$\na', '$$\na\n\nb\n$$', '$a\n\nb$',
+    ])
+    def test_other_dollars_stay(self, text):
+        html = render(text)
+        assert 'math' not in html and '$' in html
+
+    @pytest.mark.parametrize('text', [
+        '$$a\n= b$$', '$$\na\n= b\n$$', 'before\n$$\na\n= b\n$$\nafter', '- x\n\n  $$\n  a\n  = b\n  $$',
+        '> $$\n> a\n> = b\n> $$',
+    ])
+    def test_on_its_own_lines(self, text):
+        assert '<div class="math"><code class="math">a\n= b</code></div>' in render(text)
+
+    def test_a_large_one_inside_a_sentence(self):
+        assert render('so $$a$$ here') == '<p>so <code class="math display">a</code> here</p>\n'
+
+    def test_html_is_not_run(self):
+        for text in ('$<script>x</script>$', '$$\n<script>x</script>\n$$', 'a $$<script>x</script>$$'):
+            assert '<script' not in render(text) and '&lt;script&gt;' in render(text)
+
+    def test_every_text_is_read_the_same_way(self, client, project):
+        project.findings.add('a', '$x$')
+        project.content.add('s', 'S', 'sum', text='$x$')
+        project.describe(description='$x$')
+        for html in (client.get('/api/findings/1').json()['parts'][0]['html'],
+                     client.get('/api/content/read?html=true&name=s').json()['blocks'][0]['html'],
+                     client.get('/api/project').json()['html']):
+            assert html == '<p><code class="math">x</code></p>\n'
 
 
 def notebook(*outputs, **code):

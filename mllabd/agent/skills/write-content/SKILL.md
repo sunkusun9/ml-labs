@@ -93,6 +93,7 @@ mllabs content title "..."
 
 - Say why before what: the question, what was done, what it showed, what follows. Each section ends where the next begins
 - State the conclusion and give the few numbers that carry it. A small table is good when things are compared. Leave long tables in the probe
+- Write a formula as LaTeX: `$...$` in a sentence, `$$...$$` on lines of its own. In a table use `\mid` instead of `|`
 - Take every number from its source, and use the same rounding everywhere
 - Compare with the noise: a difference smaller than what another seed gives is not one
 - Keep what was measured apart from what is guessed, and say what was not tried

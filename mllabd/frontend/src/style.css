@@ -39,6 +39,9 @@ body { word-break: keep-all; overflow-wrap: anywhere; }
 .markdown h1, .markdown h2, .markdown h3 { margin: 1.6em 0 0.5em; line-height: 1.35; font-size: 1.125rem; }
 .markdown h2 { padding-top: 1em; border-top: 1px solid var(--mantine-color-default-border); }
 .markdown p, .markdown ul, .markdown ol { margin: 0.75em 0; }
+.markdown div.math { margin: 1em 0; text-align: center; }
+.markdown .katex-display { margin: 0.75em 0; padding: 2px 0; overflow-x: auto; overflow-y: hidden; }
+.markdown .katex { overflow-wrap: normal; word-break: normal; }
 .markdown a { color: var(--mantine-color-anchor); text-decoration: none; }
 .markdown a:hover { text-decoration: underline; }
 .markdown a.ref { font-family: var(--mantine-font-family-monospace); font-size: 0.875em; }

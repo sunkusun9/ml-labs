@@ -12,7 +12,7 @@ id = project.findings.add(
 ```
 
 - The conclusion is one line. The text holds the evidence and the open questions.
-- [References](issues.md#references) such as `@probe:name` and `@trial:name` are checked and written with their number or version. `{{probe:name/key}}` in the text is [replaced by the result](issues.md#results-in-the-text) of the last run of the probe that succeeded. `@probe:name/key` on a line of its own shows a result in its place in mllabd, such as a chart.
+- [References](issues.md#references) such as `@probe:name` and `@trial:name` are checked and written with their number or version. `{{probe:name/key}}` in the text is [replaced by the result](issues.md#results-in-the-text) of the last run of the probe that succeeded. `@probe:name/key` on a line of its own shows a result in its place in mllabd, such as a chart, and `$...$` a [formula](issues.md#formulas).
 - Elsewhere, `@finding:3` refers to a finding.
 
 ## Status

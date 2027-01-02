@@ -4,6 +4,7 @@ import {
 } from '@mantine/core'
 import { useDebouncedValue } from '@mantine/hooks'
 import { useApi } from './api.js'
+import { FollowSwitch, SettingsSwitch } from './ChartSettings.jsx'
 import { Fields, Lines, Loaded, Markdown, PageTitle, Problem, shortName, Status } from './common.jsx'
 import { Pairs, probeApi, Result, ValueBody } from './Probes.jsx'
 import { pathTo, readProbe, readRef, refHref } from './refs.js'
@@ -132,13 +133,16 @@ function Section({ name, block, problems, before, after }) {
           <div>
             <Title order={2} size="h3"><Text span inherit c="dimmed" fw={400}>{s.number}</Text> {s.title}</Title>
             <Text c="dimmed" mt={4}>{s.summary}</Text>
+            {s.blocks.some((b) => b.kind === 'ref' && readRef(b.text).kind === 'probe') && <Group mt="xs"><SettingsSwitch /></Group>}
           </div>
-          {s.blocks.map((b) => (
-            <Block
-              key={b.block} block={b} marked={b.block === block}
-              problems={problems.filter((p) => p.block === b.block)}
-            />
-          ))}
+          <FollowSwitch>
+            {s.blocks.map((b) => (
+              <Block
+                key={b.block} block={b} marked={b.block === block}
+                problems={problems.filter((p) => p.block === b.block)}
+              />
+            ))}
+          </FollowSwitch>
           {!s.blocks.length && <Text c="dimmed">No text in this section</Text>}
           <Group justify="space-between" mt="md">
             {before ? <Anchor size="sm" href={pathTo('content', before.name)}>← {before.number} {before.title}</Anchor> : <span />}

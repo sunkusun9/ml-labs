@@ -83,3 +83,21 @@ Deeper trees gain little after 300 rounds.
 ```
 
 It is written with the last run that succeeded, as `@probe:depth/2/curve`, and [mllabd](mllabd.md) shows the chart, figure, table or value in that place. This works in issues, findings and the [content](content.md). Inside a sentence or a list it is a link.
+
+## Formulas
+
+[mllabd](mllabd.md) draws LaTeX between dollar signs as a formula, in issues, findings, the content and every other Markdown text it shows:
+
+```markdown
+The hazard ratio is $e^{b_1}$:
+
+$$
+h(t \mid x) = h_0(t) \exp(b_1 x_1 + b_2 x_2)
+$$
+```
+
+- `$...$` is for a formula in a sentence, without a space just inside the dollar signs. `$$...$$` is for a large one, and a blank line cannot be inside it.
+- Amounts such as `$5 to $10` stay text, and so does everything in backticks and code blocks. Write `\$` for a dollar sign that is taken for a formula.
+- In a table, write `\mid` or `\vert` instead of `|`, which ends the cell.
+- A formula that cannot be read is shown as it was written. Commands are those of [KaTeX](https://katex.org/docs/supported.html).
+- A title and the one-line conclusion of a finding are shown as written.
