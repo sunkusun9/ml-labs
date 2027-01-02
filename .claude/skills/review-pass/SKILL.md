@@ -24,7 +24,8 @@ The pass is spread over several turns. **Stop at each checkpoint** marked ⏸ an
 
 - Read the whole scope. Change nothing.
 - Three lenses: time/memory inefficiency, logic errors, code quality (dead code, duplication, empty error messages, wrong docs).
-- Check what CLAUDE.md says about the scope against the code — a mismatch is a finding.
+- Check what CLAUDE.md and the files in `.claude/rules/` say about the scope against the code — a mismatch is a finding.
+  CLAUDE.md lists which file describes which module.
 - Each finding: what is wrong, and the concrete case where it bites (inputs/state → wrong result, crash, cost).
   Say how big the cost really is; do not call something "small" without checking.
 - Output a numbered list grouped as **Bugs / Efficiency / Quality**, then stop.
@@ -45,7 +46,7 @@ Looks across modules, over the whole codebase unless the user names a part. Chan
     (a reference kind, a Collector, an adapter, a store column, a command)? Would a forgotten place be noticed?
 - The evidence of a finding is its cost: a change that was made and the places it touched (`git log --stat`), a bug that
   came from it, or the code that would go away. Without one of these it is taste, so leave it out. Size alone is no finding.
-- CLAUDE.md gives the reason for much of the structure. Where a finding goes against such a reason, say why it
+- CLAUDE.md and `.claude/rules/` give the reason for much of the structure. Where a finding goes against such a reason, say why it
   no longer holds, or drop the finding.
 - Each finding: what it is, its cost, the structure proposed instead, what that touches, and what gets worse by it.
 - Output a numbered list ordered by what it saves against what it takes, with a recommendation which to do and
@@ -94,7 +95,8 @@ When asked "what is left", list by these three kinds.
 ## 6. Docs in the same commit
 
 - `CHANGELOG.md` `[Unreleased]`: Changed / Removed / Fixed / Performance / Breaking.
-- `CLAUDE.md`: current structure and the reason behind it, present tense. No history.
+- `.claude/rules/<topic>.md`: current structure and the reason behind it, present tense. No history.
+  `CLAUDE.md` only when something changes that every task needs, or a module is added or moved (its table and the `paths`).
 - `docs/` guides: only when usage or visible behaviour changed.
 
 ## 7. Commit

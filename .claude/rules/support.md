@@ -1,0 +1,61 @@
+---
+paths:
+  - "mllabs/_data_wrapper.py"
+  - "mllabs/_serialize.py"
+  - "mllabs/_common.py"
+  - "mllabs/_directory_store.py"
+  - "mllabs/_logger.py"
+  - "mllabs/filter/**"
+  - "mllabs/processor/**"
+  - "tests/test_datawrapper.py"
+  - "tests/test_processor.py"
+  - "tests/test_logger.py"
+---
+
+## 보조 모듈
+- **_data_wrapper.py**: DataWrapper (wrap/unwrap/squeeze/mean/mode/simple) — pandas/polars/cudf/numpy 통합
+  - **cuDF는 일부만 지원한다** — 래퍼와 XGBoost는 되지만, cuDF가 numpy로의 자동 변환을 막아서 scikit-learn/LightGBM/CatBoost, scikit-learn metric을 쓰는 `MetricCollector`, 내장 processor(`detect_kind`가 거부)는 실패한다
+  - **`wrap()`은 멱등** — 이미 `DataWrapper`면 그대로 반환. `unwrap()`이 native에 대해 멱등인 것과 대칭이고, 덕분에 `Experimenter`/`Trainer`가 native든 wrapped든 받을 수 있음
+  - `PolarsWrapper.get_columns()`: `pl.DataFrame`이면 `.columns`, `pl.Series`이면 `.name` 반환
+  - `select_by_dtype(kind)`: `'category'|'numeric'|'int'|'float'|'str'|'bool'`에 해당하는 컬럼명(numpy는 정수 offset) 리스트 반환 — `col.py`의 `@numeric` 등 dtype selector가 쓰는 primitive
+  - `get_dtypes()` → `{col: dtype 문자열}`
+  - **`diff_from(old)`** → `{'rows_changed', 'added', 'removed', 'changed'}`: 데이터 버전 비교의 primitive(#151). 값으로 비교한다(해시 없음)
+    - 행: 래퍼 종류가 다르거나 행 수가 다르거나 인덱스가 다르면(순서 포함, pandas/cudf만 — polars/numpy는 인덱스가 없어 행 수만) `rows_changed`. 그때 `changed`는 공통 컬럼 전부
+    - 행이 같으면 컬럼마다 dtype 문자열 → 값 순으로 비교. 같은 자리의 NaN/null은 같은 값으로 본다(numpy object 배열만 예외 — `equal_nan`이 안 돼서 NaN이 있으면 변경으로 잡힌다, 보수적인 쪽)
+    - 래퍼별로 구현하는 건 `get_dtypes`/`_same_column`/`_same_index`(기본 `True`)뿐이고 판정 순서는 base 한 곳
+  - 벡터화 원칙: pandas는 `isna()`+`where()`+문자열 벡터 연산(Python 루프 금지), polars는 `map_elements` 금지하고 `when/then/otherwise`+native expression, numpy object 배열은 `np.vectorize`
+- **_edge_dsl.py**: edges DSL 파서/평가기 — 위 "Edge DSL" 섹션
+- **_serialize.py**: ref 기반 직렬화/해석
+  - `serialize_value`/`deserialize_value` (JSON 왕복), `_obj_to_ref`/`_ref_to_obj`. 튜플과 문자열이 아닌 키를 가진 dict는 `{"__type__": ..., "__items__": [...]}`로 적어서 그대로 돌아온다. 모든 store의 params/adapter가 이걸 쓴다
+  - `same_value(a, b)`: 정의의 값 비교("PipelineBuilder" 섹션)
+  - `resolve_processor(x)`: `"module.ClassName"` str → 클래스, else passthrough
+  - `resolve_instance(spec)`: str→인스턴스(기본값) / `{__ref__, __params__}`→`cls(**params)` / else passthrough
+  - `resolve_ref_values(value)`: params 값 재귀 해석 — `{"__callable__": "mod.fn"}`→**호출 안 하고** 그 객체 참조(metric_func 등), `{"__ref__": ..., "__params__": {...}}`→인스턴스화, 문자열/스칼라는 그대로. `set_grp`/`set_node`/`set_collector`의 params에 적용
+- **_project_store.py**: `ProjectStore` — `{project}/project.db`, `experimenters(name PK)`/`trainers(name PK)` **이름 목록만**. 등록/해제는 `Project.set_*`/`remove_*`가 함 — 직접 생성한 Experimenter/Trainer는 어느 색인에도 안 들어간다. 그게 곧 "이 프로젝트 소속인가"라서, "그 경로가 찼는가"(`stored_at`)와는 **다른 질문**이다
+- **_directory_store.py**: `DirectoryStore(path)` — Experimenter/Trainer **하나 전용** db. 행이 하나뿐이다. `ExperimenterStore`(`{path}/__exp.db`)와 `TrainerStore`(`{path}/__trainer.db`)는 파일 이름, 테이블, 컬럼만 정한다. `open(path)` → `(store, meta)`(없으면 만들지 않고 `KeyError`), `fetch`/`set(column, value)`/`load_splits`, `save_pipeline`/`load_pipeline`(`_common`에 위임)
+  - **`save(meta, splits=None)`은 한 트랜잭션이다** — split 인덱스가 `data_version`의 행을 가리키므로 둘이 따로 저장되면 안 된다
+  - Trainer 쪽은 splitter가 없을 수 있고(그때 `split_indices`는 `None`), `title`이 **없음**(다른 Trainer와 비교할 일이 없어 라벨이 불필요)
+- **_common.py**: Experimenter/Trainer 공용 — `require_built_pipeline`, `require_published_pipeline`(양쪽 공용 채택 게이트 — draft만 거부), `resolve_common_status`, `save_pipeline(path, pipeline)`/`load_pipeline(path)`(`{path}/pipeline.pkl`, 없으면 `None`), `error_payload`, `utc_now()`(ISO-8601 UTC, 초 단위 — `CollectHist.collect_date`/`node_hist`·`experiment_hist`의 `recorded_at`이 공유하는 시점 포맷), `select_hist`/`delete_hist`(세 이력 테이블의 필터 조회·삭제. `info`는 여기서 JSON을 푼다)
+- **_describer.py**: desc_spec, desc_pipeline, desc_node, compare_specs
+- **_logger.py**: BaseLogger, DefaultLogger (start/update/end_progress, adhoc_progress, rename_progress)
+- **col.py / _connector.py / collector/ / filter/ / adapter/ / processor/**: 해당 섹션 참조
+- **filter/**: DataFilter, RandomFilter(n/frac/random_state), IndexFilter(index)
+- **processor/**: CatConverter, CatPairCombiner, CatOOVFilter, FrequencyEncoder, TypeConverter, CrossFitTransformer (`ColSelector`는 `_pipeline.py` 소속)
+  - **범주 이름은 값에서만 정해진다**(`_util.py`의 `category_label`/`pandas_labels`/`polars_label_expr`, `CatConverter`/`CatOOVFilter`/`CatPairCombiner` 공용): 정수값 float은 `'1'`, NaN은 결측. pandas는 결측 하나로 정수 컬럼이 float이 되므로, dtype을 따라가면 train의 `'1'`이 test에서 `'1.0'`이 된다. pandas `CatConverter`만 fit 때 정수였던 컬럼을 정수 범주로 유지한다(`int_columns_`)
+  - pandas 경로는 행이 아니라 범주에 대해서만 문자열을 만들고 코드로 매핑한다
+  - `CatPairCombiner`: pair(2) → N-way 그룹 조합으로 확장. `pairs` 요소를 N개 컬럼 인덱스/이름 그룹으로 지정 가능
+  - `TypeConverter`: 모든 컬럼을 지정 타입(`str`/`int`/`float`)으로 변환. pandas: `astype`, polars: cast, numpy: `astype`. `get_feature_names_out` 지원
+  - `CrossFitTransformer`: sklearn-compatible stacking meta-feature 생성기
+    - `__init__(estimator, cv=5, method='predict_proba', stratified=True)`
+    - `fit_transform`: CV로 OOF 예측 생성 + 전체 데이터로 full estimator fit
+    - `fit`/`fit_transform`은 `sample_weight=None`을 명시적으로 받는다 — full model엔 그대로, CV 모델엔 `train_idx`로 잘라 넘긴다. `sample_weight` edge가 있는 노드에서 어댑터가 넘기는 값이고, `**fit_params`로 받아 버리면 weight 없이 학습된다
+    - fold의 train에 없는 클래스는 `predict_proba`면 확률 0으로 자리를 맞추고, 그 외 점수 method면 `ValueError`(중립값이 없음). 모든 행이 정확히 한 번 검증되지 않는 cv도 `ValueError`
+    - `stratified`는 회귀 estimator나 연속형 y에선 무시된다(`check_cv`)
+    - `transform`: full estimator로 예측 (fit_transform 이후)
+    - 출력 컬럼명: `{estimator_class_lower}_{class}` (predict_proba) / `{estimator_class_lower}_pred` (predict)
+    - 노드로 사용 시 Experimenter는 OOF, Trainer/Inferencer는 full model 경로로 동작
+  - polars 설치 시: PolarsLoader, ExprProcessor, PandasConverter 추가
+    - `PolarsLoader`: CSV가 아닌 `read_method`는 파일의 타입을 그대로 두고 부호 있는 정수와 실수만 좁힌다
+    - `ExprProcessor`: `dict_expr` 값이 문자열이면 `pl.sql_expr`로 해석 — params는 순수 데이터만 받으므로 노드에선 이 형태만 가능
+  - `_dproc.py`(`mllabs.processor`에서 공개): `get_type_df` (수치형만 f32/i32/i16/i8 판정), `get_type_pl`, `get_type_pd`, `merge_type_df`
+    - 타입 판정은 `_type_kind` 하나, pl/pd는 이름표만 다르다. 결측 있는 정수는 값이 정확히 담기는 가장 작은 쪽: Float32(≤2^24) → Float64(<2^53) → nullable Int64
