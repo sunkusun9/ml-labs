@@ -1223,6 +1223,8 @@ Trial은 기록이다 — 버전이 바뀌어도 지우거나 다시 돌리지 �
   - 파이프라인 그래프의 자리는 `graphLayout.js`가 정한다 — 가로는 노드의 깊이, 세로는 그룹마다 따로 쓰는 구역이라 그룹의 네모에는 그 그룹의 노드만 들어간다. 상위 그룹은 빌드한 Pipeline에 없어서 서버가 `v{n}_builder.db`에서 읽는다
   - 표의 행·열 수를 고르는 건 `Sized.jsx` 하나가 맡는다. 화면 하나의 에러는 `App.jsx`의 `Boundary`가 받아서 메뉴는 남는다
   - 파일 주소로 가는 링크는 어느 화면에 있든 `FileWindow.jsx`가 클릭을 받아 창으로 연다. `download`가 붙은 링크는 그대로 내려받는다. 코드는 `Source.jsx`로 그리고, highlight.js는 코드를 처음 보일 때 불러온다
+  - 글에 펼친 결과는 설정(표/차트 선택, 차트 설정)을 숨기고 그린다. `ChartSettings.jsx`의 스위치 하나가 finding·이슈·콘텐츠에 같이 적용되고 `localStorage`에 남는다. probe 화면은 언제나 설정을 보인다
+- `markdown.py`: 모든 글을 HTML로 바꾸는 `render` 하나. `$...$`/`$$...$$`는 `<code class="math">`로 내보내고 `formulas.js`가 KaTeX로 그린다(수식이 있을 때만 불러온다). 못 읽는 수식은 코드로 남는다. markdown-it 플러그인을 쓰지 않는 이유는 글이 숫자로 끝나면 맨 앞의 수식을 놓쳐서다
 - 테스트는 `tests/test_mllabd.py`(API와 `mllabs` 명령), `tests/test_jobs.py`(작업 프로세스). 화면은 `frontend/test/`를 `npm test`(Node 내장 러너)로 돌린다 — 외부 패키지는 맞다고 보고 직접 짠 계산만 확인하며, CI에 브라우저는 없다. 그래서 확인할 계산은 JSX와 패키지를 import하지 않는 `.js`(`refs.js`, `format.js`, `visuals.js`, `graphLayout.js`)에 둔다
 
 ## mllabs.nn 패키지

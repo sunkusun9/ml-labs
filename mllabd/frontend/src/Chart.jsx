@@ -5,6 +5,7 @@ import { GridComponent, LegendComponent, LegendScrollComponent, TooltipComponent
 import { init, use } from 'echarts/core'
 import { CanvasRenderer } from 'echarts/renderers'
 import { useApi } from './api.js'
+import { useChartSettings } from './ChartSettings.jsx'
 import { Loaded } from './common.jsx'
 import { drawVisual, listed, tableOf, VISUALS } from './visuals.js'
 
@@ -66,6 +67,7 @@ function Drawn({ table, kind, settings, name }) {
 }
 
 function Chart({ data, view, name }) {
+  const settings = useChartSettings()
   const table = useMemo(() => tableOf(data), [data])
   const given = useMemo(() => {
     const { kind, ...settings } = view ?? {}
@@ -75,19 +77,21 @@ function Chart({ data, view, name }) {
   const [shown, setShown] = useState(() => given ?? startOf('bar'))
   return (
     <Stack gap="sm">
-      <Group gap="sm" align="flex-start">
-        <Select
-          label="Chart" size="xs" w={120} allowDeselect={false} value={shown.kind}
-          data={Object.entries(VISUALS).map(([value, v]) => ({ value, label: v.label }))}
-          onChange={(kind) => setShown(startOf(kind))}
-        />
-        {Object.entries(VISUALS[shown.kind].settings).map(([key, of]) => (
-          <Setting
-            key={key} name={key} of={of} table={table} value={shown.settings[key]}
-            onChange={(value) => setShown({ ...shown, settings: { ...shown.settings, [key]: value } })}
+      {settings && (
+        <Group gap="sm" align="flex-start">
+          <Select
+            label="Chart" size="xs" w={120} allowDeselect={false} value={shown.kind}
+            data={Object.entries(VISUALS).map(([value, v]) => ({ value, label: v.label }))}
+            onChange={(kind) => setShown(startOf(kind))}
           />
-        ))}
-      </Group>
+          {Object.entries(VISUALS[shown.kind].settings).map(([key, of]) => (
+            <Setting
+              key={key} name={key} of={of} table={table} value={shown.settings[key]}
+              onChange={(value) => setShown({ ...shown, settings: { ...shown.settings, [key]: value } })}
+            />
+          ))}
+        </Group>
+      )}
       <Drawn table={table} kind={shown.kind} settings={shown.settings} name={name} />
       {data.shown_rows < data.rows && (
         <Text size="sm" c="dimmed">Drawn from a random sample of {data.shown_rows} of {data.rows} rows</Text>

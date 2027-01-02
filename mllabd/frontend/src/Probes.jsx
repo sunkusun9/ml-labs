@@ -3,6 +3,7 @@ import {
   Anchor, Box, Code, Group, Image, Loader, Modal, Paper, SegmentedControl, Stack, Table, Text, Title,
 } from '@mantine/core'
 import { useApi } from './api.js'
+import { FollowSwitch, useChartSettings } from './ChartSettings.jsx'
 import { Loaded, Markdown, Mentions, PageTitle, Problem, Status, When } from './common.jsx'
 import { seconds } from './format.js'
 import { readProbe, readRef, refHref } from './refs.js'
@@ -120,10 +121,16 @@ function Value({ base, value: v }) {
 }
 
 function TableOrChart({ base, value: v }) {
+  const settings = useChartSettings()
   const [shown, setShown] = useState(v.view && VISUALS[v.view.kind] ? 'Chart' : 'Table')
   return (
     <Stack gap="sm">
-      <SegmentedControl size="xs" w="fit-content" data={['Table', 'Chart']} value={shown} onChange={setShown} aria-label={`How to show ${v.key}`} />
+      {settings && (
+        <SegmentedControl
+          size="xs" w="fit-content" data={['Table', 'Chart']} value={shown} onChange={setShown}
+          aria-label={`How to show ${v.key}`}
+        />
+      )}
       {shown === 'Table' ? (
         <>
           {v.view && !VISUALS[v.view.kind] && (
@@ -168,8 +175,14 @@ export function Result({ text }) {
   )
 }
 
+export const hasResults = (parts) => parts.some((p) => p.ref)
+
 export function Written({ parts, refs }) {
-  return <div>{parts.map((p, i) => (p.ref ? <Result key={i} text={p.ref} /> : <Markdown key={i} html={p.html} refs={refs} />))}</div>
+  return (
+    <FollowSwitch>
+      <div>{parts.map((p, i) => (p.ref ? <Result key={i} text={p.ref} /> : <Markdown key={i} html={p.html} refs={refs} />))}</div>
+    </FollowSwitch>
+  )
 }
 
 export function ProbePage({ name, number }) {

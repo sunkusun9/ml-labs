@@ -5,8 +5,9 @@ import {
 } from '@mantine/core'
 import { useSessionStorage } from '@mantine/hooks'
 import { post, useApi } from './api.js'
+import { SettingsSwitch } from './ChartSettings.jsx'
 import { Loaded, Mentions, PageTitle, Problem, Status, When } from './common.jsx'
-import { Written } from './Probes.jsx'
+import { hasResults, Written } from './Probes.jsx'
 
 const CLOSED = ['supported', 'rejected', 'inconclusive']
 
@@ -192,6 +193,7 @@ export function IssuePage({ id }) {
               <Status value={i.status} />
               <When at={i.created} label="opened" />
               <When at={i.closed} label="closed" />
+              {hasResults(i.parts) && <SettingsSwitch />}
             </Group>
           </div>
           <Written parts={i.parts} refs={i.refs} />

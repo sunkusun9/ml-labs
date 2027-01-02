@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Alert, Anchor, Badge, Group, Loader, Stack, Table, Text, Title } from '@mantine/core'
 import { useApi } from './api.js'
 import { localTime } from './format.js'
@@ -43,7 +43,17 @@ function prepare(html, refs) {
 
 export function Markdown({ html, refs }) {
   const prepared = useMemo(() => prepare(html, refs), [html, refs])
-  return <article className="markdown" dangerouslySetInnerHTML={{ __html: prepared }} />
+  const [drawn, setDrawn] = useState({})
+  useEffect(() => {
+    if (!prepared.includes('<code class="math')) return undefined
+    let current = true
+    import('./formulas.js').then(
+      ({ withFormulas }) => current && setDrawn({ prepared, html: withFormulas(prepared) }),
+      () => {},
+    )
+    return () => { current = false }
+  }, [prepared])
+  return <article className="markdown" dangerouslySetInnerHTML={{ __html: drawn.prepared === prepared ? drawn.html : prepared }} />
 }
 
 export function Status({ value }) {

@@ -33,6 +33,8 @@ Then open `http://127.0.0.1:8765`. The folder defaults to `./prj`, and `--port` 
 - A click on a file of an issue, a probe or an artifact opens it in a window with a **Download** button. Code is colored, `.csv` is a table with its values as written, `.md` is formatted, and a notebook shows its text, code, tables and pictures. HTML and SVG files are shown as text, and nothing in a file is run: an interactive chart of a notebook shows its text instead. Text above 500 KB is cut, and a file that is not UTF-8 text can only be downloaded.
 - In the list of probes, a table, array or figure among the results opens in a window over the list.
 - A table or array of a probe has a **Table / Chart** switch. It opens as the chart that the probe [asked for](probes.md#how-a-result-is-shown), otherwise as a table. The chart and its columns can be changed on the page, which changes nothing in the record. Above 5,000 rows a chart is drawn from a random sample, and the page says so.
+- In issues, findings and the content, results are shown without these settings, as the probe asked for them. **Chart settings** at the top shows them for every result. The browser remembers the choice.
+- [Formulas](issues.md#formulas) between dollar signs are drawn.
 - Tables show their first 30 rows and 30 columns. Choose more above the table, up to 1,000 rows and 300 columns. Opening a record reads its stored results with pickle, so open only projects you trust.
 
 It can run while a notebook works on the same project. Reload the page to see what changed; only the Jobs screen follows by itself. If both write issues at the same moment, one waits for the other.

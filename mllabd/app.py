@@ -10,7 +10,6 @@ from urllib.parse import quote, urlsplit
 from fastapi import Body, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from markdown_it import MarkdownIt
 from pandas import DataFrame
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
@@ -22,6 +21,7 @@ from mllabs._view import _to_pandas, table_data
 from . import records
 from .environment import environment
 from .jobs import Jobs
+from .markdown import render
 from .records import as_text
 from .viewer import SHOWN_IMAGES, TABLE_COLUMNS, TABLE_ROWS, view_file
 
@@ -45,8 +45,6 @@ CONTENT_WRITES = {
     'drop': (('block',), ('block',)),
 }
 
-_markdown = MarkdownIt('commonmark', {'html': False}).enable('table')
-
 
 def open_project(path, create=False):
     path = Path(path)
@@ -69,7 +67,7 @@ def _gone(path):
 
 
 def _parts(text):
-    return [{'ref': ref} if ref else {'html': _markdown.render(piece)} for piece, ref in split_results(text)]
+    return [{'ref': ref} if ref else {'html': render(piece)} for piece, ref in split_results(text)]
 
 
 def _issue(issue):
@@ -196,7 +194,7 @@ def _artifact_item(artifact, item):
 def _artifact(project, id, version=None):
     artifact = project.artifacts.get(id, version)
     return {**artifact._summary(), 'versions': project.artifacts.versions(id),
-            'html': _markdown.render(artifact.note),
+            'html': render(artifact.note),
             'items': [_artifact_item(artifact, i) for i in artifact._meta['items']],
             **_mentions(project, 'artifact', f'{id}/v{artifact.version}')}
 
@@ -414,7 +412,7 @@ def create_app(project, token=None):
         name = path.name if path.name != 'prj' else path.parent.name
         text = project.description
         return {'name': project.title or name, 'path': str(path),
-                'description': text, 'html': _markdown.render(text)}
+                'description': text, 'html': render(text)}
 
     @app.post('/api/project')
     async def describe(body: dict = Body(...)):
@@ -433,7 +431,7 @@ def create_app(project, token=None):
         if html:
             for shown in blocks:
                 if shown['kind'] == 'text':
-                    shown['html'] = _markdown.render(shown['text'])
+                    shown['html'] = render(shown['text'])
                     shown['refs'] = [format_ref(*r) for r in find_refs(shown['text'], strict=False)]
         if block is not None:
             project.content.read(name, block)
@@ -484,7 +482,7 @@ def create_app(project, token=None):
     @app.get('/api/artifacts/{id}/{version}/files/{name}/view')
     async def artifact_file_view(id: int, version: int, name: str, rows: Rows = TABLE_ROWS,
                                  columns: Columns = TABLE_COLUMNS):
-        return view_file(project.artifacts.get(id, version).file(name), _markdown.render, rows, columns)
+        return view_file(project.artifacts.get(id, version).file(name), render, rows, columns)
 
     @app.get('/api/artifacts/{id}/{version}/table/{name}')
     async def artifact_table(id: int, version: int, name: str, rows: Rows = TABLE_ROWS,
@@ -545,7 +543,7 @@ def create_app(project, token=None):
 
     @app.get('/api/issues/{id}/files/{name}/view')
     async def issue_file_view(id: int, name: str, rows: Rows = TABLE_ROWS, columns: Columns = TABLE_COLUMNS):
-        return view_file(project.issues.file(id, name), _markdown.render, rows, columns)
+        return view_file(project.issues.file(id, name), render, rows, columns)
 
     @app.post('/api/issues')
     async def add(title: str = Form(''), text: str = Form(''),
@@ -628,7 +626,7 @@ def create_app(project, token=None):
     @app.get('/api/probes/{name}/{number}/files/{file}/view')
     async def probe_file_view(name: str, number: int, file: str, rows: Rows = TABLE_ROWS,
                               columns: Columns = TABLE_COLUMNS):
-        return view_file(_probe_path(project, name, number, file), _markdown.render, rows, columns)
+        return view_file(_probe_path(project, name, number, file), render, rows, columns)
 
     @app.get('/api/trials')
     async def trials(experimenter: str = None):
