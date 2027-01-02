@@ -6,7 +6,7 @@ import {
 import { useSessionStorage } from '@mantine/hooks'
 import { post, useApi } from './api.js'
 import { SettingsSwitch } from './ChartSettings.jsx'
-import { Loaded, Mentions, PageTitle, Problem, Status, When } from './common.jsx'
+import { Loaded, Mentions, PageTitle, Problem, Status, usePages, When } from './common.jsx'
 import { hasResults, Written } from './Probes.jsx'
 
 const CLOSED = ['supported', 'rejected', 'inconclusive']
@@ -21,6 +21,7 @@ export function IssueList({ refTo }) {
   const [filter, setFilter] = useSessionStorage({ key: 'issues:filter', defaultValue: 'all' })
   const [search, setSearch] = useState('')
   const issues = useApi(`/api/issues?ref=${encodeURIComponent(refTo)}`)
+  const paged = usePages('issues')
   return (
     <>
       <PageTitle right={<Button component="a" href="#/issues/new">New issue</Button>}>Issues</PageTitle>
@@ -37,6 +38,7 @@ export function IssueList({ refTo }) {
             const text = `#${i.id} ${i.title}`.toLowerCase()
             return words.every((w) => text.includes(w))
           })
+          const { rows, bar } = paged(shown, refTo, filter, words)
           return (
             <>
               <Group mb="sm">
@@ -55,7 +57,7 @@ export function IssueList({ refTo }) {
               </Group>
               <Table highlightOnHover>
                 <Table.Tbody>
-                  {shown.map((i) => (
+                  {rows.map((i) => (
                     <Table.Tr key={i.id}>
                       <Table.Td w={1}><Status value={i.status} /></Table.Td>
                       <Table.Td w={1} ta="right"><Text size="sm" c="dimmed" className="number nowrap">#{i.id}</Text></Table.Td>
@@ -65,6 +67,7 @@ export function IssueList({ refTo }) {
                   ))}
                 </Table.Tbody>
               </Table>
+              {bar}
               {!shown.length && <Text c="dimmed" mt="md">No issues</Text>}
             </>
           )

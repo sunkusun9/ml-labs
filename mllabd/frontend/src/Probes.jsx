@@ -4,7 +4,7 @@ import {
 } from '@mantine/core'
 import { useApi } from './api.js'
 import { FollowSwitch, useChartSettings } from './ChartSettings.jsx'
-import { Loaded, Markdown, Mentions, PageTitle, Problem, Status, When } from './common.jsx'
+import { Loaded, Markdown, Mentions, PageTitle, Problem, Status, usePages, When } from './common.jsx'
 import { seconds } from './format.js'
 import { readProbe, readRef, refHref } from './refs.js'
 import { Sized } from './Sized.jsx'
@@ -71,6 +71,7 @@ function ResultWindow({ of, onClose }) {
 export function ProbeList({ name }) {
   const probes = useApi('/api/probes')
   const [opened, setOpened] = useState(null)
+  const paged = usePages('probes')
   return (
     <>
       <ResultWindow of={opened} onClose={() => setOpened(null)} />
@@ -79,29 +80,33 @@ export function ProbeList({ name }) {
         {(all) => {
           const shown = name ? all.filter((p) => p.name === name) : all
           if (!shown.length) return <Text c="dimmed">No probes</Text>
+          const { rows, bar } = paged(shown, name)
           return (
-            <Table.ScrollContainer minWidth={700}>
-              <Table highlightOnHover verticalSpacing="xs">
-                <Table.Thead>
-                  <Table.Tr>
-                    <Table.Th>Status</Table.Th><Table.Th>Probe</Table.Th><Table.Th>Arguments</Table.Th>
-                    <Table.Th>Results</Table.Th><Table.Th ta="right">Time</Table.Th><Table.Th ta="right">Started</Table.Th>
-                  </Table.Tr>
-                </Table.Thead>
-                <Table.Tbody>
-                  {shown.map((p) => (
-                    <Table.Tr key={pathOf(p)}>
-                      <Table.Td w={1}><Status value={p.status} /></Table.Td>
-                      <Table.Td><Anchor href={`#/probes/${pathOf(p)}`}>{p.name}/{p.number}</Anchor></Table.Td>
-                      <Table.Td><Pairs of={p.params} /></Table.Td>
-                      <Table.Td><Results probe={p} onOpen={setOpened} /></Table.Td>
-                      <Table.Td ta="right"><Text size="sm" className="number">{seconds(p.elapsed)}</Text></Table.Td>
-                      <Table.Td w={150} ta="right"><When at={p.started_at} /></Table.Td>
+            <>
+              <Table.ScrollContainer minWidth={700}>
+                <Table highlightOnHover verticalSpacing="xs">
+                  <Table.Thead>
+                    <Table.Tr>
+                      <Table.Th>Status</Table.Th><Table.Th>Probe</Table.Th><Table.Th>Arguments</Table.Th>
+                      <Table.Th>Results</Table.Th><Table.Th ta="right">Time</Table.Th><Table.Th ta="right">Started</Table.Th>
                     </Table.Tr>
-                  ))}
-                </Table.Tbody>
-              </Table>
-            </Table.ScrollContainer>
+                  </Table.Thead>
+                  <Table.Tbody>
+                    {rows.map((p) => (
+                      <Table.Tr key={pathOf(p)}>
+                        <Table.Td w={1}><Status value={p.status} /></Table.Td>
+                        <Table.Td><Anchor href={`#/probes/${pathOf(p)}`}>{p.name}/{p.number}</Anchor></Table.Td>
+                        <Table.Td><Pairs of={p.params} /></Table.Td>
+                        <Table.Td><Results probe={p} onOpen={setOpened} /></Table.Td>
+                        <Table.Td ta="right"><Text size="sm" className="number">{seconds(p.elapsed)}</Text></Table.Td>
+                        <Table.Td w={150} ta="right"><When at={p.started_at} /></Table.Td>
+                      </Table.Tr>
+                    ))}
+                  </Table.Tbody>
+                </Table>
+              </Table.ScrollContainer>
+              {bar}
+            </>
           )
         }}
       </Loaded>

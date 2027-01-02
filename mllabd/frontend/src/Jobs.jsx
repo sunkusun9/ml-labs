@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Anchor, Code, Group, Loader, Progress, Stack, Table, Text, Title } from '@mantine/core'
 import { request, useApi } from './api.js'
-import { Fields, Lines, Loaded, PageTitle, Problem, Status, When } from './common.jsx'
+import { Fields, Lines, Loaded, PageTitle, Problem, Status, usePages, When } from './common.jsx'
 import { readableLog, took } from './format.js'
 import { refHref } from './refs.js'
 import { Source } from './Source.jsx'
@@ -18,6 +18,7 @@ function Took({ job }) {
 export function JobList() {
   const jobs = useApi('/api/jobs')
   const { reload } = jobs
+  const paged = usePages('jobs')
   useEffect(() => {
     const timer = setInterval(() => document.hidden || reload(), LIST_EVERY)
     return () => clearInterval(timer)
@@ -26,31 +27,38 @@ export function JobList() {
     <>
       <PageTitle>Jobs</PageTitle>
       <Loaded from={jobs}>
-        {(all) => (all.length ? (
-          <Table.ScrollContainer minWidth={600}>
-            <Table highlightOnHover verticalSpacing="xs">
-              <Table.Thead>
-                <Table.Tr>
-                  <Table.Th>Status</Table.Th><Table.Th>Job</Table.Th>
-                  <Table.Th ta="right">Time</Table.Th><Table.Th ta="right">Asked</Table.Th>
-                </Table.Tr>
-              </Table.Thead>
-              <Table.Tbody>
-                {all.map((j) => (
-                  <Table.Tr key={j.number}>
-                    <Table.Td w={1}><Status value={j.status} /></Table.Td>
-                    <Table.Td>
-                      <Anchor href={`#/jobs/${j.number}`} lineClamp={2}>#{j.number} {j.title}</Anchor>
-                      {j.error && <Text size="sm" c="dimmed" lineClamp={2}>{j.error.type}: {j.error.message}</Text>}
-                    </Table.Td>
-                    <Table.Td ta="right"><Took job={j} /></Table.Td>
-                    <Table.Td w={150} ta="right"><When at={j.created_at} /></Table.Td>
-                  </Table.Tr>
-                ))}
-              </Table.Tbody>
-            </Table>
-          </Table.ScrollContainer>
-        ) : <Text c="dimmed">No jobs</Text>)}
+        {(all) => {
+          if (!all.length) return <Text c="dimmed">No jobs</Text>
+          const { rows, bar } = paged(all)
+          return (
+            <>
+              <Table.ScrollContainer minWidth={600}>
+                <Table highlightOnHover verticalSpacing="xs">
+                  <Table.Thead>
+                    <Table.Tr>
+                      <Table.Th>Status</Table.Th><Table.Th>Job</Table.Th>
+                      <Table.Th ta="right">Time</Table.Th><Table.Th ta="right">Asked</Table.Th>
+                    </Table.Tr>
+                  </Table.Thead>
+                  <Table.Tbody>
+                    {rows.map((j) => (
+                      <Table.Tr key={j.number}>
+                        <Table.Td w={1}><Status value={j.status} /></Table.Td>
+                        <Table.Td>
+                          <Anchor href={`#/jobs/${j.number}`} lineClamp={2}>#{j.number} {j.title}</Anchor>
+                          {j.error && <Text size="sm" c="dimmed" lineClamp={2}>{j.error.type}: {j.error.message}</Text>}
+                        </Table.Td>
+                        <Table.Td ta="right"><Took job={j} /></Table.Td>
+                        <Table.Td w={150} ta="right"><When at={j.created_at} /></Table.Td>
+                      </Table.Tr>
+                    ))}
+                  </Table.Tbody>
+                </Table>
+              </Table.ScrollContainer>
+              {bar}
+            </>
+          )
+        }}
       </Loaded>
     </>
   )

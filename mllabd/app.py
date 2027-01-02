@@ -570,7 +570,7 @@ def create_app(project, token=None):
 
     @app.get('/api/findings')
     async def findings(status: str = None, tag: str = None, ref: str = None):
-        return project.findings.list(status=status, tag=tag, ref=ref)
+        return project.findings.list(status=status, tag=tag, ref=ref)[::-1]
 
     @app.get('/api/findings/search')
     async def search_findings(words: str):

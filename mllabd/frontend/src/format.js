@@ -3,6 +3,15 @@ export const COLUMN_STEPS = [30, 100, 300]
 
 export const stepsFor = (total, steps) => steps.filter((_, i) => i === 0 || steps[i - 1] < total)
 
+export const PAGE_ROWS = 30
+
+export function pageOf(rows, asked) {
+  const pages = Math.max(1, Math.ceil(rows.length / PAGE_ROWS))
+  const page = Math.min(Math.max(1, asked), pages)
+  const start = (page - 1) * PAGE_ROWS
+  return { page, pages, start, rows: rows.slice(start, start + PAGE_ROWS) }
+}
+
 export function localTime(at) {
   return new Date(at).toLocaleString('sv-SE', { dateStyle: 'short', timeStyle: 'short' })
 }

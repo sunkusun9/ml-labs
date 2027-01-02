@@ -6,7 +6,7 @@ import {
 import { useSessionStorage } from '@mantine/hooks'
 import { useApi } from './api.js'
 import {
-  Fields, Loaded, MentionsOf, PageTitle, shortName, specFields, Status, When,
+  Fields, Loaded, MentionsOf, PageTitle, shortName, specFields, Status, usePages, When,
 } from './common.jsx'
 import { builtOf, meansOf, seconds } from './format.js'
 import { pathTo, refOf } from './refs.js'
@@ -41,6 +41,7 @@ export function TrialList({ experimenter }) {
   const [search, setSearch] = useSessionStorage({ key: 'trials:search', defaultValue: '' })
   const [ran, setRan] = useSessionStorage({ key: 'trials:ran', defaultValue: true })
   const [sort, setSort] = useState(null)
+  const paged = usePages('trials')
   return (
     <>
       <PageTitle>Trials</PageTitle>
@@ -66,6 +67,7 @@ export function TrialList({ experimenter }) {
               return words.every((w) => text.includes(w))
             })
             .sort((a, b) => compare(a, b, { key: columns[by.column], down: by.down }))
+          const { rows, bar } = paged(shown, e?.name, ran, words, by.column, by.down)
           const head = (column, label, align) => (
             <Table.Th ta={align} aria-sort={by.column === column ? (by.down ? 'descending' : 'ascending') : undefined}>
               <UnstyledButton
@@ -106,7 +108,7 @@ export function TrialList({ experimenter }) {
                     </Table.Tr>
                   </Table.Thead>
                   <Table.Tbody>
-                    {shown.map((t) => (
+                    {rows.map((t) => (
                       <Table.Tr key={t.name}>
                         <Table.Td>
                           <Anchor href={pathTo('trials', t.name)} size="sm">{t.name}</Anchor>
@@ -135,6 +137,7 @@ export function TrialList({ experimenter }) {
                   </Table.Tbody>
                 </Table>
               </Table.ScrollContainer>
+              {bar}
               {!shown.length && <Text c="dimmed" mt="md">No Trials</Text>}
             </>
           )
