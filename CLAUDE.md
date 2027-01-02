@@ -312,8 +312,9 @@ PipelineBuilder  — 가변. grps 계층, SQLite(pipeline.db), set_grp/set_node
 - **본문의 `@kind:name`이 곧 연결이다** — 별도 링크 테이블이 없고 `list(ref=)`가 파일을 훑는다. 종류: `trial`/`issue`/`data`/`pipeline`/`node`/`exp`/`trainer`/`collector`/`predictor`/`file`/`probe`/`finding`/`section`/`artifact`/`code`. 코드 블록·인라인 코드 안은 무시. ASCII 이름이 아니면 `@trial:{이름}`
 - **쓸 때 검사하고 버전을 박는다**(`ProjectRefs.pin`): `@data:train` → `@data:train/v1`, `@node:std` → `@node:std/v3`(최신 published). 안 박으면 옛 결론이 새 데이터·새 정의에 대한 말이 된다. 나중에 지워진 대상은 본문에 남고 `check()`가 보고한다
 - `Project.resolve('@trial:b16')`: 참조 → 객체. 모든 store를 보는 건 Project뿐이라 여기 있다
-- **종류 하나의 뜻은 `_refs.py`의 클래스 하나다**(`KINDS`) — 있는지 확인하고 버전을 박는 `pin`, 객체를 꺼내는 `get`, 버전 없는 이름을 주는 `any_version`(버전이 없는 종류는 `None`). 종류를 추가하면 mllabd의 `SHOWN`(`app.py`), `refs.js`의 `refHref`, `notebooks.py`의 `REF`도 고쳐야 하고, 빠뜨리면 테스트가 실패한다
+- **종류 하나의 뜻은 `_refs.py`의 클래스 하나다**(`KINDS`) — 있는지 확인하고 버전을 박는 `pin`, 객체를 꺼내는 `get`, 이 대상을 포함하는 더 넓은 대상들을 주는 `wider`(버전 없는 이름, probe 결과의 실행 번호. `list(ref=)`가 쓴다). 종류를 추가하면 mllabd의 `SHOWN`(`app.py`), `refs.js`의 `refHref`, `notebooks.py`의 `REF`도 고쳐야 하고, 빠뜨리면 테스트가 실패한다
 - **`{{probe:이름/키}}`, `{{probe:이름/번호/키}}`는 쓸 때 값으로 바뀐다**(`probe_value`): 번호가 없으면 성공한 것 중 최신 실행이다(`@probe:이름`은 성공 여부와 무관하게 최신). 제목과 결론에선 바뀌지 않는다. 표는 한 줄을 혼자 차지해야 하고 50행까지, 숫자·문자열은 문장 안에. 출처 `@probe:이름/번호`가 같이 적힌다. 볼 때가 아니라 쓸 때 바꾸므로 `issue.md`만으로 읽힌다
+- **`@probe:이름/번호/키`는 결과 하나를 가리킨다**(`split_probe`, 번호가 없으면 성공한 최신 실행). 왼쪽 끝에서 시작해 한 줄에 혼자 있으면 mllabd가 그 자리에 차트·그림·표·값을 펼친다 — 글로 바꿀 수 없는 그래프를 위한 것이라 본문에는 참조만 남는다. 이슈와 finding은 서버가 글을 그 줄에서 나눠 보내고(`split_results` → `parts`), 콘텐츠는 `ref` 블록이다
 - 첨부(`files={이름: 값}`): 경로·Figure(`savefig`)·DataFrame(CSV). 본문엔 이름만 쓰면 `files/이름` 링크가 되고, 안 쓴 파일은 끝에 붙는다. 이슈 안에서 이름 재사용은 거부
 - 쓰기는 `issues/__lock`을 잡는다 — 노트 하나도 파일 전체를 다시 쓰므로, 안 그러면 동시에 쓴 쪽이 사라진다. 금방 끝나는 일이라 `LOCK_WAIT`(10초)까지 기다린다
 
@@ -357,7 +358,7 @@ Trial이 아닌 빠른 실험의 코드·인자·결과를 프로젝트에 남�
 - 저장할 수 없는 값 하나 때문에 나머지를 잃지 않는다 — 경고하고 그 값만 `not stored`
 - **`view(값, 'line', x=, y=, hue=)`**(`_view.py`): 결과를 어떤 차트로 볼지 달아 둔다(선택). `record.json`의 그 값 옆에 `view`로 남고 `probe.views`로 읽는다 — `probe[key]`는 그대로 원래 값이다. 없는 열이면 경고하고 view만 뺀다
   - 그리는 코드는 여기 없다 — 차트 이름은 mllabd 화면의 것이라 이름이 맞는지는 검사하지 않는다. 열 이름은 `as_table`이 정한다(인덱스는 `index`, 전부 문자열, MultiIndex는 ` / `로 이음) — 검사와 화면에 보내는 데이터(`table_data`, 5,000행까지 샘플)가 같이 쓴다
-- 참조는 `@probe:name` → `@probe:name/3`(쓸 때의 최신 번호)
+- 참조는 `@probe:name` → `@probe:name/3`(쓸 때의 최신 번호), 결과 하나는 `@probe:name/3/key`
 
 ### 기록 조회 (`_records.py`)
 데이터 없이 디렉토리의 기록만으로 답하는 조회. `ExperimenterRecords(path, trial_store, datastore)`/`TrainerRecords(path)`는 데이터셋을 드는 자리가 없다(`datastore`는 Collector 레지스트리를 조립할 때만 넘긴다).

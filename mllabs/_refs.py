@@ -63,6 +63,14 @@ def split_version(target):
     return match['name'], int(match['version'])
 
 
+def split_probe(target):
+    name, _, rest = target.partition('/')
+    number, _, key = rest.partition('/')
+    if _NUMBER_RE.fullmatch(number):
+        return name, int(number), key or None
+    return name, None, rest or None
+
+
 def has_open_code(text):
     return any(m['fence'] and m['closed'] is None for m in _TEXT_RE.finditer(text + '\n'))
 
@@ -94,6 +102,20 @@ def replace_refs(text, fn, known=()):
     return _TEXT_RE.sub(sub, text)
 
 
+def split_results(text):
+    pieces, start = [], 0
+    for match in _TEXT_RE.finditer(text):
+        if match['code'] is not None or match['kind'] != 'probe':
+            continue
+        at, end = match.start(), (text + '\n').index('\n', match.end())
+        alone = (at == 0 or text[at - 1] == '\n') and not text[match.end():end].strip()
+        if alone and split_probe(_as_written(match)[1])[2] is not None:
+            pieces += [(text[start:match.start()], None), (None, match[0])]
+            start = end
+    pieces.append((text[start:], None))
+    return [(piece, ref) for piece, ref in pieces if ref or piece.strip()]
+
+
 def replace_links(text, fn):
     def sub(match):
         if match['code'] is not None:
@@ -121,7 +143,7 @@ def ref_matches(ref, query):
     if ref == query:
         return True
     kind, target = query
-    return ref[0] == kind and KINDS[kind].any_version(ref[1]) == target
+    return ref[0] == kind and target in KINDS[kind].wider(ref[1])
 
 
 class _Named:
@@ -129,8 +151,8 @@ class _Named:
     def pin(self, project, target):
         return target if self.has(project, target) else None
 
-    def any_version(self, target):
-        return None
+    def wider(self, target):
+        return ()
 
 
 class _Versioned:
@@ -142,8 +164,8 @@ class _Versioned:
     def get(self, project, target):
         return self.load(project, *split_version(target))
 
-    def any_version(self, target):
-        return split_version(target)[0]
+    def wider(self, target):
+        return (split_version(target)[0],)
 
 
 class _Trial(_Named):
@@ -296,17 +318,22 @@ class _Artifact(_Versioned):
 class _Probe:
 
     def pin(self, project, target):
-        name, sep, number = target.partition('/')
-        if sep and not _NUMBER_RE.fullmatch(number):
-            raise KeyError(f"No probe record {target!r}, expected 'name/number'")
-        return f'{name}/{project.probes.get(name, int(number) if sep else None).number}'
+        name, number, key = split_probe(target)
+        if key is None:
+            return f'{name}/{project.probes.get(name, number).number}'
+        probe = project.probes.get(name, number) if number else project.probes._last_done(name)
+        if key not in probe:
+            raise KeyError(f"No result {key!r} in {name}/{probe.number}. It has {probe.keys()}")
+        return f'{name}/{probe.number}/{key}'
 
     def get(self, project, target):
-        name, _, number = target.partition('/')
-        return project.probes.get(name, int(number))
+        name, number, key = split_probe(target)
+        probe = project.probes.get(name, number)
+        return probe if key is None else probe[key]
 
-    def any_version(self, target):
-        return target.partition('/')[0]
+    def wider(self, target):
+        name, number, key = split_probe(target)
+        return (name,) if key is None else (name, f'{name}/{number}')
 
 
 KINDS = {

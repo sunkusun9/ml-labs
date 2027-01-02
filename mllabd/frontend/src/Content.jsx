@@ -5,8 +5,8 @@ import {
 import { useDebouncedValue } from '@mantine/hooks'
 import { useApi } from './api.js'
 import { Fields, Lines, Loaded, Markdown, PageTitle, Problem, shortName, Status } from './common.jsx'
-import { Pairs, probeApi, ValueBody } from './Probes.jsx'
-import { pathTo, readRef, refHref } from './refs.js'
+import { Pairs, probeApi, Result, ValueBody } from './Probes.jsx'
+import { pathTo, readProbe, readRef, refHref } from './refs.js'
 import { Source } from './Source.jsx'
 import { RunLine } from './Trials.jsx'
 
@@ -90,7 +90,10 @@ function CodeCard({ text, name, version }) {
 
 function Reference({ text }) {
   const { kind, target, owner, item } = readRef(text)
-  if (kind === 'probe' && item) return <ProbeCard text={text} name={owner} number={item} />
+  if (kind === 'probe' && item) {
+    const { number, key } = readProbe(target)
+    return key ? <Result text={text} /> : <ProbeCard text={text} name={owner} number={number} />
+  }
   if (kind === 'trial') return <TrialCard text={text} name={target} />
   if (kind === 'code' && item) return <CodeCard text={text} name={owner} version={item.slice(1)} />
   return <Card text={text} />

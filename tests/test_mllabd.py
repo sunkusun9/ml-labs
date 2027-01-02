@@ -75,8 +75,9 @@ class TestIssues:
         client.post('/api/issues/1/close', data={'text': 'done', 'status': 'supported'})
         issue = client.get('/api/issues/1').json()
         assert issue['status'] == 'supported' and issue['refs'] == ['@trial:b16']
-        assert '<strong>more</strong>' in issue['html']
-        assert '/api/issues/1/files/%EA%B7%B8%EB%A6%BC.png' in issue['html']
+        [part] = issue['parts']
+        assert '<strong>more</strong>' in part['html']
+        assert '/api/issues/1/files/%EA%B7%B8%EB%A6%BC.png' in part['html']
         client.post('/api/issues/1/reopen', data={'text': 'again'})
         assert project.issues.get(1).status == 'open'
         image = client.get('/api/issues/1/files/그림.png')
@@ -92,11 +93,32 @@ class TestIssues:
         assert [f['id'] for f in client.get('/api/findings?ref=@finding:1').json()] == [2]
         found = client.get('/api/findings/1').json()
         assert found['conclusion'] == 'a' and found['refs'] == ['@probe:p/1', '@issue:1']
-        assert '<strong>so</strong>' in found['html'] and '<script>' not in found['html']
+        [part] = found['parts']
+        assert '<strong>so</strong>' in part['html'] and '<script>' not in part['html']
         assert [f['id'] for f in found['findings']] == [2] and found['mentioned_by'] == []
         for path in ('/api/probes/p/1', '/api/issues/1'):
             assert [f['id'] for f in client.get(path).json()['findings']] == [1]
         assert client.get('/api/findings/9').status_code == 404
+
+    def test_a_result_of_a_probe_on_its_own_line_is_a_part(self, client, project, capsys):
+        project.probes.run('c', drawn)
+        text = ('**a**\n@probe:{c/a b}  \nb @probe:c/wide\n@probe:c\n\n- x\n  @probe:c/wide\n\n'
+                '```\n@probe:c/wide\n```\n\n@probe:c/wide')
+        project.findings.add('a', text)
+        project.issues.add('t', text)
+        project.findings.add('empty')
+        for path in ('/api/findings/1', '/api/issues/1'):
+            before, chart, between, last = client.get(path).json()['parts']
+            assert before == {'html': '<p><strong>a</strong></p>\n'}
+            assert chart == {'ref': '@probe:{c/1/a b}'} and last == {'ref': '@probe:c/1/wide'}
+            assert 'b @probe:c/1/wide\n@probe:c/1</p>' in between['html'] and '<code>@probe:c/wide' in between['html']
+        assert client.get('/api/findings/2').json()['parts'] == []
+        assert [i['id'] for i in client.get('/api/probes/c/1').json()['mentioned_by']] == [1]
+        shown = client.get('/api/show', params={'ref': 'probe:{c/a b}'}).json()
+        assert shown['ref'] == '@probe:{c/1/a b}' and [v['key'] for v in shown['values']] == ['a b']
+        assert [f['id'] for f in shown['findings']] == [1]
+        assert client.get('/api/show?ref=probe:c/no').status_code == 404
+        assert 'parts' not in client.get('/api/show?ref=finding:1').json()
 
     def test_list_and_mentions(self, client, project):
         project.issues.add('a', '@trial:b16')
@@ -118,7 +140,7 @@ class TestIssues:
 
     def test_html_in_a_body_is_not_run(self, client, project):
         project.issues.add('t', '<script>x</script> [a](javascript:x)')
-        html = client.get('/api/issues/1').json()['html']
+        html = client.get('/api/issues/1').json()['parts'][0]['html']
         assert '<script' not in html and 'href="javascript' not in html
 
 

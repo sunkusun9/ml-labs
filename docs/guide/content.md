@@ -19,7 +19,7 @@ train.groupby('age')['is_fraud'].mean().plot()
 ''')
 ````
 
-- A reference on a line of its own, starting at the left margin, says that the thing itself goes here: the code and result of a probe, the definition of a Trial. Inside a sentence or a list it is only mentioned.
+- A reference on a line of its own, starting at the left margin, says that the thing itself goes here: the code and results of a probe, only one of its results with `@probe:value_jumps/curve`, the definition of a Trial. Inside a sentence or a list it is only mentioned.
 - [References](issues.md#references) are checked and written with their number or version, so `@probe:value_jumps` becomes `@probe:value_jumps/1`. Running the probe again does not change what the content points to.
 - Code can be written directly as well, for what the project has no record of.
 - A section has a name, a title, a one-line summary and a list of blocks. Sections can be nested to any depth.

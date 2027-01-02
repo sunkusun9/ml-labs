@@ -2,7 +2,8 @@ import { useState } from 'react'
 import { Anchor, Badge, Group, SegmentedControl, Select, Stack, Table, Text, TextInput, Title } from '@mantine/core'
 import { useSessionStorage } from '@mantine/hooks'
 import { useApi } from './api.js'
-import { Loaded, Markdown, Mentions, PageTitle, Status, When } from './common.jsx'
+import { Loaded, Mentions, PageTitle, Status, When } from './common.jsx'
+import { Written } from './Probes.jsx'
 
 const STATUSES = ['confirmed', 'tentative', 'overturned']
 
@@ -82,7 +83,7 @@ export function FindingPage({ id }) {
               <Status value={f.status} /><Tags of={f.tags} /><When at={f.updated} label="updated" />
             </Group>
           </div>
-          {f.html && <Markdown html={f.html} refs={f.refs} />}
+          {f.parts.length > 0 && <Written parts={f.parts} refs={f.refs} />}
           <Mentions issues={f.mentioned_by} findings={f.findings} />
         </Stack>
       )}

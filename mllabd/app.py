@@ -15,7 +15,8 @@ from pandas import DataFrame
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from mllabs import Project
-from mllabs._refs import ProjectRefs, find_refs, format_ref, parse_ref, replace_links, split_version
+from mllabs._refs import (ProjectRefs, find_refs, format_ref, parse_ref, replace_links, split_probe,
+                          split_results, split_version)
 from mllabs._view import _to_pandas, table_data
 
 from . import records
@@ -67,6 +68,10 @@ def _gone(path):
     return KeyError(f'The file {Path(path).name} is gone')
 
 
+def _parts(text):
+    return [{'ref': ref} if ref else {'html': _markdown.render(piece)} for piece, ref in split_results(text)]
+
+
 def _issue(issue):
     files = issue.files
 
@@ -74,7 +79,7 @@ def _issue(issue):
         return f'/api/issues/{issue.id}/files/{quote(name)}' if name in files else raw
 
     return {**issue._summary(), 'text': issue.text,
-            'html': _markdown.render(replace_links(issue.text, link)),
+            'parts': _parts(replace_links(issue.text, link)),
             'refs': issue.refs, 'files': files}
 
 
@@ -132,10 +137,11 @@ def _probe_value(probe, key, stored, rows=TABLE_ROWS, columns=TABLE_COLUMNS, tex
     return shown
 
 
-def _probe(project, name, number=None, **options):
+def _probe(project, name, number=None, only=None, **options):
     p = project.probes.get(name, number)
     return {**_probe_summary(p._summary()), 'code': p.code, 'error': p.error,
-            'values': [_probe_value(p, k, v, **options) for k, v in p._meta['values'].items()],
+            'values': [_probe_value(p, k, v, **options) for k, v in p._meta['values'].items()
+                       if only is None or k == only],
             **_mentions(project, 'probe', f'{name}/{p.number}')}
 
 
@@ -150,7 +156,7 @@ def _mentions(project, kind, target):
 def _finding(project, id):
     finding = project.findings.get(id)
     return {**finding._summary(), 'created': finding.meta.get('created'), 'text': finding.text,
-            'html': _markdown.render(finding.text), 'refs': finding.refs,
+            'parts': _parts(finding.text), 'refs': finding.refs,
             **_mentions(project, 'finding', str(id))}
 
 
@@ -203,10 +209,7 @@ def _show_issue(project, target):
 
 
 def _show_probe(project, target):
-    name, _, number = target.partition('/')
-    if number and not number.isdigit():
-        raise KeyError(f"No probe record {target!r}, expected 'name/number'")
-    return _probe(project, name, int(number) if number else None, rows=TEXT_ROWS, text=True)
+    return _probe(project, *split_probe(target), rows=TEXT_ROWS, text=True)
 
 
 def _show_artifact(project, target):
@@ -247,12 +250,13 @@ def _owned(target):
 
 def _show(project, ref):
     kind, target = parse_ref(ref if ref.startswith('@') else '@' + ref)
-    if kind == 'artifact':
+    if kind == 'artifact' or kind == 'probe' and split_probe(target)[2] is not None:
         kind, target = ProjectRefs(project).pin(kind, target)
     found = SHOWN[kind](project, target)
     if found is None:
         raise KeyError(f"Nothing to show for {format_ref(kind, target)}")
     found.pop('html', None)
+    found.pop('parts', None)
     for item in found.get('items', []):
         item.pop('html', None)
     return {'ref': format_ref(kind, target), **found, **_mentions(project, kind, target)}
