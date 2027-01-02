@@ -57,7 +57,7 @@ EOF
 ```
 
 - **Conclusion**: a full statement that can be right or wrong, not a topic. "Sampling" says nothing. Name the condition when it does not hold in general
-- **Evidence**: the one or two numbers that carry it, and a reference to where they come from. Not the whole table
+- **Evidence**: the one or two numbers that carry it, and a reference to where they come from. Not the whole table. When a chart says it better, put `@probe:name/key` on a line of its own and mllabd shows that result there. `{{probe:name/key}}` writes a small table or a number into the text, so do not copy them by hand
 - **Open**: what was not checked and could change the conclusion. Mark a guess at the reason as a guess
 - **Tags**: use the ones that are there. A few topics are enough
 - Write in the language the project uses

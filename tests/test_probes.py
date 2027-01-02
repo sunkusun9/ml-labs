@@ -309,9 +309,25 @@ class TestReferences:
         assert project.resolve('@probe:sum').number == 2
         assert project.issues.check() == []
 
+    def test_a_reference_names_one_result(self, project):
+        project.probes.run('sum', summary)
+        project.probes.run('odd', "def odd(prj, bad=False):\n    if bad:\n        raise ValueError\n"
+                                  "    return {'a/b c': 1, '0': 2}")
+        with pytest.raises(ValueError):
+            project.probes.run('odd', bad=True)
+        i = project.issues.add('t', '@probe:sum/total\n\n@probe:{odd/a/b c} @probe:odd/0')
+        project.probes.run('sum', scale=2)
+        assert project.issues.get(i).refs == ['@probe:sum/1/total', '@probe:{odd/1/a/b c}', '@probe:odd/1/0']
+        for ref in ('@probe:sum', '@probe:sum/1', '@probe:sum/1/total'):
+            assert [x['id'] for x in project.issues.list(ref=ref)] == [i]
+        for ref in ('@probe:sum/2', '@probe:sum/1/note'):
+            assert project.issues.list(ref=ref) == []
+        assert project.resolve('@probe:sum/1/total') == 15.0 and project.resolve('@probe:{odd/a/b c}') == 1
+        assert project.issues.check() == []
+
     def test_missing_records_are_refused(self, project):
         project.probes.run('sum', summary)
-        for ref in ('@probe:nope', '@probe:sum/9', '@probe:sum/x'):
+        for ref in ('@probe:nope', '@probe:sum/9', '@probe:sum/x', '@probe:sum/1/x', '@probe:sum/9/total'):
             with pytest.raises(KeyError):
                 project.issues.add('t', ref)
 

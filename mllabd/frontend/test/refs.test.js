@@ -1,12 +1,19 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { readRoute, refHref, refOf, refPattern } from '../src/refs.js'
+import { readProbe, readRoute, refHref, refOf, refPattern } from '../src/refs.js'
+
+test('a reference to a probe names a run and one of its results', () => {
+  assert.deepEqual(readProbe('p'), { name: 'p', number: null, key: null })
+  assert.deepEqual(readProbe('p/2'), { name: 'p', number: '2', key: null })
+  assert.deepEqual(readProbe('p/2/a b/c'), { name: 'p', number: '2', key: 'a b/c' })
+  assert.deepEqual(readProbe('p/a'), { name: 'p', number: null, key: 'a' })
+})
 
 test('every reference leads to its page', () => {
   for (const [ref, href] of [
     ['@issue:3', '#/issues/3'], ['@finding:3', '#/findings/3'], ['@trial:b16', '#/trials/b16'],
-    ['@probe:p', '#/probes/p'], ['@probe:p/2', '#/probes/p/2'], ['@section:eda', '#/content/eda'],
-    ['@exp:cv', '#/experimenters/cv'], ['@collector:cv/auc', '#/experimenters/cv'],
+    ['@probe:p', '#/probes/p'], ['@probe:p/2', '#/probes/p/2'], ['@probe:p/2/a', '#/probes/p/2'],
+    ['@section:eda', '#/content/eda'], ['@exp:cv', '#/experimenters/cv'], ['@collector:cv/auc', '#/experimenters/cv'],
     ['@trainer:full', '#/trainers/full'], ['@predictor:full/b16', '#/trainers/full'],
     ['@pipeline:v3', '#/pipeline/3'], ['@node:std/v3', '#/pipeline/3/std'], ['@node:std', '#/pipeline'],
     ['@data:d/v1', '#/datasets/d/1'], ['@code:r', '#/code/r'], ['@code:r/v2', '#/code/r/2'],

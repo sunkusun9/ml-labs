@@ -41,13 +41,22 @@ export function readRef(ref) {
   return { kind, target, owner, item: rest.join('/') }
 }
 
+export function readProbe(target) {
+  const [name, second, ...rest] = target.split('/')
+  if (/^[1-9][0-9]*$/.test(second)) return { name, number: second, key: rest.join('/') || null }
+  return { name, number: null, key: [second, ...rest].join('/') || null }
+}
+
 export function refHref(ref) {
   const { kind, target, owner, item } = readRef(ref)
   const [, name, version] = target.match(/^(.+?)(?:\/v(\d+))?$/)
   switch (kind) {
     case 'issue': return pathTo('issues', target)
     case 'finding': return pathTo('findings', target)
-    case 'probe': return item ? pathTo('probes', owner, item) : pathTo('probes', owner)
+    case 'probe': {
+      const { number } = readProbe(target)
+      return number ? pathTo('probes', owner, number) : pathTo('probes', owner)
+    }
     case 'section': return pathTo('content', target)
     case 'artifact': return version ? pathTo('artifacts', name, `v${version}`) : pathTo('artifacts', name)
     case 'trial': return pathTo('trials', target)

@@ -57,6 +57,7 @@ A reference names something in the project. Issues, [findings](findings.md) and 
 | `@pipeline:v3`, `@node:scale/v3` | a pipeline version, a node in it |
 | `@code:residual/v2` | a version of [your own code](code.md) |
 | `@probe:depth/1` | a record of a [probe](probes.md) |
+| `@probe:depth/1/curve` | one result of that record |
 | `@issue:3`, `@finding:3`, `@section:eda` | an issue, a finding, a section of the content |
 | `@artifact:2/v1` | a version of an [artifact](artifacts.md) |
 | `@file:3/scores.png` | a file attached to an issue |
@@ -72,3 +73,13 @@ A reference names something in the project. Issues, [findings](findings.md) and 
 `{{probe:depth/scores}}` is replaced by the result `scores` of the probe `depth`, together with a reference to its record. On a line of its own it can be a table of up to 50 rows. Inside a sentence it has to be a single number or text. It takes the last run that succeeded, and `{{probe:depth/2/scores}}` takes run 2.
 
 The value is written into the text, so a later run does not change it. This works in the text of issues and findings, but not in a title or in the one-line conclusion of a finding.
+
+A chart or a figure cannot be written into the text. Put a reference to it, `@probe:depth/curve`, on a line of its own, starting at the left margin:
+
+```markdown
+Deeper trees gain little after 300 rounds.
+
+@probe:depth/curve
+```
+
+It is written with the last run that succeeded, as `@probe:depth/2/curve`, and [mllabd](mllabd.md) shows the chart, figure, table or value in that place. This works in issues, findings and the [content](content.md). Inside a sentence or a list it is a link.

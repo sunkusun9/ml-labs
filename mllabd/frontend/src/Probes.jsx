@@ -1,10 +1,11 @@
 import { lazy, Suspense, useState } from 'react'
 import {
-  Anchor, Code, Group, Image, Loader, Modal, Paper, SegmentedControl, Stack, Table, Text, Title,
+  Anchor, Box, Code, Group, Image, Loader, Modal, Paper, SegmentedControl, Stack, Table, Text, Title,
 } from '@mantine/core'
 import { useApi } from './api.js'
-import { Loaded, Mentions, PageTitle, Problem, Status, When } from './common.jsx'
+import { Loaded, Markdown, Mentions, PageTitle, Problem, Status, When } from './common.jsx'
 import { seconds } from './format.js'
+import { readProbe, readRef, refHref } from './refs.js'
 import { Sized } from './Sized.jsx'
 import { Source } from './Source.jsx'
 import { VISUALS } from './visuals.js'
@@ -153,6 +154,22 @@ export function ValueBody({ base, value: v }) {
       {href && v.kind !== 'figure' && !v.html && <Anchor href={href} download={v.kind === 'file' ? undefined : v.file}>{v.file}</Anchor>}
     </>
   )
+}
+
+export function Result({ text }) {
+  const { name, number, key } = readProbe(readRef(text).target)
+  const base = probeApi(name, number)
+  const value = useApi(`${base}/value?key=${encodeURIComponent(key)}`)
+  return (
+    <Paper withBorder p="md" my="md">
+      <Anchor href={refHref(text)} size="sm" className="number">{text}</Anchor>
+      <Box mt="sm"><Loaded from={value}>{(v) => <ValueBody base={base} value={v} />}</Loaded></Box>
+    </Paper>
+  )
+}
+
+export function Written({ parts, refs }) {
+  return <div>{parts.map((p, i) => (p.ref ? <Result key={i} text={p.ref} /> : <Markdown key={i} html={p.html} refs={refs} />))}</div>
 }
 
 export function ProbePage({ name, number }) {

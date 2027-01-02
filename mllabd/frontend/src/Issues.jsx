@@ -5,7 +5,8 @@ import {
 } from '@mantine/core'
 import { useSessionStorage } from '@mantine/hooks'
 import { post, useApi } from './api.js'
-import { Loaded, Markdown, Mentions, PageTitle, Problem, Status, When } from './common.jsx'
+import { Loaded, Mentions, PageTitle, Problem, Status, When } from './common.jsx'
+import { Written } from './Probes.jsx'
 
 const CLOSED = ['supported', 'rejected', 'inconclusive']
 
@@ -118,7 +119,7 @@ function Composer({ draft, label, actions, send, withTitle = false }) {
         <Textarea
           label={label} autosize minRows={5} value={text} onPaste={paste}
           onChange={(e) => setText(e.currentTarget.value)}
-          description="Markdown. Link records with @trial:name, @issue:3, @data:name. {{probe:name/key}} puts in a result of a probe. Paste an image to attach it."
+          description="Markdown. Link records with @trial:name, @issue:3, @data:name. @probe:name/key on a line of its own shows a result of a probe, such as a chart, and {{probe:name/key}} writes its value into the text. Paste an image to attach it."
         />
         {files.map((f) => (
           <Group key={f.key} gap="xs">
@@ -193,7 +194,7 @@ export function IssuePage({ id }) {
               <When at={i.closed} label="closed" />
             </Group>
           </div>
-          <Markdown html={i.html} refs={i.refs} />
+          <Written parts={i.parts} refs={i.refs} />
           <Mentions issues={i.mentioned_by} findings={i.findings} />
           <Composer key={i.status} draft={`issue:${i.id}`} label="Write" send={send} actions={actionsFor(i.status)} />
         </Stack>
