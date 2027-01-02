@@ -66,7 +66,7 @@ return {'curves': view(curves, 'line', x='trees', y='test', hue='model'),
         'scores': view(scores, 'bar', x='diff', y='blend', error='diff_sd')}
 ```
 
-The charts are `bar`, `line`, `points` (`x`, `y`, `hue`, and `error` except for lines), `heatmap` (`x` a list of columns, `y` the names) and `histogram` (`x`, `hue`, `bins`). A list of columns gives one group for each, and `index` is the index. Put columns of one scale in a chart.
+The charts are `bar`, `line`, `points` (`x`, `y`, `hue`, and `error` except for lines), `heatmap` (`x` a list of columns, `y` the names; or `x`, `y` and `value` one column each; `center=1` for ratios) and `histogram` (`x`, `hue`, `bins`). A list of columns gives one group for each, and `index` is the index. Put columns of one scale in a chart.
 
 Definitions are made in a probe too:
 

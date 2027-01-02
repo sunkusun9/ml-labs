@@ -285,6 +285,15 @@ function points(table, settings, theme) {
   }
 }
 
+function sameOrder(xs, ys) {
+  const [across, down] = [new Set(xs), new Set(ys)]
+  const shared = [...across].filter((n) => down.has(n)).length
+  if (shared < 2 || across.size - shared > 1 || down.size - shared > 1) return [[...across], [...down]]
+  const changes = (values) => values.filter((v, i) => i && v !== values[i - 1]).length
+  const order = [...new Set(changes(xs) < changes(ys) ? [...across, ...down] : [...down, ...across])]
+  return [order.filter((n) => across.has(n)), order.filter((n) => down.has(n))]
+}
+
 function cells(table, { x, y, value }) {
   const [xs, ys] = [listOf(x), listOf(y)]
   if (ys.length !== 1) throw new Error('A heatmap takes a single column for y')
@@ -295,7 +304,7 @@ function cells(table, { x, y, value }) {
   }
   if (xs.length !== 1) throw new Error('With value, a heatmap takes a single column for x')
   numbersOnly(table, [value], 'value')
-  const [across, down] = [[...new Set(table.values(xs[0]))], [...new Set(rows)]]
+  const [across, down] = sameOrder(table.values(xs[0]), rows)
   const [column, row] = [across, down].map((names) => new Map(names.map((n, i) => [n, i])))
   const sums = new Map()
   table.values(value).forEach((v, i) => {
@@ -321,10 +330,14 @@ function heatmap(table, settings, theme) {
     low = Math.min(low, v)
     high = Math.max(high, v)
   }
-  const around = low < 0 && high > 0
+  const center = settings.center ?? (low < 0 && high > 0 ? 0 : null)
+  const around = center !== null
   if (around) {
-    high = Math.max(-low, high)
-    low = -high
+    const middle = center === '' ? NaN : Number(center)
+    if (!Number.isFinite(middle)) throw new Error('center needs a number')
+    const reach = Math.max(Math.abs(low - middle), Math.abs(high - middle)) || 1
+    low = middle - reach
+    high = middle + reach
   }
   return {
     notes: repeated ? ['Rows at the same place are averaged'] : [],
@@ -411,12 +424,12 @@ export const VISUALS = {
   },
   heatmap: {
     label: 'Heatmap', draw: heatmap,
-    settings: { x: COLUMNS, y: COLUMN, value: { type: 'column', numbers: true } },
+    settings: { x: COLUMNS, y: COLUMN, value: { type: 'column', numbers: true }, center: { type: 'number' } },
     start: (t) => ({ x: t.measures, y: t.label }),
   },
   histogram: {
     label: 'Histogram', draw: histogram,
-    settings: { x: { ...COLUMNS, numbers: true }, hue: COLUMN, bins: { type: 'number' } },
+    settings: { x: { ...COLUMNS, numbers: true }, hue: COLUMN, bins: { type: 'number', min: 1, max: 200 } },
     start: (t) => ({ x: t.measures[0] }),
   },
 }
