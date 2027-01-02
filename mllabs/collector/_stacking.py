@@ -2,13 +2,14 @@ import pickle
 
 import numpy as np
 
-from ._base import Collector, aggregate
+from ._base import Collector, aggregate, check_target
 from .._edge_dsl import parse, eval_expr
 
 
 class StackingCollector(Collector):
-    def __init__(self, name, connector, output_var, method='mean'):
+    def __init__(self, name, connector, output_var, method='mean', target=None):
         super().__init__(name, connector)
+        self.target = check_target(target)
         self.output_var = output_var
         self.method = method
 
@@ -19,6 +20,8 @@ class StackingCollector(Collector):
         return experimenter.data.iloc(self._build_rows(experimenter)).get_index()
 
     def _target_edge(self, experimenter):
+        if self.target is not None:
+            return self.target
         target_vars = self.connector.edges.get('y') if self.connector.edges else None
         if target_vars is not None:
             return target_vars
@@ -26,24 +29,22 @@ class StackingCollector(Collector):
         if targets:
             return '{' + ', '.join(targets) + '}'
         raise ValueError(
-            f"Collector '{self.name}': no target to append — its Connector has "
-            f"no 'y' edge and the Pipeline's DataSource declares no targets. "
+            f"Collector '{self.name}': no target to append — it has no target param, its "
+            f"Connector has no 'y' edge and the Pipeline's DataSource declares no targets. "
             f"Add one of them, or call get_dataset(include_target=False)."
         )
 
+    def _fold_targets(self, experimenter):
+        edges = {'_target': self._target_edge(experimenter)}
+        return [experimenter.get_test_data(edges, o_idx=idx, i_idx=0)['_target']
+                for idx in range(experimenter.get_n_splits())]
+
     def _build_target(self, experimenter):
-        target_list = []
-        target_columns = None
-        temp_edges = {'_target': self._target_edge(experimenter)}
-        for idx in range(experimenter.get_n_splits()):
-            data_dict = experimenter.get_test_data(temp_edges, o_idx=idx, i_idx=0)
-            target_data = data_dict['_target']
-            if target_columns is None:
-                target_columns = target_data.get_columns()
-            target_list.append(target_data.to_array())
-        if type(target_columns) is str:
-            target_columns = [target_columns]
-        return np.concatenate(target_list, axis=0), target_columns
+        targets = self._fold_targets(experimenter)
+        columns = targets[0].get_columns()
+        if type(columns) is str:
+            columns = [columns]
+        return np.concatenate([t.to_array() for t in targets], axis=0), columns
 
     def collect(self, context):
         output_test = context['output_test']

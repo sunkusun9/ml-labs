@@ -149,6 +149,24 @@ mc.get_metrics(['lgb1', 'lgb2'])          # DataFrame, columns (outer, inner, sp
 
 The Collector only returns per-fold scores. Averages, spreads and rankings come from the analyzer — `project.analysis.metric('cv', 'logloss').leaderboard()`; see [Analysis](analysis.md).
 
+### A target of the metric's own
+
+The metric is scored against the Trial's `y` edge. When it needs something else, name it in `target`, an edges string like the ones in a Trial:
+
+```python
+collectors.set_collector(
+    'c_index', 'mllabs.collector.MetricCollector', 'mllabs.Connector',
+    params={'output_var': None,
+            'metric_func': {'__callable__': 'project.survival.c_index'},
+            'target': '{time, event}'},
+)
+```
+
+The metric then gets a table with the columns `time` and `event`, and the model never sees them. One Collector can score Trials whose `y` differs, as long as its Connector has no `y` edge. A `target` that names an unknown column fails the Trial before it is fitted.
+
+!!! note "New data that only changes the target"
+    `project.update_data()` looks at what a Trial reads, not at a Collector's `target`. If a new data version changes only a column of the `target`, the stored scores stay, and new ones are added next to them. Register the Collector again with `exist='replace'` and call `recollect()`.
+
 ### ProbToLabel
 
 Wraps a label-based metric so it can score `predict_proba` output. Probability columns follow sorted class order, the sklearn convention.
@@ -179,7 +197,7 @@ collectors.set_collector(
 )
 ```
 
-The Connector's `'y'` edge is not only for matching — `get_dataset(include_target=True)` reads it to append the target column. Without one, the target is the Pipeline DataSource's declared `targets`; with neither, `get_dataset` raises unless you pass `include_target=False`.
+`get_dataset(include_target=True)` appends the target columns: those of the `target` param if you give one (`'target': '{time, event}'`), otherwise the Connector's `'y'` edge. Without either, the target is the Pipeline DataSource's declared `targets`; with neither, `get_dataset` raises unless you pass `include_target=False`.
 
 ```python
 ds = collectors.get_collector('stack').get_dataset(e)

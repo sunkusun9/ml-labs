@@ -1,6 +1,17 @@
 import re
 import shutil
 
+from .._edge_dsl import parse
+
+
+def check_target(target):
+    if target is None:
+        return None
+    if not isinstance(target, str):
+        raise TypeError(f"target must be an edges string such as '{{a, b}}', not {target!r}")
+    parse(target)
+    return target
+
 
 def aggregate(data_cls, method, iterator):
     if method == 'mean':

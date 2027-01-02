@@ -706,11 +706,14 @@ predictors(name PK, desc, processor, method, adapter, params, edges, tag,
   - `save()`/`load()`는 없다 — 정의는 `CollectorStore`가, 데이터는 각 서브클래스가 자기 `path`에 이미 즉시 기록한다
   - `_get_nodes(nodes, available)`: None/list/str(regex) 패턴 매칭 — 전 서브클래스 공용
   - 디렉토리 기반 저장(`{path}/{node}/...`)을 쓰는 서브클래스(Stacking/ModelAttr/Output/Process/SHAP)는 base의 `_get_saved_nodes`/`_has_node_dir`/`_remove_node_dirs`를 공유한다. `MetricCollector`만 db라 자기 것을 쓴다. inner 집계는 모듈 함수 `aggregate(data_cls, method, iterator)`(mean/mode/simple) 하나
-  - context: `{node_spec, processor, info, input, outer_idx, inner_idx, output_train, output_valid, output_test, output_ext}` — `node_spec`은 `ProcessorSpec`, `info`는 `_process()`의 info dict
+  - context: `{node_spec, processor, info, input, targets, outer_idx, inner_idx, output_train, output_valid, output_test, output_ext}` — `node_spec`은 `ProcessorSpec`, `info`는 `_process()`의 info dict, `targets`는 `{target edge: (train, valid, test)}`
 
 - **MetricCollector** (`_metric.py`): 메트릭 수집
-  - `output_var`(DSL 문자열 또는 None), `metric_func`, `include_train`
-  - target: `context['input'][2]['y']`(test), 예측값: `eval_expr(parse(output_var), output_test, processor=context['processor'])`로 컬럼 선택. `include_train`이면 train/valid도
+  - `output_var`(DSL 문자열 또는 None), `metric_func`, `include_train`, `target`(DSL 문자열 또는 None)
+  - 예측값은 `eval_expr(parse(output_var), output_test, processor=context['processor'])`로 컬럼 선택. `include_train`이면 train/valid도
+  - **`target`은 지표가 볼 `y_true`다** — 안 주면 Trial의 `y` edge(`context['input']`). 모델과 지표가 보는 타깃이 다를 때 쓰고(중도절단 타깃 등), 그러면 `y`가 다른 Trial들을 Collector 하나로 채점할 수 있다
+    - 워커는 job에 실린 입력만 받으므로 부모가 준비한다: `need_target`이면 `_job_inputs`가 `target` edge마다 한 번 풀어 `context['targets']`로 보낸다. train/valid는 `include_train`일 때만. 못 푸는 `target`은 학습 전에 job 에러가 된다
+    - 데이터 버전을 옮길 때의 판정은 Trial의 `edges`만 본다 — `target`에만 있는 컬럼이 바뀌면 옛 점수가 그대로 남는다(`exist='replace'` 후 `recollect`)
   - `_on_attach`: `metric_func`에 `on_attach`가 있으면 자동 전파
   - 저장: `push()` 오버라이드로 inner fold 결과 발생 시 즉시 `metrics.db` INSERT. 테이블은 db 파일이 없을 때만 만든다(push마다 `mkdir`+`CREATE` 안 함). `get_metrics`는 노드 전체를 쿼리 하나로 읽는다
   - 쿼리: `get_metric(node)`, `get_metrics(nodes)` — **fold별 원본만** 준다. 컬럼은 `(outer, inner, split)` MultiIndex이고 번호는 저장된 fold 번호 그대로(빠진 fold는 빠진 채). 집계는 `MetricAnalyzer`의 몫("분석기" 섹션)
@@ -724,10 +727,10 @@ predictors(name PK, desc, processor, method, adapter, params, edges, tag,
   - multiclass per-class threshold: threshold 초과 클래스 중 최대 확률 선택, 없으면 argmax fallback
 
 - **StackingCollector** (`_stacking.py`): 스태킹 데이터 수집
-  - `__init__(name, connector, output_var, method='mean')` — experimenter 불필요, `_on_attach` 없음
+  - `__init__(name, connector, output_var, method='mean', target=None)` — experimenter 불필요, `_on_attach` 없음
   - **집계는 읽기 시점으로 미룬다** — `_flush_outer`는 inner 결과를 집계하지 않고 **리스트 그대로** `{node}/{outer_idx}.pkl`에 outer마다 바로 쓴다(전 outer를 메모리에 모았다가 한 번에 쓰면 세션이 끊길 때 끝난 outer까지 잃는다). **원본을 남기는 이유는 inner 집계 방법(mean/mode/simple)에 따라 stacking 입력과 메타 모델 성능이 달라질 수 있어서**, 다시 돌리지 않고 비교하려는 것 — `get_dataset(..., method=)`로 꺼낼 때 고른다(`None`이면 생성자의 `method`). 대가는 디스크·읽기 피크 ×n_inner(inner split이 없으면 차이 없음). `get_dataset(experimenter, ...)`가 experimenter에서 `data_cls`/`n_splits`/index/target을 얻어 그때 집계·결합(index/target은 설정이 아니라 데이터셋 크기의 배열이라 인스턴스에 들고 있지 않음)
   - inner 집계는 base의 `aggregate(data_cls, method, ...)`
-  - **target**: Connector의 `edges['y']`가 있으면 그것, 없으면 Pipeline DataSource의 `targets`, 둘 다 없으면 `get_dataset(include_target=True)`가 `ValueError`. 예전엔 `y` edge가 없으면 target이 말없이 빠졌다
+  - **target**: `target` param, Connector의 `edges['y']`, Pipeline DataSource의 `targets` 순으로 찾고, 다 없으면 `get_dataset(include_target=True)`가 `ValueError`. 읽을 때만 쓴다(수집 중엔 안 쓴다)
   - 쿼리: **`get_dataset(experimenter, nodes=None, include_target=True, method=None, include_fold=False, include_row=False)`** — experimenter가 필수 인자. 뒤의 둘은 마지막에 `fold`(outer 번호)/`row`(원본 데이터의 행 위치) 컬럼을 붙이고, 같은 이름의 컬럼이 이미 있으면 `ValueError`. fold 안의 행 순서는 `get_split(fold)['test']`와 같다. 저장된 outer가 그 experimenter의 `0..get_n_splits()-1`과 다르면 `ValueError`(일부 outer만 있는 것도 여기서 걸린다). `has_node`는 outer가 하나라도 있으면 참
 
 - **ModelAttrCollector** (`_model_attr.py`): 모델 속성 수집 (feature_importances 등)
@@ -773,6 +776,8 @@ Stacking/ProcessCollector의 합치기는 요약이 아니라 메타 모델 입�
 - **`agg_folds(folds, inner='mean', outer='mean')`** (`_folds.py`): inner 먼저, 그다음 outer. `None`이면 그 단계를 접지 않는다(inner만 `None`은 `ValueError`)
 - **`StackingAnalyzer(experimenter, collector)`** (`_stacking.py`, 입구는 `Project.analysis.stacking`): `StackingCollector`의 out-of-fold 예측으로 블렌드를 채점한다
   - `score(metric, blends, base=None, extra=None, method=None)` — `blends`는 `{이름: 이름 하나 | 리스트(같은 비중) | {예측: 가중치}}`. 결과는 블렌드당 한 행(outer fold별 점수 + `mean`), `base`가 있으면 `compare_folds`의 `diff_mean`/`diff_std`/`folds_higher`가 붙는다. metric의 방향을 모르므로 정렬도 승패 판정도 안 한다
+  - metric이 받는 타깃은 한 컬럼이면 1차원 배열, 여러 컬럼이면 `MetricCollector`와 같은 표다
+  - 출력 컬럼이 다른 Trial은 거부한다. Collector에 `target`이 있으면 블렌드마다 따로 검사한다 — `y`가 다른 Trial을 나란히 채점할 수는 있고 섞을 수는 없다
   - `extra`는 프로젝트 밖에서 만든 예측 — 원본 데이터의 행 순서로 전 행. 행이 여러 test fold에 들어가는 splitter에선 거부한다(행당 예측 하나로는 out-of-fold일 수 없다). 실제로 out-of-fold인지는 검사할 수 없다
 - **`compare_folds(scores, base)`** (`_folds.py`): 행=후보, 열=fold인 점수표를 기준 행과 fold별로 비교
 - 공통 기반 클래스는 없다
