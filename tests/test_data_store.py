@@ -219,3 +219,66 @@ class TestOtherLibraries:
         assert store.set('p', df.clone()) == 1
         assert store.set('p', df.with_columns(pl.col('a') * 2)) == 2
         assert _since(store, 'p') == {'a': 2, 'b': 1}
+
+
+class TestDescribe:
+
+    def test_nothing_described(self, store, df):
+        store.set('train', df)
+        assert store.description('train') == '' and store.column_descriptions('train') == {}
+
+    def test_only_what_is_given_changes(self, store, df):
+        store.set('train', df)
+        store.describe('train', 'One row per patient', columns={'c': 'site', 'a': ' age \n'})
+        store.describe('train', columns={'b': 'weight'})
+        assert store.description('train') == 'One row per patient'
+        assert list(store.column_descriptions('train').items()) == [
+            ('a', 'age'), ('b', 'weight'), ('c', 'site')]
+        store.describe('train', 'Patients')
+        store.describe('train', columns={'a': ''})
+        assert store.description('train') == 'Patients'
+        assert store.column_descriptions('train') == {'b': 'weight', 'c': 'site'}
+        store.describe('train', '')
+        assert store.description('train') == ''
+
+    def test_belongs_to_the_name_not_to_a_version(self, store, df):
+        store.set('train', df)
+        store.describe('train', 'kept', columns={'a': 'age', 'c': 'site'})
+        assert store.latest('train') == 1 and store.set('train', df) == 1
+        store.set('train', df.drop(columns='c'))
+        assert store.description('train') == 'kept'
+        assert store.column_descriptions('train') == {'a': 'age'}
+        assert store.column_descriptions('train', 1) == {'a': 'age', 'c': 'site'}
+        store.describe('train', columns={'c': 'clinic'})
+        assert store.column_descriptions('train', 1)['c'] == 'clinic'
+
+    def test_a_refused_call_writes_nothing(self, store, df):
+        store.set('train', df)
+        with pytest.raises(ValueError, match="'z'"):
+            store.describe('train', 'x', columns={'a': 'age', 'z': 'typo'})
+        with pytest.raises(TypeError):
+            store.describe('train', 'x', columns={'a': 3})
+        with pytest.raises(TypeError):
+            store.describe('train', 3)
+        assert store.description('train') == '' and store.column_descriptions('train') == {}
+        for call in (lambda: store.describe('no', 'x'), lambda: store.description('no'),
+                     lambda: store.column_descriptions('no')):
+            with pytest.raises(KeyError):
+                call()
+
+    def test_numpy_columns_are_named_by_offset(self, store):
+        store.set('arr', np.zeros((2, 2)))
+        store.describe('arr', columns={1: 'second'})
+        assert store.column_descriptions('arr') == {'1': 'second'}
+
+    def test_a_store_written_before(self, store, df):
+        import sqlite3
+        store.set('train', df)
+        conn = sqlite3.connect(store.db_path)
+        conn.execute('DROP TABLE dataset_descriptions')
+        conn.execute('DROP TABLE column_descriptions')
+        conn.commit()
+        conn.close()
+        again = DataStore(store.path)
+        again.describe('train', 'now')
+        assert again.description('train') == 'now'

@@ -417,6 +417,23 @@ class TestRecords:
         assert client.get('/api/datasets/train?version=7').status_code == 404
         assert client.get('/api/datasets/no').status_code == 404
 
+    def test_dataset_descriptions(self, client):
+        path = '/api/datasets/train/describe'
+        assert client.get('/api/datasets/train').json()['description'] == ''
+        origin = {'origin': URL}
+        sent = client.post(path, json={'text': 'Patients', 'columns': {'f1': 'age'}}, headers=origin)
+        assert sent.json() == {'ref': '@data:train'}
+        assert client.get('/api/datasets').json()[0]['description'] == 'Patients'
+        found = client.get('/api/datasets/train?version=1').json()
+        assert found['description'] == 'Patients'
+        assert {c['col']: c['description'] for c in found['columns'] if c['description']} == {'f1': 'age'}
+        for body in ({'columns': {'nope': 'x'}}, {'columns': ['f1']}, {'columns': {'f1': 3}}, {'text': 3}, {'x': 'y'}):
+            assert client.post(path, json=body, headers=origin).status_code == 400
+        assert client.post('/api/datasets/no/describe', json={'text': 'x'}, headers=origin).status_code == 404
+        assert client.post(path, json={'text': 'x'}, headers={'origin': 'http://evil.test'}).status_code == 403
+        client.post(path, json={'text': '', 'columns': {'f1': ''}}, headers=origin)
+        assert client.get('/api/datasets/train').json()['description'] == ''
+
     def test_trainers(self, client):
         full, = client.get('/api/trainers').json()
         assert (full['data_version'], full['pipeline_version']) == (2, 1)
@@ -908,6 +925,38 @@ class TestClientCommand:
         assert write(command='describe', stdin='not read') == 'Fraud\n\n사기를 **맞힌다**.\n'
         found = TestClient(create_app(Project(project.path)), base_url=URL).get('/api/project').json()
         assert found['name'] == 'Fraud' and '<strong>맞힌다</strong>' in found['html']
+
+    def test_describe_a_dataset(self, project, write, tmp_path):
+        def run(*args, **kw):
+            return write(*args, command='describe', **kw)
+
+        name, first, second = 'people', 'age', 'weight'
+        project.datasets.set(name, pd.DataFrame({first: [30, 40], second: [60.0, 70.0]}))
+        ref = f'data:{name}'
+        assert run(ref, '-m', '-', '--column', f'{first}=나이 = 만 나이', stdin='환자마다 한 행\n') == f'@{ref}\n'
+        assert project.datasets.description(name) == '환자마다 한 행'
+        table = tmp_path / 'columns.csv'
+        table.write_text(f'\ufeffcolumn,description\n{second},"몸무게, kg"\n', encoding='utf-8')
+        run(ref, '--columns', str(table))
+        described = {first: '나이 = 만 나이', second: '몸무게, kg'}
+        assert project.datasets.column_descriptions(name) == described
+        shown = run(ref, stdin='not read')
+        assert '환자마다 한 행' in shown and '몸무게, kg' in shown
+        assert '환자마다 한 행' in write('datasets', command='ls')
+        table = tmp_path / 'columns.json'
+        table.write_text(json.dumps({first: ''}))
+        run('@' + ref, '--columns', str(table))
+        assert project.datasets.column_descriptions(name) == {second: '몸무게, kg'}
+
+        bad = tmp_path / 'bad.csv'
+        bad.write_text('name,text\na,b\n')
+        for args, message in [
+                ((ref, '--column', 'nope=x'), 'no column'), ((ref, '--column', first), 'NAME=TEXT'),
+                ((ref, '--columns', str(bad)), 'headers'), ((ref, '--columns', 'missing.csv'), 'Cannot read'),
+                (('--column', 'a=b'), 'Name the dataset'), ((ref + '/v1', '-m', 'x'), 'without a version'),
+                ((ref, '--title', 'x'), 'for the project'), (('trial:b16', '-m', 'x'), 'Expected a dataset')]:
+            with pytest.raises(SystemExit, match=message):
+                run(*args)
 
     def test_content_from_start_to_end(self, project, write):
         def run(*args, **kw):

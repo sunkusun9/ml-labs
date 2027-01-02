@@ -496,6 +496,7 @@ trial_seq(id)  -- 오토인크리먼트뿐, next_name()의 전역 카운터
 
 ```sql
 versions(name, version, created_at, note, n_rows, rows_since)   PK(name, version)
+dataset_descriptions(name PK, text)   column_descriptions(name, col, text)   PK(name, col)
 columns(name, version, col, pos, dtype, since)                  PK(name, version, col)
 ```
 - 파일은 `{path}/{name}/v{n}.pkl`, db는 `{path}/data.db`. 이름 규칙은 `_common.check_name`. 번호는 **v1부터**(Pipeline의 v0 같은 "빈 상태"가 데이터엔 없다), `MAX+1`이라 지운 번호는 재사용 안 됨
@@ -504,6 +505,7 @@ columns(name, version, col, pos, dtype, since)                  PK(name, version
   - 그래서 두 버전 사이의 변화(`diff(name, old, new)`, `diff_from`과 같은 모양)를 **데이터를 안 읽고** `since` 비교만으로 답한다 — 건너뛴 버전(v2→v5)도 diff를 이어붙일 필요 없이 정확. 별도 diff 컬럼을 두지 않는 이유(한 사실은 한 곳)
   - 받아들인 부정확: 값을 바꿨다가 옛 값으로 되돌린 컬럼은 새 `since`를 받아 바뀐 것으로 읽힌다 — 남는 쪽이 아니라 더 지우는 쪽이라 안전
   - `col`은 `str(col)`로 저장(numpy의 정수 컬럼은 `'0'`, `'1'`), `pos`가 원래 순서
+- **`describe(name, text=None, columns={컬럼: 설명})`**: 데이터셋과 컬럼의 뜻. 읽는 건 `description(name)`/`column_descriptions(name, version=None)`(그 버전에 있는 컬럼만). 버전이 아니라 이름에 달려서 데이터가 바뀌어도 남고, 새 버전을 만들지 않는다. 준 것만 바꾸고 빈 글은 지운다. 어느 버전에도 없는 컬럼은 거부
 - `get(name, version=None)`(없으면 최신, 없는 건 `KeyError`)/`resolve_version(name, version=None)`(`None`→최신 번호, 없는 이름·파일이면 `KeyError`)/`since(name, version)`(`(rows_since, {col: since})` — 데이터 버전 이동의 판정 입력)/`latest`/`versions`/`columns`/`names`/`in`
 - **`remove_version(name, version)`은 최신을 거부한다** — 다음 `set()`이 비교할 대상이 최신이라서. 누가 그 버전을 쓰고 있는지는 이 store가 모른다(그 판정은 쓰는 쪽을 아는 자리의 몫)
 - **로드된 버전은 `WeakValueDictionary`로 공유한다** — 버전은 불변이라 누가 들고 있는 동안은 같은 객체를 돌려주고(같은 버전에 묶인 Experimenter 여럿이 사본을 따로 들지 않음), 아무도 안 들면 GC가 회수한다. 용량 상한·eviction이 없는 이유가 이것 — 붙잡는 건 사용자뿐이다. weakref가 안 되는 타입이면 공유 없이 매번 읽는다

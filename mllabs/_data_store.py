@@ -26,6 +26,16 @@ _SCHEMA_SQL = """
         since    INTEGER NOT NULL,
         PRIMARY KEY (name, version, col)
     );
+    CREATE TABLE IF NOT EXISTS dataset_descriptions (
+        name  TEXT PRIMARY KEY,
+        text  TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS column_descriptions (
+        name  TEXT NOT NULL,
+        col   TEXT NOT NULL,
+        text  TEXT NOT NULL,
+        PRIMARY KEY (name, col)
+    );
 """
 
 
@@ -254,6 +264,42 @@ class DataStore:
         if not rows:
             self._rows_since(name, version)
         return [dict(r) for r in rows]
+
+    def describe(self, name, text=None, columns=None):
+        self.resolve_version(name)
+        columns = {str(col): value for col, value in (columns or {}).items()}
+        for what, value in [(name, '' if text is None else text), *columns.items()]:
+            if not isinstance(value, str):
+                raise TypeError(f"The description of {what!r} must be text, not {value!r}")
+        with open_db(self.db_path) as conn:
+            known = {r[0] for r in conn.execute(
+                "SELECT DISTINCT col FROM columns WHERE name = ?", (name,))}
+            unknown = [col for col in columns if col not in known]
+            if unknown:
+                raise ValueError(f"Dataset {name!r} has no column {', '.join(map(repr, unknown))}")
+            if text is not None:
+                conn.execute("DELETE FROM dataset_descriptions WHERE name = ?", (name,))
+                if text.strip():
+                    conn.execute("INSERT INTO dataset_descriptions VALUES (?, ?)", (name, text.strip()))
+            conn.executemany("DELETE FROM column_descriptions WHERE name = ? AND col = ?",
+                             [(name, col) for col in columns])
+            conn.executemany("INSERT INTO column_descriptions VALUES (?, ?, ?)",
+                             [(name, col, value.strip()) for col, value in columns.items() if value.strip()])
+
+    def description(self, name):
+        self.resolve_version(name)
+        with open_db(self.db_path) as conn:
+            row = conn.execute(
+                "SELECT text FROM dataset_descriptions WHERE name = ?", (name,)).fetchone()
+        return row[0] if row else ''
+
+    def column_descriptions(self, name, version=None):
+        version = self.resolve_version(name, version)
+        with open_db(self.db_path) as conn:
+            return dict(conn.execute(
+                "SELECT d.col, d.text FROM column_descriptions d "
+                "JOIN columns c ON c.name = d.name AND c.col = d.col "
+                "WHERE d.name = ? AND c.version = ? ORDER BY c.pos", (name, version)).fetchall())
 
     def since(self, name, version):
         """What ``data_stale`` compares: ``(rows_since, {col: since})`` of one version.

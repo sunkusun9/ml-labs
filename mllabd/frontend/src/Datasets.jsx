@@ -32,7 +32,10 @@ export function DatasetList() {
               <Table.Tbody>
                 {all.map((d) => (
                   <Table.Tr key={d.name}>
-                    <Table.Td><Anchor href={pathTo('datasets', d.name)}>{d.name}</Anchor></Table.Td>
+                    <Table.Td>
+                      <Anchor href={pathTo('datasets', d.name)}>{d.name}</Anchor>
+                      {d.description && <Text size="sm" c="dimmed" lineClamp={2}>{d.description}</Text>}
+                    </Table.Td>
                     <Table.Td ta="right" className="number">v{d.version}</Table.Td>
                     <Table.Td ta="right" className="number">{d.n_rows.toLocaleString()}</Table.Td>
                     <Table.Td ta="right" className="number">{d.columns}</Table.Td>
@@ -51,11 +54,13 @@ export function DatasetList() {
 
 export function DatasetPage({ name, version }) {
   const dataset = useApi(`/api/datasets/${encodeURIComponent(name)}${version ? `?version=${encodeURIComponent(version)}` : ''}`)
+  const described = dataset.data?.columns.some((c) => c.description)
   return (
     <Loaded from={dataset}>
       {(d) => (
         <Stack gap="lg">
           <Title order={1} size="h2">{d.name} <Text span inherit c="dimmed" fw={400}>v{d.version}</Text></Title>
+          {d.description && <Text style={{ whiteSpace: 'pre-wrap' }}>{d.description}</Text>}
           <Stack gap="xs" component="section">
             <Title order={2} size="h4">Versions</Title>
             <Table verticalSpacing={6}>
@@ -76,22 +81,29 @@ export function DatasetPage({ name, version }) {
           )}
           <Stack gap="xs" component="section">
             <Title order={2} size="h4">{d.columns.length} columns</Title>
-            <Table verticalSpacing={4} layout="fixed">
-              <Table.Thead>
-                <Table.Tr><Table.Th w="40%">Column</Table.Th><Table.Th>Type</Table.Th><Table.Th w={130}>Unchanged since</Table.Th></Table.Tr>
-              </Table.Thead>
-              <Table.Tbody>
-                {d.columns.map((c) => (
-                  <Table.Tr key={c.col}>
-                    <Table.Td className="number">{c.col}</Table.Td>
-                    <Table.Td className="number">{c.dtype}</Table.Td>
-                    <Table.Td>
-                      <span className="number">v{c.since}</span>
-                    </Table.Td>
+            <Table.ScrollContainer minWidth={described ? 620 : 340}>
+              <Table verticalSpacing={4} layout="fixed">
+                <Table.Thead>
+                  <Table.Tr>
+                    <Table.Th w={described ? '25%' : '40%'}>Column</Table.Th>
+                    {described && <Table.Th>Description</Table.Th>}
+                    <Table.Th w={described ? 110 : undefined}>Type</Table.Th><Table.Th w={130}>Unchanged since</Table.Th>
                   </Table.Tr>
-                ))}
-              </Table.Tbody>
-            </Table>
+                </Table.Thead>
+                <Table.Tbody>
+                  {d.columns.map((c) => (
+                    <Table.Tr key={c.col}>
+                      <Table.Td className="number" style={{ overflowWrap: 'anywhere' }}>{c.col}</Table.Td>
+                      {described && <Table.Td><Text size="sm" style={{ whiteSpace: 'pre-wrap' }}>{c.description}</Text></Table.Td>}
+                      <Table.Td className="number">{c.dtype}</Table.Td>
+                      <Table.Td>
+                        <span className="number">v{c.since}</span>
+                      </Table.Td>
+                    </Table.Tr>
+                  ))}
+                </Table.Tbody>
+              </Table>
+            </Table.ScrollContainer>
           </Stack>
           <MentionsOf target={refOf('data', d.name)} />
         </Stack>
