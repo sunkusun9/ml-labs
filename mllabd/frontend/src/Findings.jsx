@@ -3,7 +3,7 @@ import { Anchor, Badge, Group, SegmentedControl, Select, Stack, Table, Text, Tex
 import { useSessionStorage } from '@mantine/hooks'
 import { useApi } from './api.js'
 import { SettingsSwitch } from './ChartSettings.jsx'
-import { Loaded, Mentions, PageTitle, Status, When } from './common.jsx'
+import { Loaded, Mentions, PageTitle, Status, usePages, When } from './common.jsx'
 import { hasResults, Written } from './Probes.jsx'
 
 const STATUSES = ['confirmed', 'tentative', 'overturned']
@@ -17,6 +17,7 @@ export function FindingList() {
   const [tag, setTag] = useSessionStorage({ key: 'findings:tag', defaultValue: null })
   const [search, setSearch] = useState('')
   const findings = useApi('/api/findings')
+  const paged = usePages('findings')
   return (
     <>
       <PageTitle>Findings</PageTitle>
@@ -30,6 +31,7 @@ export function FindingList() {
             return (!chosen || f.tags.includes(chosen)) && words.every((w) => text.includes(w))
           })
           const shown = found.filter((f) => status === 'all' || f.status === status)
+          const { rows, bar } = paged(shown, status, chosen, words)
           return (
             <>
               <Group mb="sm">
@@ -53,7 +55,7 @@ export function FindingList() {
               </Group>
               <Table highlightOnHover>
                 <Table.Tbody>
-                  {shown.map((f) => (
+                  {rows.map((f) => (
                     <Table.Tr key={f.id}>
                       <Table.Td w={1}><Status value={f.status} /></Table.Td>
                       <Table.Td w={1} ta="right"><Text size="sm" c="dimmed" className="number nowrap">{f.id}</Text></Table.Td>
@@ -63,6 +65,7 @@ export function FindingList() {
                   ))}
                 </Table.Tbody>
               </Table>
+              {bar}
               {!shown.length && <Text c="dimmed" mt="md">No findings</Text>}
             </>
           )

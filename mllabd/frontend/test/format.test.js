@@ -1,6 +1,16 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { builtOf, COLUMN_STEPS, meansOf, readableLog, ROW_STEPS, seconds, size, stepsFor, took } from '../src/format.js'
+import {
+  builtOf, COLUMN_STEPS, meansOf, pageOf, readableLog, ROW_STEPS, seconds, size, stepsFor, took,
+} from '../src/format.js'
+
+test('a list is cut into pages, and a page that is gone becomes the last one', () => {
+  const rows = Array.from({ length: 61 }, (_, i) => i)
+  assert.deepEqual(pageOf(rows, 1), { page: 1, pages: 3, start: 0, rows: rows.slice(0, 30) })
+  assert.deepEqual(pageOf(rows, 3), { page: 3, pages: 3, start: 60, rows: [60] })
+  assert.deepEqual(pageOf(rows.slice(0, 60), 3), { page: 2, pages: 2, start: 30, rows: rows.slice(30, 60) })
+  assert.deepEqual(pageOf([], 2), { page: 1, pages: 1, start: 0, rows: [] })
+})
 
 test('a table offers a larger size only while there is more to show', () => {
   assert.deepEqual(stepsFor(30, ROW_STEPS), [30])

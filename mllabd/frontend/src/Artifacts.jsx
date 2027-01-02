@@ -1,6 +1,6 @@
 import { Anchor, Group, Image, Paper, Stack, Table, Text, Title } from '@mantine/core'
 import { useApi } from './api.js'
-import { Loaded, Markdown, Mentions, PageTitle, Problem, When } from './common.jsx'
+import { Loaded, Markdown, Mentions, PageTitle, Problem, usePages, When } from './common.jsx'
 import { size } from './format.js'
 import { pathTo, refHref } from './refs.js'
 import { Sized } from './Sized.jsx'
@@ -8,27 +8,35 @@ import { Source } from './Source.jsx'
 
 export function ArtifactList() {
   const artifacts = useApi('/api/artifacts')
+  const paged = usePages('artifacts')
   return (
     <>
       <PageTitle>Artifacts</PageTitle>
       <Loaded from={artifacts}>
-        {(all) => (all.length ? (
-          <Table highlightOnHover verticalSpacing="xs">
-            <Table.Tbody>
-              {all.map((a) => (
-                <Table.Tr key={a.id}>
-                  <Table.Td w={1} ta="right"><Text size="sm" c="dimmed" className="number nowrap">{a.id}</Text></Table.Td>
-                  <Table.Td>
-                    <Anchor href={pathTo('artifacts', String(a.id))}>{a.title}</Anchor>
-                    <Text size="sm" c="dimmed" lineClamp={2}>{a.items.map((i) => i.name).join(', ')}</Text>
-                  </Table.Td>
-                  <Table.Td w={1}><Text size="sm" className="number nowrap">v{a.version}</Text></Table.Td>
-                  <Table.Td w={150} ta="right" visibleFrom="sm"><When at={a.created} /></Table.Td>
-                </Table.Tr>
-              ))}
-            </Table.Tbody>
-          </Table>
-        ) : <Text c="dimmed">No artifacts yet. Publish files with: mllabs publish FILE --title "..."</Text>)}
+        {(all) => {
+          if (!all.length) return <Text c="dimmed">No artifacts yet. Publish files with: mllabs publish FILE --title "..."</Text>
+          const { rows, bar } = paged(all)
+          return (
+            <>
+              <Table highlightOnHover verticalSpacing="xs">
+                <Table.Tbody>
+                  {rows.map((a) => (
+                    <Table.Tr key={a.id}>
+                      <Table.Td w={1} ta="right"><Text size="sm" c="dimmed" className="number nowrap">{a.id}</Text></Table.Td>
+                      <Table.Td>
+                        <Anchor href={pathTo('artifacts', String(a.id))}>{a.title}</Anchor>
+                        <Text size="sm" c="dimmed" lineClamp={2}>{a.items.map((i) => i.name).join(', ')}</Text>
+                      </Table.Td>
+                      <Table.Td w={1}><Text size="sm" className="number nowrap">v{a.version}</Text></Table.Td>
+                      <Table.Td w={150} ta="right" visibleFrom="sm"><When at={a.created} /></Table.Td>
+                    </Table.Tr>
+                  ))}
+                </Table.Tbody>
+              </Table>
+              {bar}
+            </>
+          )
+        }}
       </Loaded>
     </>
   )

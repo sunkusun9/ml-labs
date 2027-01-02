@@ -29,6 +29,7 @@ paths:
 - `frontend/`: React + Vite + Mantine(JSX, 해시 라우팅), 화면 언어는 영어. `npm run build`가 `mllabd/static/`에 쓴다 — git에는 없고 패키지에는 들어가므로, 소스로 쓸 땐 한 번 빌드해야 한다
   - 차트는 `visuals.js`의 `VISUALS`에 이름으로 등록한다 — 이름, 받는 설정, 처음 설정, ECharts option을 만드는 함수. 하나 더하면 화면의 선택 목록에도 나온다. ECharts는 `Chart.jsx`에서만 import해서 차트를 처음 열 때 불러온다
   - 파이프라인 그래프의 자리는 `graphLayout.js`가 정한다 — 가로는 노드의 깊이, 세로는 그룹마다 따로 쓰는 구역이라 그룹의 네모에는 그 그룹의 노드만 들어간다. 상위 그룹은 빌드한 Pipeline에 없어서 서버가 `v{n}_builder.db`에서 읽는다
+  - 계속 늘어나는 목록(이슈·finding·작업·probe·Trial·아티팩트)은 `common.jsx`의 `usePages`로 30행씩 나눈다. 서버는 전부 보내고 화면에서 자른다 — 검색과 개수가 전체를 대상으로 해야 해서다. 쪽 번호는 그때의 필터와 같이 `sessionStorage`에 남아서, 기록을 보고 돌아오면 그 쪽이고 필터가 다르면 첫 쪽이다
   - 표의 행·열 수를 고르는 건 `Sized.jsx` 하나가 맡는다. 화면 하나의 에러는 `App.jsx`의 `Boundary`가 받아서 메뉴는 남는다
   - 파일 주소로 가는 링크는 어느 화면에 있든 `FileWindow.jsx`가 클릭을 받아 창으로 연다. `download`가 붙은 링크는 그대로 내려받는다. 코드는 `Source.jsx`로 그리고, highlight.js는 코드를 처음 보일 때 불러온다
   - 글에 펼친 결과는 설정(표/차트 선택, 차트 설정)을 숨기고 그린다. `ChartSettings.jsx`의 스위치 하나가 finding·이슈·콘텐츠에 같이 적용되고 `localStorage`에 남는다. probe 화면은 언제나 설정을 보인다

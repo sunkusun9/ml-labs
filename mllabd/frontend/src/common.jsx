@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Alert, Anchor, Badge, Group, Loader, Stack, Table, Text, Title } from '@mantine/core'
+import { Alert, Anchor, Badge, Group, Loader, Pagination, Stack, Table, Text, Title } from '@mantine/core'
+import { useSessionStorage } from '@mantine/hooks'
 import { useApi } from './api.js'
-import { localTime } from './format.js'
+import { localTime, pageOf } from './format.js'
 import { pathTo, refHref, refPattern } from './refs.js'
 
 const STATUS_COLORS = {
@@ -89,6 +90,31 @@ export function Problem({ children }) {
 export function Loaded({ from, children }) {
   if (from.error) return <Problem>{from.error}</Problem>
   return from.data ? children(from.data) : <Loader size="sm" />
+}
+
+export function usePages(list) {
+  const [kept, setKept] = useSessionStorage({
+    key: `${list}:page`, defaultValue: { view: '', page: 1 }, getInitialValueInEffect: false,
+  })
+  return (all, ...filters) => {
+    const view = JSON.stringify(filters)
+    const { page, pages, start, rows } = pageOf(all, kept.view === view ? kept.page : 1)
+    const turn = (to) => {
+      setKept({ view, page: to })
+      window.scrollTo(0, 0)
+    }
+    const bar = pages > 1 && (
+      <Group justify="space-between" mt="md">
+        <Text size="sm" c="dimmed" className="number">{start + 1}–{start + rows.length} of {all.length}</Text>
+        <Pagination
+          size="sm" total={pages} value={page} onChange={turn} aria-label="Pages"
+          getItemProps={(n) => ({ 'aria-label': `Page ${n}` })}
+          getControlProps={(control) => ({ 'aria-label': `${control[0].toUpperCase()}${control.slice(1)} page` })}
+        />
+      </Group>
+    )
+    return { rows, bar }
+  }
 }
 
 export function MentionsOf({ target }) {

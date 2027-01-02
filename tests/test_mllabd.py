@@ -91,6 +91,7 @@ class TestIssues:
         project.issues.add('t', 'x')
         project.findings.add('a', '**so** @probe:p @issue:1 <script>x</script>', tags=['m'])
         project.findings.add('b', '@finding:1')
+        assert [f['id'] for f in client.get('/api/findings').json()] == [2, 1]
         assert [f['id'] for f in client.get('/api/findings?ref=@finding:1').json()] == [2]
         found = client.get('/api/findings/1').json()
         assert found['conclusion'] == 'a' and found['refs'] == ['@probe:p/1', '@issue:1']
