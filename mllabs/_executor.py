@@ -291,7 +291,7 @@ def _default_on_collect(collector, node_name, outer_idx, inner_idx, result):
 
 
 def _run_collectors(collectors, spec, obj, result, info, train_data, valid_data, test_data, ext_data,
-                    outer_idx, inner_idx, monitor, on_collect=_default_on_collect):
+                    targets, outer_idx, inner_idx, monitor, on_collect=_default_on_collect):
     matched = [c for c in collectors if c.connector.match(spec)]
     if not matched:
         return []
@@ -314,6 +314,7 @@ def _run_collectors(collectors, spec, obj, result, info, train_data, valid_data,
             'processor': obj,
             'info': info,
             'input': (train_data, valid_data, test_data),
+            'targets': targets,
             'outer_idx': outer_idx,
             'inner_idx': inner_idx,
         }
@@ -350,7 +351,7 @@ class ProcessWorker(_mp_ctx.Process):
     """Process-based worker. Receives jobs via Pipe, reports results/progress back.
 
     Job tuple: ``(spec, outer_idx, inner_idx, train_data, valid_data,
-    test_data, ext_data)``. Sentinel ``None`` stops the worker.
+    test_data, ext_data, targets)``. Sentinel ``None`` stops the worker.
 
     Messages sent to main via conn:
         ('progress', current, total, metrics)
@@ -395,7 +396,8 @@ class ProcessWorker(_mp_ctx.Process):
             job = self.conn.recv()
             if job is None:
                 break
-            spec, outer_idx, inner_idx, train_data, valid_data, test_data, ext_data = job
+            (spec, outer_idx, inner_idx, train_data, valid_data, test_data, ext_data,
+             targets) = job
             obj = result = info = None
             try:
                 obj, result, info = _fit(self.store, spec, outer_idx, inner_idx, train_data,
@@ -409,7 +411,7 @@ class ProcessWorker(_mp_ctx.Process):
 
                 outcomes = _run_collectors(
                     self.collectors, spec, obj, result, info, train_data, valid_data, test_data, ext_data,
-                    outer_idx, inner_idx, monitor, on_collect=_send_collect,
+                    targets, outer_idx, inner_idx, monitor, on_collect=_send_collect,
                 )
                 if outcomes:
                     self.conn.send(('collect_hist', spec.name, outer_idx, inner_idx, outcomes))
@@ -421,7 +423,7 @@ class ProcessWorker(_mp_ctx.Process):
                 # is received, so worker peak = old data + model + new data. Estimators
                 # (Keras models, LightGBM callbacks, evals_result_) hold reference
                 # cycles, so refcounting alone will not free them here.
-                job = spec = train_data = valid_data = test_data = ext_data = None
+                job = spec = train_data = valid_data = test_data = ext_data = targets = None
                 obj = result = info = None
                 gc.collect()
 
@@ -480,7 +482,7 @@ class Job:
 
 
 def _job_inputs(job, matched):
-    """``(train, valid, test, ext)`` for *job*, given the Collectors that *matched* it.
+    """``(train, valid, test, ext, targets)`` for *job*, given the Collectors that *matched* it.
 
     The test split is computed only if one of them asks for test output —
     nothing else reads it, and under multi-worker execution it would be
@@ -495,7 +497,21 @@ def _job_inputs(job, matched):
     test_data = job.flow.get_test(edges) if need_test else {}
     ext_data = {c.name: job.flow.get_ext(edges, c.ext_key, c.get_ext_data())
                 for c, prop in props if prop.get('need_process_data', False)}
-    return train_data, valid_data, test_data, ext_data
+    with_train = {}
+    for c, prop in props:
+        if prop.get('need_target', False):
+            with_train[c.target] = (with_train.get(c.target, False)
+                                    or prop.get('need_output_train', False))
+    targets = {target: _job_target(job.flow, target, train)
+               for target, train in with_train.items()}
+    return train_data, valid_data, test_data, ext_data, targets
+
+
+def _job_target(flow, target, with_train):
+    edges = {'y': target}
+    train, valid = ((flow.get_train(edges).get('y'), flow.get_valid(edges).get('y'))
+                    if with_train else (None, None))
+    return train, valid, flow.get_test(edges).get('y')
 
 
 def _execute_single(jobs, store, gpu_id_list=None, collectors=None, tracker=None,
@@ -541,7 +557,7 @@ def _execute_single(jobs, store, gpu_id_list=None, collectors=None, tracker=None
             spec, outer_idx, inner_idx = job.spec, job.outer_idx, job.inner_idx
             matched = execution.matched(job)
             try:
-                train_data, valid_data, test_data, ext_data = _job_inputs(job, matched)
+                train_data, valid_data, test_data, ext_data, targets = _job_inputs(job, matched)
             except Exception as e:
                 execution.fail(job, _failure_of(spec.edges, e))
                 continue
@@ -557,7 +573,7 @@ def _execute_single(jobs, store, gpu_id_list=None, collectors=None, tracker=None
             if matched:
                 outcomes = _run_collectors(
                     matched, spec, obj, result, info,
-                    train_data, valid_data, test_data, ext_data,
+                    train_data, valid_data, test_data, ext_data, targets,
                     outer_idx, inner_idx, router,
                 )
                 tracker.collect(job.name, outer_idx, inner_idx, outcomes)

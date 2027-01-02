@@ -84,7 +84,7 @@ sa.score(roc_auc_score, {
 One row per blend: the score of each outer fold and their `mean`. `base` is a blend or a single prediction, and adds the fold-by-fold difference from it: `diff_mean`, `diff_std` and `folds_higher`, the number of folds that scored higher. For a metric where lower is better, a low `folds_higher` is the good one.
 
 - The name of a [Trial group](experimenter-trials.md#trial-groups) stands for the average of its Trials: `{'lr+nn': ['lr', 'nn']}` gives half the weight to `lr` and shares the other half among the Trials of `nn`. Every one of them has to be collected.
-- `metric(y, p)` gets NumPy arrays. `p` is one-dimensional when the Collector keeps one column per Trial, otherwise it has all of them.
+- `metric(y, p)` gets `y` as a one-dimensional NumPy array. When the target has several columns, `y` is a table of them, the same as a `MetricCollector` passes. `p` is a NumPy array, one-dimensional when the Collector keeps one column per Trial, otherwise it has all of them.
 - `extra` takes predictions made outside the project: one per row of the Experimenter's data, in the data's order. Make them out-of-fold with `e.get_split(k)`, because the library cannot check that. Rows never used for testing may be NaN.
 - `extra` needs a splitter that tests each row at most once, such as `KFold`.
 - `method` chooses how inner folds are combined, as in `get_dataset`.

@@ -1,7 +1,7 @@
 import numpy as np
 import pandas as pd
 
-from ._base import Collector
+from ._base import Collector, check_target
 from .._common import open_db
 from .._edge_dsl import parse, eval_expr
 
@@ -55,8 +55,9 @@ class ProbToLabel:
 
 
 class MetricCollector(Collector):
-    def __init__(self, name, connector, output_var, metric_func, include_train=False):
+    def __init__(self, name, connector, output_var, metric_func, include_train=False, target=None):
         super().__init__(name, connector)
+        self.target = check_target(target)
         self.output_var = output_var
         self.metric_func = metric_func
         self.include_train = include_train
@@ -74,18 +75,23 @@ class MetricCollector(Collector):
         if len(cols) == 0:
             return None
 
-        prd_test = output_test.select_columns(cols)
-        result = {'test': self.metric_func(context['input'][2]['y'].data, prd_test.data)}
+        if self.target is not None:
+            y_train, y_valid, y_test = context['targets'][self.target]
+        else:
+            y_train, y_valid, y_test = ((data or {}).get('y') for data in context['input'])
+        if y_test is None:
+            raise ValueError(
+                f"Collector '{self.name}': '{context['node_spec'].name}' has no y edge to "
+                f"score against. Give the Collector a target.")
 
+        def score(y_true, output):
+            return self.metric_func(y_true.data, output.select_columns(cols).data)
+
+        result = {'test': score(y_test, output_test)}
         if self.include_train and context.get('output_train') is not None:
-            result['train'] = self.metric_func(
-                context['input'][0]['y'].data, context['output_train'].select_columns(cols).data
-            )
+            result['train'] = score(y_train, context['output_train'])
             if context['output_valid'] is not None:
-                result['valid'] = self.metric_func(
-                    context['input'][1]['y'].data, context['output_valid'].select_columns(cols).data
-                )
-
+                result['valid'] = score(y_valid, context['output_valid'])
         return result
 
     @property
@@ -179,4 +185,5 @@ class MetricCollector(Collector):
             'need_output_train': self.include_train,
             'need_output_test': True,
             'need_process_data': False,
+            'need_target': self.target is not None,
         }

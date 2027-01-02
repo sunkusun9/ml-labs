@@ -168,9 +168,6 @@ class Collectors:
         connector = pin_spec(connector, self.code)
         params = pin_params(params, self.code)
         data_version = self._pin_data(collector, params, data_version)
-        if name in self.collectors:
-            self.remove_collector(name)
-
         if path is not None:
             path = Path(path).absolute()
         elif self.path is None:
@@ -180,6 +177,8 @@ class Collectors:
 
         entity = CollectorEntity.of(name, collector, connector, path, data_version)
         obj = self._build(entity, params)
+        if name in self.collectors:
+            self.remove_collector(name)
         self.collectors[name] = obj
         if self._store is not None:
             self._store.register(entity, params)

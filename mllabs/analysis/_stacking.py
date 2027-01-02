@@ -32,11 +32,13 @@ class StackingAnalyzer:
                 predictions[name] = extra[name]
             else:
                 predictions[name], columns[name] = self._collected(name, method)
-        self._check_same_outputs(predictions, columns)
+        # With a target of its own the Collector scores Trials that were fitted on different y.
+        together = [used] if self.collector.target is None else blends.values()
+        for parts in together:
+            self._check_same_outputs({p: predictions[p] for p in parts},
+                                     {p: columns[p] for p in parts if p in columns})
 
-        target, _ = self.collector._build_target(self.experimenter)
-        if target.ndim == 2 and target.shape[1] == 1:
-            target = target[:, 0]
+        targets = [self._metric_target(t) for t in self.collector._fold_targets(self.experimenter)]
         fold = self.collector._build_fold(self.experimenter)
         masks = [fold == k for k in range(self.experimenter.get_n_splits())]
 
@@ -46,12 +48,18 @@ class StackingAnalyzer:
                 [predictions[p] for p in parts], axis=0, weights=list(parts.values()))
             if blended.shape[1] == 1:
                 blended = blended[:, 0]
-            rows[name] = [metric(target[m], blended[m]) for m in masks]
+            rows[name] = [metric(y, blended[m]) for y, m in zip(targets, masks)]
         scores = pd.DataFrame.from_dict(rows, orient='index', columns=range(len(masks)))
         scores.index.name = 'blend'
 
         result = scores.assign(mean=scores.mean(axis=1))
         return result if base is None else result.join(compare_folds(scores, base))
+
+    @staticmethod
+    def _metric_target(target):
+        values = target.to_array()
+        several = values.ndim == 2 and values.shape[1] > 1
+        return target.data if several else values.reshape(-1)
 
     def _expand_grps(self, parts, extra):
         store = self.experimenter.trial_store
